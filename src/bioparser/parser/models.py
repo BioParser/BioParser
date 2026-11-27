@@ -173,6 +173,12 @@ class TextContent(BaseModel):
 
 
 class TableCell(BaseModel):
+    """One table cell.
+
+    ``lines`` index ``text`` the same way a text block's lines index its text.
+    An empty box and empty lines mean MinerU did not measure this cell.
+    """
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     row: int
@@ -181,6 +187,16 @@ class TableCell(BaseModel):
     rowspan: int = 1
     colspan: int = 1
     bbox: BoundingBox | None = None
+    lines: list[TextLine] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _lines_fit_text(self) -> "TableCell":
+        previous = 0
+        for line in self.lines:
+            if line.start < previous or line.end > len(self.text):
+                raise ValueError("lines must sit inside the text without overlapping")
+            previous = line.end
+        return self
 
 
 class TableContent(BaseModel):

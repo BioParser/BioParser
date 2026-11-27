@@ -5424,6 +5424,13 @@
                 "type": "null"
               }
             ]
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/TextLine"
+            },
+            "type": "array",
+            "title": "Lines"
           }
         },
         "additionalProperties": false,
@@ -5433,7 +5440,8 @@
           "column",
           "text"
         ],
-        "title": "TableCell"
+        "title": "TableCell",
+        "description": "One table cell.\n\n``lines`` index ``text`` the same way a text block's lines index its text.\nAn empty box and empty lines mean MinerU did not measure this cell."
       },
       "TableContent": {
         "properties": {

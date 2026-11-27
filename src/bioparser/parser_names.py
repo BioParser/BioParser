@@ -21,8 +21,8 @@ MINERU_PARSER_NAME: Final = "mineru"
 # path, so results from the old version are not reused. default: 1 stored spans, 2 stores
 # glyph edges, 3 repairs Advent symbol fonts. mineru: 2 is MinerU 4.0.12, 3 is MinerU 4.2.3
 # with spans, 4 stores glyph edges, 5 repairs Advent symbol fonts, 6 stores the
-# measured glyph edges on each text line.
+# measured glyph edges on each text line, 7 adds table cell boxes.
 PARSER_VERSIONS: Mapping[str, str] = MappingProxyType(
-    {DEFAULT_PARSER_NAME: "3", MINERU_PARSER_NAME: "6"}
+    {DEFAULT_PARSER_NAME: "3", MINERU_PARSER_NAME: "7"}
 )
 PARSER_BACKENDS = tuple(PARSER_VERSIONS)

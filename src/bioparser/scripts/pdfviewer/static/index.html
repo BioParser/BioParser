@@ -449,11 +449,17 @@
                 });
               }
             }
-            if (showGlyphs.checked && block.content?.type === "text") {
-              for (const box of glyphBoxes(block.content.lines)) placeBox("box glyph", box);
+            const cells = block.content?.type === "table" ? (block.content.cells ?? []) : [];
+            if (showGlyphs.checked) {
+              if (block.content?.type === "text") {
+                for (const box of glyphBoxes(block.content.lines)) placeBox("box glyph", box);
+              }
+              for (const cell of cells) {
+                for (const box of glyphBoxes(cell.lines)) placeBox("box glyph", box);
+              }
             }
-            if (showTables.checked && block.content?.type === "table") {
-              for (const cell of block.content.cells ?? []) {
+            if (showTables.checked) {
+              for (const cell of cells) {
                 if (!cell.bbox) continue;
                 placeBox("box cell", cell.bbox, (cell.text ?? "").slice(0, 120));
               }
@@ -472,22 +478,32 @@
         const needleLower = needle.toLowerCase();
         for (const page of artifact.pages) {
           for (const block of page.blocks) {
-            if (block.content?.type !== "text") continue;
-            const text = block.content.text ?? "";
-            const haystack = text.toLowerCase();
-            const lines = block.content.lines ?? [];
-            let from = 0;
-            while (true) {
-              const at = haystack.indexOf(needleLower, from);
-              if (at < 0) break;
-              matches.push({
-                page: page.page_number,
-                blockId: block.block_id,
-                start: at,
-                end: at + needle.length,
-                lines,
-              });
-              from = at + 1;
+            const sources =
+              block.content?.type === "text"
+                ? [{ text: block.content.text ?? "", lines: block.content.lines ?? [] }]
+                : block.content?.type === "table"
+                  ? (block.content.cells ?? []).map((cell) => ({
+                      text: cell.text ?? "",
+                      lines: cell.lines ?? [],
+                      fallback: cell.bbox ?? null,
+                    }))
+                  : [];
+            for (const source of sources) {
+              const haystack = source.text.toLowerCase();
+              let from = 0;
+              while (true) {
+                const at = haystack.indexOf(needleLower, from);
+                if (at < 0) break;
+                matches.push({
+                  page: page.page_number,
+                  blockId: block.block_id,
+                  start: at,
+                  end: at + needle.length,
+                  lines: source.lines,
+                  fallback: source.fallback ?? null,
+                });
+                from = at + 1;
+              }
             }
           }
         }
@@ -534,7 +550,9 @@
         searchMatches.forEach((match, index) => {
           if (match.page !== pageNumber) return;
           const current = index === searchIndex;
-          for (const box of lineBoxesForRange(match.lines, match.start, match.end)) {
+          const ranged = lineBoxesForRange(match.lines, match.start, match.end);
+          const boxes = ranged.length || !match.fallback ? ranged : [match.fallback];
+          for (const box of boxes) {
             const el = document.createElement("div");
             el.className = current ? "hit current" : "hit";
             el.style.left = `${box.x0 * 100}%`;

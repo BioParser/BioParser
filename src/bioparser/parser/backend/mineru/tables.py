@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from html.parser import HTMLParser
+from typing import Any
 
-from bioparser.parser.models import TableCell, TableContent
+from pydantic import ValidationError
+
+from bioparser.parser.backend.mineru.glyphs import text_lines_for_block
+from bioparser.parser.backend.mineru.text import bbox_from_unit
+from bioparser.parser.models import BoundingBox, TableCell, TableContent, TextLine
 
 
 class _HTMLTableParser(HTMLParser):
@@ -98,6 +103,98 @@ def _cells_from_html(html: str) -> list[TableCell]:
     parser.feed(html)
     parser.close()
     return parser.cells
+
+
+def table_cells_by_block(
+    extension: object,
+) -> dict[tuple[int, int], dict[tuple[int, int], dict[str, Any]]]:
+    """``(page_idx, block index)`` to ``(row, column)`` cell geometry from MinerU."""
+    if not isinstance(extension, dict) or extension.get("version") != 1:
+        return {}
+    pages = extension.get("pages")
+    if not isinstance(pages, list):
+        return {}
+    found: dict[tuple[int, int], dict[tuple[int, int], dict[str, Any]]] = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        page_idx = page.get("page_idx")
+        blocks = page.get("blocks")
+        if (
+            isinstance(page_idx, bool)
+            or not isinstance(page_idx, int)
+            or not isinstance(blocks, list)
+        ):
+            continue
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            index = block.get("index")
+            raw_cells = block.get("cells")
+            if (
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or not isinstance(raw_cells, list)
+            ):
+                continue
+            by_cell: dict[tuple[int, int], dict[str, Any]] = {}
+            for raw in raw_cells:
+                if not isinstance(raw, dict):
+                    continue
+                row = raw.get("row")
+                column = raw.get("col")
+                if (
+                    isinstance(row, bool)
+                    or isinstance(column, bool)
+                    or not isinstance(row, int)
+                    or not isinstance(column, int)
+                ):
+                    continue
+                by_cell[(row, column)] = raw
+            if by_cell:
+                found[(page_idx, index)] = by_cell
+    return found
+
+
+def _cell_bbox(raw: object) -> BoundingBox | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(value) for value in raw)
+    except (TypeError, ValueError):
+        return None
+    return bbox_from_unit((x0, y0, x1, y1))
+
+
+def _cell_lines(text: str, raw: object) -> list[TextLine]:
+    try:
+        return text_lines_for_block(text, raw)
+    except (TypeError, ValueError):
+        return []
+
+
+def cells_with_geometry(
+    cells: list[TableCell], geometry: dict[tuple[int, int], dict[str, Any]]
+) -> list[TableCell]:
+    """Attach a measured box and glyph lines. A cell with no entry is unchanged."""
+    updated: list[TableCell] = []
+    for cell in cells:
+        raw = geometry.get((cell.row, cell.column))
+        if raw is None:
+            updated.append(cell)
+            continue
+        try:
+            updated.append(
+                cell.model_copy(
+                    update={
+                        "bbox": _cell_bbox(raw.get("bbox")),
+                        "lines": _cell_lines(cell.text, raw.get("lines")),
+                    }
+                )
+            )
+        except ValidationError:
+            updated.append(cell)
+    return updated
 
 
 def table_from_html(html: str) -> TableContent | None:

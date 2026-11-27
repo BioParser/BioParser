@@ -16,8 +16,9 @@ sys.path[:0] = [str(_HERE), str(_HERE.parent)]
 
 from glyph_edges.hooks import FEATURE as GLYPH_EDGES
 from patchkit.hooks import Feature, apply_features
+from table_cells.hooks import FEATURE as TABLE_CELLS
 
-FEATURES: tuple[Feature, ...] = (GLYPH_EDGES,)
+FEATURES: tuple[Feature, ...] = (GLYPH_EDGES, TABLE_CELLS)
 
 
 def main() -> None:

@@ -26,7 +26,11 @@ from pydantic import ValidationError
 from bioparser.parser.backend.mineru.glyph_wire import lines_by_block
 from bioparser.parser.backend.mineru.glyphs import line_for_block_box, text_lines_for_block
 from bioparser.parser.backend.mineru.schema import MINERU_VERSION, MiddleBlock, MiddleDump
-from bioparser.parser.backend.mineru.tables import table_from_html
+from bioparser.parser.backend.mineru.tables import (
+    cells_with_geometry,
+    table_cells_by_block,
+    table_from_html,
+)
 from bioparser.parser.backend.mineru.text import bbox_from_unit, role_and_heading, text_from_leaf
 from bioparser.parser.checksum import block_id
 from bioparser.parser.models import (
@@ -134,16 +138,24 @@ def _page_sizes(dump: MiddleDump) -> list[tuple[float, float]]:
         ) from None
 
 
-def _content_with_lines(
+def _content_with_geometry(
     prepared: _PreparedBlock,
     page_idx: int,
     geometry: dict[tuple[int, int], list[Any]],
+    cell_geometry: dict[tuple[int, int], dict[tuple[int, int], dict[str, Any]]],
 ) -> TextContent | TableContent:
-    """The block's content, with glyph lines when MinerU measured any.
+    """Glyph lines on text, cell boxes and lines on tables.
 
     A display equation has a block box but no character edges, so it gets one box.
     """
     content = prepared.content
+    if isinstance(content, TableContent) and prepared.index is not None:
+        raw_cells = cell_geometry.get((page_idx, prepared.index))
+        if raw_cells is not None:
+            return content.model_copy(
+                update={"cells": cells_with_geometry(content.cells, raw_cells)}
+            )
+        return content
     if not isinstance(content, TextContent):
         return content
     lines: list[TextLine] = []
@@ -178,7 +190,13 @@ def artifact_from_middle_json(
         )
 
     pages: list[Page] = []
-    geometry = lines_by_block(middle.get("extensions", {}).get("bioparser_lines"))
+    extensions = middle.get("extensions", {})
+    geometry = lines_by_block(
+        extensions.get("bioparser_lines") if isinstance(extensions, dict) else None
+    )
+    cell_geometry = table_cells_by_block(
+        extensions.get("bioparser_tables") if isinstance(extensions, dict) else None
+    )
     # The block a later ``continues_prev`` block continues, by leaf type.
     last_of_type: dict[str, str] = {}
     for page, (width, height) in zip(dump.pages, _page_sizes(dump), strict=True):
@@ -193,7 +211,7 @@ def artifact_from_middle_json(
                 if prepared is None:
                     continue
                 links = continues and carrier in (None, prepared.leaf_type)
-                content = _content_with_lines(prepared, page.page_idx, geometry)
+                content = _content_with_geometry(prepared, page.page_idx, geometry, cell_geometry)
                 ident = block_id(checksum, page_number, len(blocks))
                 blocks.append(
                     ContentBlock(

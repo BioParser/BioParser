@@ -1047,7 +1047,13 @@ export interface components {
              */
             code: "invalid_pdf" | "parse_failed" | "extraction_failed" | "timeout" | "deferral_expired" | "retries_exhausted" | "internal_error";
         };
-        /** TableCell */
+        /**
+         * TableCell
+         * @description One table cell.
+         *
+         *     ``lines`` index ``text`` the same way a text block's lines index its text.
+         *     An empty box and empty lines mean MinerU did not measure this cell.
+         */
         TableCell: {
             /** Row */
             row: number;
@@ -1066,6 +1072,8 @@ export interface components {
              */
             colspan: number;
             bbox?: components["schemas"]["BoundingBox"] | null;
+            /** Lines */
+            lines?: components["schemas"]["TextLine"][];
         };
         /** TableContent */
         TableContent: {
