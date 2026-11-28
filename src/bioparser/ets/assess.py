@@ -133,7 +133,8 @@ def assess(observation: Observation) -> Assessment:
     if parsed_min is not None and parsed_max is not None and parsed_min > parsed_max:
         warnings.append(BoundsReversed())
 
-    # A calendar day is written as YYYY-MM-DD. Year, month, and day stay separate.
+    # Dates keep their reported precision: YYYY, YYYY-MM, or YYYY-MM-DD.
+    # Missing year, month, and day columns are filled only at that precision.
     year = _parse_integer(observation.year, "year", warnings, low=1000, high=9999)
     month = _parse_integer(observation.month, "month", warnings, low=1, high=12)
     day = _parse_integer(observation.day, "day", warnings, low=1, high=31)
@@ -145,19 +146,23 @@ def assess(observation: Observation) -> Assessment:
 
         if year is None:
             year = parts[0]
-        elif parse_integer(year) != int(parts[0]):
+            if not 1000 <= int(year) <= 9999:
+                warnings.append(OutOfRange(field="year"))
+        elif (stored_year := parse_integer(year)) is not None and stored_year != int(parts[0]):
             warnings.append(DateMismatch(field="year"))
 
         if len(parts) >= 2:
             if month is None:
                 month = parts[1]
-            elif parse_integer(month) != int(parts[1]):
+            elif (stored_month := parse_integer(month)) is not None and stored_month != int(
+                parts[1]
+            ):
                 warnings.append(DateMismatch(field="month"))
 
         if len(parts) == 3:
             if day is None:
                 day = parts[2]
-            elif parse_integer(day) != int(parts[2]):
+            elif (stored_day := parse_integer(day)) is not None and stored_day != int(parts[2]):
                 warnings.append(DateMismatch(field="day"))
 
     parsed_year = None if year is None else parse_integer(year)
