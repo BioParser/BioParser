@@ -21,6 +21,7 @@ def build_worker(
     storage = FileSystemArtifactStorage(settings.artifact_storage_path)
     queue: JobConsumer[ExtractJobMessage] = DramatiqJobConsumer.from_redis(
         str(settings.redis_url),
+        password=settings.redis_password,
         name=settings.extract_queue_name,
         model=ExtractJobMessage,
         timeout_s=settings.redis_timeout_seconds,
@@ -28,17 +29,13 @@ def build_worker(
         max_retries=settings.extract_max_retries,
     )
     vllm = VLLMService()
-    char_budget = settings.extraction_char_budget
 
     def extractor_factory(name: str) -> Extractor:
-        return get_extractor(
-            name,
-            vllm=vllm,
-            char_budget=char_budget,
-        )
+        return get_extractor(name, vllm=vllm)
 
     handler = ExtractJobHandler(
         database_url=str(settings.database_url),
+        database_password=settings.database_password,
         storage=storage,
         extractor_factory=extractor_factory,
         max_claims=settings.extract_max_claims,

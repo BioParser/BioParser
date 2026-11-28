@@ -7,8 +7,8 @@ module layout that implements it. The system context for these endpoints is in
 Status: **draft** — document and job management routes (`POST /api/documents`,
 `GET /api/documents`, `GET /api/documents/{checksum}`, `GET /api/documents/{checksum}/file`,
 `POST /api/extractions`, `POST /api/documents/{checksum}/jobs`, `GET /api/documents/{checksum}/jobs`, `GET /api/jobs`,
-`GET /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`, `GET /api/jobs/{job_id}/artifacts/parser`,
-`GET /api/jobs/{job_id}/artifacts/extraction`, `GET /health`, `GET /ready`)
+`GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
+`GET /api/jobs/{job_id}/artifacts/parser`, `GET /api/jobs/{job_id}/artifacts/extraction`, `GET /health`, `GET /ready`)
 are implemented, along with upload validation and a configurable size limit. A done job's
 ETS rows are `GET /api/jobs/{job_id}/ets`.
 
@@ -27,8 +27,8 @@ ETS rows are `GET /api/jobs/{job_id}/ets`.
   artifact and maps it. Other statuses do not. `?detail=full` on the job read adds the
   stored record and does not include the rows.
 - **Readiness (`/ready`) is supported.** The readiness endpoint performs
-  lightweight dependency checks only when corresponding environment variables are
-  set (see *Readiness behaviour* below).
+  concurrent checks of Redis, Postgres, and artifact storage (see *Readiness
+  behaviour* below).
 - **No `/api/v1` prefix or global exception handlers.** Routes raise
   `fastapi.HTTPException` directly and use structured `{"code", "message"}`
   details for the queued-job API's documented failures.
@@ -54,7 +54,7 @@ All endpoints require a shared API key, except the explicit public endpoints: `/
 
 - **Header:** `X-API-Key: <key>`
 - **Configuration:**
-  - `BIOPARSER_API_KEY`: The expected secret key (stored as `SecretStr`). Must be at least 32 visible ASCII characters (without spaces). Generate with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Required unless `BIOPARSER_AUTH_DISABLED=true`.
+  - `BIOPARSER_API_KEY`: The expected secret key (stored as `SecretStr`). Compose gives it as the Docker secret `/run/secrets/bioparser_api_key`. Must be at least 32 visible ASCII characters (without spaces). Generate with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Required unless `BIOPARSER_AUTH_DISABLED=true`.
   - `BIOPARSER_AUTH_DISABLED`: Boolean flag (`true`/`false`, default `false`). If `true`, authentication checks are bypassed and a warning is logged at startup. If `false` and `BIOPARSER_API_KEY` is not set or invalid, the API refuses to start.
 - **Validation:**
   - Enforced before body parsing by a pure ASGI middleware (`ApiKeyMiddleware`). Unauthenticated requests are rejected with 401 before any upload body is buffered or written to disk.
@@ -263,7 +263,7 @@ If omitted or `{}` is sent, parameters default to `parser: "default"` and `extra
 
 ### `GET /api/documents/{checksum}/jobs`
 
-List all jobs associated with a specific document. The default row is `job_id` and `status`. `?detail=full` adds `created_at`, `display_name`, `parser`, `extractor`, and `document_checksum`. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
+List all jobs for `{checksum}`. The default row is `job_id` and `status`. `?detail=full` adds `created_at`, `display_name`, `parser`, `extractor`, and `document_checksum`. `display_name` is null when the document has no name. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
 
 **Success — `200 OK`:**
 
@@ -281,7 +281,7 @@ List all jobs associated with a specific document. The default row is `job_id` a
 
 ### `GET /api/jobs`
 
-List jobs across all documents, with optional query filters. The default row is `job_id` and `status`. `?detail=full` adds the stored record and still omits ETS rows.
+List jobs across all documents, with optional query filters. The default row is `job_id` and `status`. `?detail=full` adds the stored record from the job joined to its document, and still omits ETS rows. `display_name` is null when the document has no name.
 
 - **Query parameters:**
   - `status` (optional): Filter by job status (`queued`, `parsing`, `parsed`, `extracting`, `done`, `failed`).
@@ -322,13 +322,19 @@ Poll a job.
 ```
 
 - `queued`, `parsing`, `parsed`, and `extracting` return `job_id` and `status`.
-- `failed` adds `error`, a safe error code.
+- `failed` adds `error` and `failed_stage`. `failed_stage` is the status the job
+  had when it failed: `queued`, `parsing`, `parsed`, or `extracting`. The parser
+  artifact is kept exactly when that stage is `parsed` or `extracting`.
 - `done` is `job_id` and `status`. The ETS rows are `GET /api/jobs/{job_id}/ets`, in
   observation order. `references` on each row is the document checksum.
-- `?detail=full` adds `created_at`, `display_name`, `parser`, `extractor`,
-  `document_checksum`, and `has_parse_result`. The flag is true when the parser
-  artifact was stored. `timeout` and `internal_error` do not say which stage ended,
-  so a full read is what tells a reader that parsing finished. The full body has no rows.
+- `?detail=full` adds `created_at`, `display_name`, `parser`, `extractor`, and
+  `document_checksum`. That read is one query, the job joined to its document.
+  `display_name` is null when the document has no name. The full body has no rows.
+- `error.code` is `invalid_pdf`, `parse_failed`, `extraction_failed`, `timeout`,
+  `deferral_expired`, `retries_exhausted`, or `internal_error`. `deferral_expired`
+  means the job waited an hour for a dependency that never answered. The code does
+  not name that dependency. `retries_exhausted` means the stage was tried until
+  its attempt limit.
 - The response holds no storage paths. The UI reads the internal artifacts from the
   [job artifact routes](#get-apijobsjob_idartifactsparser-and-artifactsextraction).
 
@@ -342,6 +348,34 @@ Poll a job.
 | 503 | the database is unavailable |
 
 The status read does not load the extraction artifact. A done job is `job_id` and `status`.
+
+### `DELETE /api/jobs/{job_id}`
+
+Delete a finished job. Only a `done` or `failed` job can be deleted: a job in any other
+status still has a message in the queue and a worker that moves it on.
+
+**Success — `204 No Content`**, with no body. The job no longer appears in `GET /api/jobs`
+or `GET /api/documents/{checksum}/jobs`, and `GET /api/jobs/{job_id}` and the job's
+`/ets` and `/artifacts/...` routes are `404`.
+
+- It is a soft delete. The job row stays in the database with `deleted_at` set, so a
+  later undo or trash view can bring it back. No route does that yet.
+- The document, its PDF and the parser and extraction artifacts stay. Artifacts are
+  keyed by the PDF checksum and the parser and extractor versions, so other jobs of the
+  same PDF can share them.
+- The status check and the write are one statement, so a job that moves to another
+  status in between is not deleted. The `jobs_deleted_at_check` constraint also keeps
+  `deleted_at` off a job that is not `done` or `failed`.
+
+**Failure:**
+
+| Status | When |
+|--------|------|
+| 401 | missing or invalid API key (`unauthorized`) |
+| 404 | no job with that id (`job_not_found`), including one already deleted |
+| 409 | the job is not `done` or `failed` (`job_not_finished`); the row stays |
+| 422 | `job_id` is not a version 4 UUID (`invalid_job_id`) |
+| 503 | the database is unavailable (`database_unavailable`) |
 
 ### `GET /api/jobs/{job_id}/ets`
 
@@ -437,8 +471,8 @@ built files (`frontend/dist`); the API image sets it. Without it, every `/ui` pa
 
 ### `GET /ready`
 
-Readiness. Checks Redis, Postgres, and the artifact directory, each with a bounded
-timeout, and returns `200 {"status": "ready"}` when all three succeed.
+Readiness. Checks Redis, Postgres, and the artifact directory concurrently, each
+with a bounded timeout, and returns `200 {"status": "ready"}` when all three succeed.
 
 **Success — `200 OK`:**
 
@@ -466,18 +500,21 @@ Readiness behaviour:
   (seconds, default `1.0`). On failure the endpoint returns `503`; FastAPI places the
   readiness payload under `detail`, e.g.
   `{"detail": {"status": "not ready", "unavailable": ["redis"]}}`.
-- It does the same kind of TCP connect against the Postgres URL (default port 5432),
-  with the same timeout. On failure `503` is returned with `"postgres"` in the
-  `unavailable` list. The response does not include the URL or its password.
+- It runs `SELECT 1` through the API's existing Postgres pool, using the configured
+  database credentials. The same per-check timeout covers borrowing a connection
+  and completing the transaction. A connection failure, failed query, or timeout
+  returns `503` with `"postgres"` in the `unavailable` list. The response does not
+  include the URL or its password.
 - It attempts to create and remove a temporary file in the artifact directory to confirm
   writability. On failure `503` is returned with `"storage"` in the `unavailable` list.
 - Invalid configuration, including an empty required setting, returns `503` with
   `"config"` in the `unavailable` list. The API also refuses to start when these
   settings are missing.
 
-Checks are intentionally minimal: they use a raw TCP connect for Redis and Postgres and a
-local file operation for storage so that checks are fast, require no credentials, and do
-not expose secrets in error messages.
+All three checks start together, so a slow dependency does not delay the start of
+the other checks. The endpoint waits for all results and lists every failed
+dependency in Redis, Postgres, storage order. Redis uses a raw TCP connection;
+Postgres must accept an authenticated query; storage uses a local file operation.
 
 ---
 
@@ -522,8 +559,15 @@ Migrations stay on the sync psycopg driver.
   Starlette's `RequestBodyLimitMiddleware` aborts an oversized body while it is still
   being received. A missing or understated `Content-Length` is still capped while
   reading the file in chunks.
-- `GET /api/jobs/{job_id}` — reads the typed state from Postgres. It does not read the
-  extraction artifact. `?detail=full` adds the stored record.
+- `GET /api/jobs/{job_id}` — reads the job joined to its document. It does not read the
+  extraction artifact. `?detail=full` adds the stored record, including the document's
+  display name.
+- `DELETE /api/jobs/{job_id}` — soft-deletes the job with `bioparser.db.jobs.delete_finished`,
+  one `UPDATE jobs SET deleted_at = now() WHERE status IN ('done', 'failed') AND
+  deleted_at IS NULL`. When no row changed, a second read tells `404` (no row, or already
+  deleted) from `409`. Storage is not touched. `list_jobs` and `list_jobs_for_document`
+  leave deleted jobs out, so every job read of the API does too. `jobs.get`, which only
+  the workers use, still returns a deleted job: they skip a `done` or `failed` job.
 - `GET /api/jobs/{job_id}/ets` — for a done job, reads the extraction artifact off the
   event loop and returns the ETS rows. Another status is `409`.
 - `GET /api/jobs/{job_id}/artifacts/parser` and `.../extraction` — read the job, return `409`
@@ -563,7 +607,7 @@ for the OpenAPI docs' `responses=` examples:
 
 - `JobStatusResponse` — the shapes for one job, on `GET /api/jobs/{job_id}` and in a
   list. `JobResponse` is `job_id` and `status`. `JobFullResponse` adds the stored
-  record for `?detail=full`. `FailedJobResponse` carries `error`, and
+  record for `?detail=full`. `FailedJobResponse` carries `error` and `failed_stage`, and
   `FailedJobFullResponse` adds the record. None of these include ETS rows.
   `EtsRowsResponse` is `GET /api/jobs/{job_id}/ets`.
   `POST /api/extractions` and `POST /api/documents/{checksum}/jobs` return
@@ -591,7 +635,9 @@ Error types and the named `ErrorDetail` instances used across `uploads.py` and `
 
 Process configuration via pydantic `BaseSettings` (`ApiSettings`), loaded once
 through `get_api_settings()` (cached) and read from a `.env` file plus
-`BIOPARSER_`-prefixed environment variables. Fields:
+`BIOPARSER_`-prefixed environment variables. A field can also come from a Docker secret:
+the file with the variable's name in `/run/secrets`, for example
+`/run/secrets/bioparser_redis_password`. A variable has priority over the file. Fields:
 
 | Field | Default | Meaning |
 |-------|---------|---------|
@@ -599,8 +645,10 @@ through `get_api_settings()` (cached) and read from a `.env` file plus
 | `dependency_check_timeout_seconds` | `1.0` | timeout for each readiness dependency check |
 | `artifact_storage_path` | required | filesystem artifact root |
 | `redis_url` | required | Redis URL for the parse queue |
+| `redis_password` | `None` | Redis password (`SecretStr`), for a `redis_url` without one |
 | `redis_timeout_seconds` | `5.0` | Redis connect and operation timeout |
-| `database_url` | required | `postgresql` URL (`PostgresDsn`) for job state; `/ready` TCP-connects to it |
+| `database_url` | required | `postgresql` URL (`PostgresDsn`) for job state; `/ready` runs `SELECT 1` through the API's pool |
+| `database_password` | `None` | Postgres password (`SecretStr`), for a `database_url` without one |
 | `parse_queue_name` | `parse` | Redis/Dramatiq queue name shared with the parser worker |
 | `api_key` | `None` | Shared API key (`BIOPARSER_API_KEY`). Required when `auth_disabled` is false. Redacted in logs and errors (`SecretStr`). |
 | `auth_disabled` | `False` | Disables authentication checks for local development (`BIOPARSER_AUTH_DISABLED`). Emits a warning at startup if true. |

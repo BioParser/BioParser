@@ -7,10 +7,10 @@ from typing import Any, NoReturn, cast
 from fastapi import Request
 from pydantic import ValidationError
 
-from bioparser.artifact_paths import ArtifactPathError, pdf_checksum
 from bioparser.ets.adapter import to_ets
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.jobs import JobState, SafeError
+from bioparser.jobs.state import FailedStage
 from bioparser.logging_config import error_fields
 from bioparser.storage import (
     ArtifactNotFoundError,
@@ -21,7 +21,6 @@ from bioparser.storage import (
 
 from .errors import (
     ARTIFACT_INVALID,
-    JOB_STATE_UNREADABLE,
     STORAGE_UNAVAILABLE,
     http_error,
 )
@@ -55,15 +54,6 @@ def _raise_invalid(exc: ValueError, job_id: object) -> NoReturn:
     raise _InvalidArtifact from exc
 
 
-def job_pdf_checksum(state: JobState) -> str:
-    """Return a job's document checksum or the public corrupt-state error."""
-    try:
-        return pdf_checksum(state.pdf_ref)
-    except ArtifactPathError as exc:
-        LOGGER.error("job PDF reference unreadable", extra={"job_id": str(state.job_id)})
-        raise http_error(500, JOB_STATE_UNREADABLE) from exc
-
-
 def _record(state: JobState, display_name: str | None) -> dict[str, Any]:
     """The stored record. No storage paths."""
     return {
@@ -72,8 +62,7 @@ def _record(state: JobState, display_name: str | None) -> dict[str, Any]:
         "display_name": display_name,
         "parser": state.parser,
         "extractor": state.extractor,
-        "document_checksum": job_pdf_checksum(state),
-        "has_parse_result": state.parse_result_ref is not None,
+        "document_checksum": state.document_checksum,
     }
 
 
@@ -83,10 +72,22 @@ def _error(state: JobState) -> SafeError:
     return SafeError(code=state.error_code)
 
 
+def _failed_stage(state: JobState) -> FailedStage:
+    stage = state.failed_stage
+    if stage is None:
+        raise ValueError("Failed job is missing failed_stage")
+    return stage
+
+
 def job_body(state: JobState) -> JobStatusResponse:
     """The public status. No record fields, and no ETS rows."""
     if state.status == "failed":
-        return FailedJobResponse(job_id=state.job_id, status="failed", error=_error(state))
+        return FailedJobResponse(
+            job_id=state.job_id,
+            status="failed",
+            error=_error(state),
+            failed_stage=_failed_stage(state),
+        )
     return JobResponse(job_id=state.job_id, status=state.status)
 
 
@@ -94,7 +95,10 @@ def job_body_full(state: JobState, display_name: str | None) -> JobStatusRespons
     """The public status with the stored record. Still no ETS rows."""
     if state.status == "failed":
         return FailedJobFullResponse(
-            status="failed", error=_error(state), **_record(state, display_name)
+            status="failed",
+            error=_error(state),
+            failed_stage=_failed_stage(state),
+            **_record(state, display_name),
         )
     return JobFullResponse(status=state.status, **_record(state, display_name))
 
@@ -111,7 +115,7 @@ def _ets_rows(payload: bytes, references: str, job_id: object) -> EtsRowsRespons
 
 async def job_ets_rows(request: Request, state: JobState) -> EtsRowsResponse:
     """The ETS rows of a done job. A missing or invalid artifact is a safe 500."""
-    checksum = job_pdf_checksum(state)
+    checksum = state.document_checksum
     ref = state.extract_result_ref
     if ref is None:
         LOGGER.error("done job has no extraction artifact", extra={"job_id": str(state.job_id)})

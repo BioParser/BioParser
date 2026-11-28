@@ -288,8 +288,8 @@ def test_extract_stores_the_document_and_queues_a_job(
     state = job_store.states[body["job_id"]]
     assert state.parser == "default"
     assert state.extractor == "default"
-    assert state.pdf_ref == f"pdf/{MINIMAL_PDF_HASH}"
-    assert artifact_storage.artifacts[state.pdf_ref][0] == MINIMAL_PDF
+    assert state.document_checksum == MINIMAL_PDF_HASH
+    assert artifact_storage.artifacts[f"pdf/{MINIMAL_PDF_HASH}"][0] == MINIMAL_PDF
     assert parse_queue.messages[0].job_id == UUID(body["job_id"])
     stored = client.get(f"/api/documents/{MINIMAL_PDF_HASH}")
     assert stored.status_code == 200
@@ -386,7 +386,7 @@ def test_submit_document_job_success(
     state = job_store.states[str(job_id)]
     assert state.parser == "mineru"
     assert state.extractor == "default"
-    assert state.pdf_ref == f"pdf/{MINIMAL_PDF_HASH}"
+    assert state.document_checksum == MINIMAL_PDF_HASH
 
     # Parse message queued
     assert len(parse_queue.messages) == 1
@@ -486,7 +486,7 @@ def test_list_document_jobs(
     assert job_ids_1 == {j1["job_id"], j2["job_id"]}
     assert all(j["document_checksum"] == MINIMAL_PDF_HASH for j in document_jobs)
     assert all(j["display_name"] == "paper1.pdf" for j in document_jobs)
-    assert all(j["has_parse_result"] is False for j in document_jobs)
+    assert all("has_parse_result" not in j for j in document_jobs)
     assert all("rows" not in j for j in document_jobs)
     assert all(datetime.fromisoformat(j["created_at"]).tzinfo is not None for j in document_jobs)
 
@@ -543,9 +543,7 @@ def test_list_jobs_and_filtering(
     assert jobs_by_id[j1_id]["status"] == "queued"
     assert jobs_by_id[j2_id]["status"] == "parsed"
     assert jobs_by_id[j3_id]["status"] == "queued"
-    assert jobs_by_id[j1_id]["has_parse_result"] is False
-    assert jobs_by_id[j2_id]["has_parse_result"] is True
-    assert jobs_by_id[j3_id]["has_parse_result"] is False
+    assert all("has_parse_result" not in job for job in all_jobs)
     assert all("rows" not in job for job in all_jobs)
     assert all(job["document_checksum"] == MINIMAL_PDF_HASH for job in all_jobs)
     assert all(job["display_name"] == "paper.pdf" for job in all_jobs)

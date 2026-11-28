@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 import httpx2
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from bioparser.db import documents as document_queries
 from bioparser.db import engine as database
@@ -26,6 +26,7 @@ from bioparser.jobs import ALLOWED_TRANSITIONS, JobState, JobStatus
 from bioparser.jobs.queue import JobQueueError, JobSubmitter, ParseJobMessage
 from bioparser.parser.backend.mineru.schema import MINERU_VERSION
 from bioparser.parser.models import (
+    PARSER_ARTIFACT_SCHEMA_VERSION,
     BlockKind,
     BlockRole,
     ContentBlock,
@@ -286,8 +287,8 @@ STUB_TEXT = "Adult body mass averaged 12.5 g in the sampled population."
 LOCATABLE_TEXT = "Mus musculus: adult body mass 12.5 g."
 LOCATABLE_OBSERVATION: dict[str, Any] = {
     "taxon": "Mus musculus",
-    "trait_code": "body_mass",
-    "value": 12.5,
+    "trait_name": "body mass",
+    "value": "12.5",
     "unit": "g",
     "evidence_block_id": "stub-p1-b0000",
     "quotation": "Mus musculus: adult body mass 12.5 g",
@@ -304,7 +305,7 @@ def stub_parser_artifact(text: str = STUB_TEXT) -> ParserArtifact:
         content=TextContent(text=text),
     )
     return ParserArtifact(
-        schema_version="1",
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum="0" * 64,
         parser=ParserInfo(name="default", version="1", configuration={}),
         pages=[Page(page_number=1, width=595.0, height=842.0, blocks=[block])],
@@ -337,14 +338,52 @@ class StubParser:
 class StubVLLMService:
     """HTTP hop to vLLM"""
 
-    def __init__(self, observations: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        observations: list[dict[str, Any]] | None = None,
+        reply: str | None = None,
+    ) -> None:
         self.observations = observations
+        self.reply = reply
         self.prompts: list[str] = []
         self.system_prompts: list[str] = []
         self.up = True
 
     async def ping(self) -> bool:
         return self.up
+
+    async def fit_prefix(
+        self,
+        parts: list[str],
+        *,
+        system_prompt: str | None = None,
+        separator: str = "\n\n",
+        max_tokens: int | None = None,
+        enable_thinking: bool = False,
+    ) -> int:
+        return len(parts)
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        enable_thinking: bool = False,
+        timeout: float | None = None,
+    ) -> str:
+        del temperature, max_tokens, enable_thinking, timeout
+        self.prompts.append(prompt)
+        self.system_prompts.append(system_prompt or "")
+        if self.reply is not None:
+            return self.reply
+        return (
+            "verbatimScientificName: Mus musculus\n"
+            "verbatimTraitName: adults\n"
+            "verbatimTraitValue: 12.5\n"
+            "verbatimTraitUnit: kg\n"
+        )
 
     async def generate_model(
         self,
@@ -366,8 +405,8 @@ class StubVLLMService:
                 "observations": [
                     {
                         "taxon": "Mus musculus",  # kotihiiri
-                        "trait_code": "body_mass",
-                        "value": 12.5,
+                        "trait_name": "body mass",
+                        "value": "12.5",
                         "unit": "g",
                         "evidence_block_id": ident,
                         "quotation": "12.5 g",
@@ -493,6 +532,7 @@ class StubJobs:
         self.claim_error: Exception | None = None
         self.doc_create_error: Exception | None = None
         self.doc_get_error: Exception | None = None
+        self.delete_error: Exception | None = None
 
     @property
     def state(self) -> JobState | None:
@@ -512,6 +552,12 @@ class StubJobs:
             raise self.get_error
         self.events.append("job_state.get")
         return self.states.get(str(job_id))
+
+    def _name(self, state: JobState) -> str | None:
+        document = self.documents.get(state.document_checksum)
+        if document is None:
+            return None
+        return document.display_name
 
     async def claim(
         self,
@@ -533,7 +579,7 @@ class StubJobs:
             if "failed" not in ALLOWED_TRANSITIONS[state.status]:
                 return "skipped"
             self.states[str(job_id)] = state.with_changes(
-                status="failed", error_code="internal_error"
+                status="failed", error_code="retries_exhausted", failed_stage=state.status
             )
             return "exhausted"
         if status == "parsing":
@@ -579,36 +625,60 @@ class StubJobs:
             return "skipped"
         if "failed" not in ALLOWED_TRANSITIONS[state.status]:
             return "not_allowed"
-        self.states[str(job_id)] = state.with_changes(status="failed", error_code=code)
+        self.states[str(job_id)] = state.with_changes(
+            status="failed", error_code=code, failed_stage=state.status
+        )
         return "recorded"
+
+    async def delete_finished(self, connection: object, job_id: object) -> str:
+        self.events.append("job_state.delete")
+        if self.delete_error is not None:
+            raise self.delete_error
+        state = self.states.get(str(job_id))
+        if state is None:
+            return "missing"
+        if state.status not in ("done", "failed"):
+            return "not_finished"
+        del self.states[str(job_id)]
+        return "deleted"
 
     async def list_jobs(
         self,
         connection: object,
         *,
+        job_id: object = None,
         status: JobStatus | None = None,
         parser: str | None = None,
-    ) -> list[JobState]:
+    ) -> list[tuple[JobState, str | None]]:
         self.events.append("job_state.list")
         if self.get_error is not None:
             raise self.get_error
+        if self.doc_get_error is not None:
+            raise self.doc_get_error
         jobs = list(self.states.values())
+        if job_id is not None:
+            jobs = [j for j in jobs if str(j.job_id) == str(job_id)]
         if status is not None:
             jobs = [j for j in jobs if j.status == status]
         if parser is not None:
             jobs = [j for j in jobs if j.parser == parser]
-        return jobs
+        return [(job, self._name(job)) for job in jobs]
 
     async def list_jobs_for_document(
         self,
         connection: object,
         checksum: str,
-    ) -> list[JobState]:
+    ) -> list[tuple[JobState, str | None]] | None:
         self.events.append("job_state.list_for_document")
         if self.get_error is not None:
             raise self.get_error
-        target = f"pdf/{checksum}"
-        return [j for j in self.states.values() if j.pdf_ref == target]
+        if checksum not in self.documents:
+            return None
+        return [
+            (job, self._name(job))
+            for job in self.states.values()
+            if job.document_checksum == checksum
+        ]
 
     async def get_document(self, connection: object, checksum: str) -> DocumentRecord | None:
         self.events.append("document.get")
@@ -645,20 +715,6 @@ class StubJobs:
         docs = list(self.documents.values())
         docs.sort(key=lambda d: d.created_at, reverse=True)
         return docs
-
-    async def get_document_display_names(
-        self,
-        connection: object,
-        checksums: Collection[str],
-    ) -> dict[str, str | None]:
-        self.events.append("document.get_display_names")
-        if self.doc_get_error is not None:
-            raise self.doc_get_error
-        return {
-            checksum: self.documents[checksum].display_name
-            for checksum in checksums
-            if checksum in self.documents
-        }
 
 
 def bind_jobs(monkeypatch: Any) -> None:
@@ -702,18 +758,22 @@ def bind_jobs(monkeypatch: Any) -> None:
     ) -> str:
         return await tables[-1].mark_failed(connection, job_id, code, from_statuses=from_statuses)
 
+    async def delete_finished(connection: object, job_id: object) -> str:
+        return await tables[-1].delete_finished(connection, job_id)
+
     async def list_jobs(
         connection: object,
         *,
+        job_id: object = None,
         status: JobStatus | None = None,
         parser: str | None = None,
-    ) -> list[JobState]:
-        return await tables[-1].list_jobs(connection, status=status, parser=parser)
+    ) -> list[tuple[JobState, str | None]]:
+        return await tables[-1].list_jobs(connection, job_id=job_id, status=status, parser=parser)
 
     async def list_jobs_for_document(
         connection: object,
         checksum: str,
-    ) -> list[JobState]:
+    ) -> list[tuple[JobState, str | None]] | None:
         return await tables[-1].list_jobs_for_document(connection, checksum)
 
     async def get_document(connection: object, checksum: str) -> DocumentRecord | None:
@@ -733,13 +793,7 @@ def bind_jobs(monkeypatch: Any) -> None:
     async def list_documents(connection: object) -> list[DocumentRecord]:
         return await tables[-1].list_documents(connection)
 
-    async def get_display_names(
-        connection: object,
-        checksums: Collection[str],
-    ) -> dict[str, str | None]:
-        return await tables[-1].get_document_display_names(connection, checksums)
-
-    async def open_pool(url: str) -> None:
+    async def open_pool(url: str, *, password: SecretStr | None = None) -> None:
         return None
 
     async def close_pool() -> None:
@@ -765,12 +819,12 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(job_queries, "record_parsed", record_parsed)
     monkeypatch.setattr(job_queries, "record_done", record_done)
     monkeypatch.setattr(job_queries, "mark_failed", mark_failed)
+    monkeypatch.setattr(job_queries, "delete_finished", delete_finished)
     monkeypatch.setattr(job_queries, "list_jobs", list_jobs)
     monkeypatch.setattr(job_queries, "list_jobs_for_document", list_jobs_for_document)
     monkeypatch.setattr(document_queries, "get", get_document)
     monkeypatch.setattr(document_queries, "create", create_document)
     monkeypatch.setattr(document_queries, "list_documents", list_documents)
-    monkeypatch.setattr(document_queries, "get_display_names", get_display_names)
     monkeypatch.setattr(database, "open", open_pool)
     monkeypatch.setattr(database, "aclose", close_pool)
     monkeypatch.setattr(database, "transaction", _transaction)

@@ -1,17 +1,15 @@
 import logging
 from pathlib import Path
 
-from pydantic import AnyUrl, Field, PostgresDsn, field_validator
+from pydantic import AnyUrl, Field, PostgresDsn, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from bioparser.docker_secrets import SECRETS_DIR
 from bioparser.logging_config import parse_level
 
 DEFAULT_EXTRACT_TIME_LIMIT_SECONDS = 10 * 60
 DEFAULT_EXTRACT_MAX_RETRIES = 3
 
-# A character budget, not a token budget.
-# The generation ceiling is BIOPARSER_VLLM_MAX_TOKENS on the vLLM client.
-DEFAULT_EXTRACTION_CHAR_BUDGET = 8000
 # Probe port for GET /health.
 DEFAULT_LIVENESS_PORT = 8081
 
@@ -27,18 +25,21 @@ class ExtractWorkerSettings(BaseSettings):
         env_prefix="BIOPARSER_",
         extra="ignore",
         hide_input_in_errors=True,
+        secrets_dir=SECRETS_DIR,
     )
 
     log_level: int = logging.INFO
-    redis_url: AnyUrl
-    # The URL can hold the password. repr=False keeps it out of repr(settings).
-    database_url: PostgresDsn = Field(repr=False)
+    # A URL can hold its password: repr=False and exclude=True hide it. Compose gives the
+    # passwords as Docker secrets instead (see bioparser.docker_secrets).
+    redis_url: AnyUrl = Field(repr=False, exclude=True)
+    redis_password: SecretStr | None = None
+    database_url: PostgresDsn = Field(repr=False, exclude=True)
+    database_password: SecretStr | None = None
     artifact_storage_path: Path
     extract_queue_name: str = Field(min_length=1)
     redis_timeout_seconds: float = Field(default=5.0, gt=0)
     extract_time_limit_seconds: float = Field(default=DEFAULT_EXTRACT_TIME_LIMIT_SECONDS, gt=0)
     extract_max_retries: int = Field(default=DEFAULT_EXTRACT_MAX_RETRIES, ge=0)
-    extraction_char_budget: int = Field(default=DEFAULT_EXTRACTION_CHAR_BUDGET, ge=50)
     liveness_port: int = Field(default=DEFAULT_LIVENESS_PORT, ge=1, le=65535)
 
     @property

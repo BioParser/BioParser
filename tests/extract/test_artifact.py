@@ -1,7 +1,6 @@
 import pytest
 from pydantic import ValidationError
 
-from bioparser.extract.backend.default.schema import Extraction, ModelObservation
 from bioparser.extract.models import (
     Citation,
     Correction,
@@ -94,20 +93,6 @@ def test_the_stored_artifact_has_no_observation_cap() -> None:
     assert len(artifact.observations) == 9
 
 
-def test_the_model_payload_keeps_its_observation_cap() -> None:
-    observation = ModelObservation(
-        taxon="Mus musculus",
-        trait_code="body_mass",
-        value=12.5,
-        unit="g",
-        evidence_block_id="b0",
-        quotation="12.5 g",
-    )
-
-    with pytest.raises(ValidationError):
-        Extraction(observations=[observation for _ in range(9)])
-
-
 def test_a_choice_value_need_not_occur_in_its_passage() -> None:
     observation = _observation(
         individualCount=Interpretation(value="12", passage=_cite("8 males and 4 females", 0, 22))
@@ -157,7 +142,39 @@ def test_a_scientific_name_can_expand_the_printed_citation() -> None:
 
     assert isinstance(observation.scientificName, Interpretation)
     assert observation.scientificName.value == "Mus musculus"
-    assert observation.verbatimScientificName.text == "M. musculus"
+    printed = observation.verbatimScientificName
+    assert printed is not None
+    assert printed.text == "M. musculus"
+
+
+def test_a_measurement_may_omit_the_printed_name() -> None:
+    data = _observation().model_dump()
+    del data["verbatimScientificName"]
+    observation = Observation.model_validate(data)
+    artifact = ExtractionArtifact.model_validate(
+        {
+            "extractor": "default",
+            "extractor_version": "2",
+            "observations": [data],
+        }
+    )
+
+    assert observation.verbatimScientificName is None
+    assert observation.verbatimTraitName.text == "body mass"
+    assert artifact.observations[0].verbatimScientificName is None
+
+
+def test_a_name_reading_may_stand_without_the_printed_name() -> None:
+    data = _observation().model_dump()
+    del data["verbatimScientificName"]
+    data["scientificName"] = Interpretation(
+        value="Mus musculus", passage=_cite("the mouse")
+    ).model_dump()
+    observation = Observation.model_validate(data)
+
+    assert observation.verbatimScientificName is None
+    assert isinstance(observation.scientificName, Interpretation)
+    assert observation.scientificName.value == "Mus musculus"
 
 
 def test_a_range_without_a_central_value_is_kept() -> None:

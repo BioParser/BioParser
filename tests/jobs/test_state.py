@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from bioparser.jobs import JOB_STATE_SCHEMA_VERSION, JobState, SafeError
 from bioparser.jobs.state import ALLOWED_TRANSITIONS, JobStatus
 
-PDF_REF = "6b1f0c2a-7d44-4e1a-9c3b-2f8e5a0d6c11"
+CHECKSUM = "ab" * 32
 RESULT_REF = "7c2e1d3b-8e55-4f2b-ad4c-3a9f6b1e7d22"
 EXTRACT_REF = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -19,7 +19,7 @@ def _queued(**overrides: object) -> JobState:
         "status": "queued",
         "parser": "default",
         "extractor": "default",
-        "pdf_ref": PDF_REF,
+        "document_checksum": CHECKSUM,
         "created_at": CREATED_AT,
     }
     fields.update(overrides)
@@ -104,10 +104,11 @@ def test_done_requires_both_artifact_refs() -> None:
 
 
 def test_failed_job_round_trips_through_json() -> None:
-    state = _queued(status="failed", error_code="parse_failed")
+    state = _queued(status="failed", error_code="parse_failed", failed_stage="parsing")
     restored = JobState.model_validate_json(state.model_dump_json())
     assert restored == state
     assert restored.error_code == "parse_failed"
+    assert restored.failed_stage == "parsing"
 
 
 # --- status/field invariants --------------------------------------------
@@ -137,9 +138,11 @@ def test_failed_job_may_keep_the_parser_artifact() -> None:
         status="failed",
         parse_result_ref=RESULT_REF,
         error_code="extraction_failed",
+        failed_stage="extracting",
     )
     assert state.parse_result_ref == RESULT_REF
     assert state.extract_result_ref is None
+    assert state.failed_stage == "extracting"
 
 
 def test_failed_job_rejects_extraction_result() -> None:
@@ -149,7 +152,22 @@ def test_failed_job_rejects_extraction_result() -> None:
             parse_result_ref=RESULT_REF,
             extract_result_ref=EXTRACT_REF,
             error_code="extraction_failed",
+            failed_stage="extracting",
         )
+
+
+def test_failed_stage_must_match_the_parser_artifact() -> None:
+    with pytest.raises(ValidationError):
+        _queued(
+            status="failed",
+            error_code="parse_failed",
+            failed_stage="parsing",
+            parse_result_ref=RESULT_REF,
+        )
+    with pytest.raises(ValidationError):
+        _queued(status="failed", error_code="extraction_failed", failed_stage="parsed")
+    with pytest.raises(ValidationError):
+        _queued(status="queued", failed_stage="queued")
 
 
 @pytest.mark.parametrize("status", ["queued", "parsing"])
@@ -191,7 +209,7 @@ def test_job_state_is_frozen() -> None:
 
 def test_job_state_rejects_unknown_schema_version() -> None:
     with pytest.raises(ValidationError):
-        _queued(schema_version=2)
+        _queued(schema_version=1)
 
 
 # --- Jobstate fields --------------------------------------------------------
@@ -229,17 +247,16 @@ def test_job_id_must_be_uuid4() -> None:
 def test_artifact_refs_accept_artifact_paths() -> None:
     state = _queued(
         status="parsed",
-        pdf_ref="artifacts/doc-1/input.pdf",
         parse_result_ref="artifacts/doc-1/parsed.json",
     )
-    assert state.pdf_ref == "artifacts/doc-1/input.pdf"
+    assert state.document_checksum == CHECKSUM
     assert state.parse_result_ref == "artifacts/doc-1/parsed.json"
 
 
-@pytest.mark.parametrize("path", ["", "/abs", "a//b", "a/../b", "has space"])
-def test_malformed_pdf_ref_is_rejected(path: str) -> None:
+@pytest.mark.parametrize("checksum", ["", "abc", "A" * 64, "g" * 64, "ab" * 32 + " "])
+def test_malformed_document_checksum_is_rejected(checksum: str) -> None:
     with pytest.raises(ValidationError):
-        _queued(pdf_ref=path)
+        _queued(document_checksum=checksum)
 
 
 @pytest.mark.parametrize("path", ["", "/abs", "a//b", "a/../b", "has space"])
@@ -262,7 +279,7 @@ def test_stored_uuid_refs_stay_readable() -> None:
     """Records written before the type change hold UUID strings. They must still load."""
     raw = _queued(status="parsed", parse_result_ref=RESULT_REF).model_dump_json()
     restored = JobState.model_validate_json(raw)
-    assert restored.pdf_ref == PDF_REF
+    assert restored.document_checksum == CHECKSUM
     assert restored.parse_result_ref == RESULT_REF
 
 

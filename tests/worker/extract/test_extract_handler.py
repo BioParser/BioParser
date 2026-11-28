@@ -6,6 +6,8 @@ from typing import cast
 from uuid import UUID
 
 import pytest
+from dramatiq.brokers.stub import StubBroker
+from dramatiq.middleware.time_limit import TimeLimit
 from pydantic import BaseModel
 from stubs import (
     MemoryStorage,
@@ -21,7 +23,7 @@ from bioparser.artifact_paths import (
     parse_result_path,
 )
 from bioparser.db.engine import DatabaseUnavailableError
-from bioparser.extract.backend.default.extractor import extract_observations
+from bioparser.extract.backend.default.extractor import extract_observations, render_prompt
 from bioparser.extract.backend.default.locate import cited_observations
 from bioparser.extract.backend.default.schema import Extraction, ModelObservation
 from bioparser.extract.backend.factory import get_extractor
@@ -46,6 +48,7 @@ from bioparser.jobs.queue import (
     JobDeferred,
     JobTimeLimitExceeded,
 )
+from bioparser.jobs.queue.dramatiq import DramatiqJobConsumer, DramatiqJobSubmitter
 from bioparser.parser.models import (
     PARSER_ARTIFACT_SCHEMA_VERSION,
     BlockKind,
@@ -57,7 +60,12 @@ from bioparser.parser.models import (
     TextContent,
 )
 from bioparser.services.vllm import VLLMService
-from bioparser.services.vllm.vllm import VLLMError, VLLMRequestRejectedError, VLLMTruncatedError
+from bioparser.services.vllm.vllm import (
+    VLLMContextLengthError,
+    VLLMError,
+    VLLMRequestRejectedError,
+    VLLMTruncatedError,
+)
 from bioparser.worker.extract.before_claim import vllm_before_claim
 from bioparser.worker.extract.config import DEFAULT_EXTRACT_MAX_RETRIES
 from bioparser.worker.extract.handler import ExtractJobHandler
@@ -65,19 +73,21 @@ from bioparser.worker.extract.handler import ExtractJobHandler
 JOB_ID = UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34")
 PARSE_REF = "6b1f0c2a-7d44-4e1a-9c3b-2f8e5a0d6c11"
 PDF_CHECKSUM = "a" * 64
-RESULT_PATH = extract_result_path(PARSE_REF, "default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME])
-QUOTE = "Mus musculus adults averaged 12.5 kg in the sampled population."
+RESULT_PATH = extract_result_path(
+    PARSE_REF, "default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME], str(JOB_ID)
+)
+QUOTE = "Mus musculus adult body mass averaged 12.5 kg in the sampled population."
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _stub() -> StubVLLMService:
-    """A model answer whose name, value and unit each occur once in the quotation."""
+    """A model answer whose name, trait_name, value and unit each occur once in the quotation."""
     return StubVLLMService(
         observations=[
             {
                 "taxon": "Mus musculus",
-                "trait_code": "body_mass",
-                "value": 12.5,
+                "trait_name": "body mass",
+                "value": "12.5",
                 "unit": "kg",
                 "evidence_block_id": "b0",
                 "quotation": QUOTE,
@@ -127,7 +137,7 @@ def _parsed() -> JobState:
         status="parsed",
         parser="default",
         extractor="default",
-        pdf_ref="pdf/abc",
+        document_checksum="ab" * 32,
         parse_result_ref=PARSE_REF,
         created_at=CREATED_AT,
     )
@@ -155,7 +165,7 @@ def _real_extract(
 
     def extract(artifact: ParserArtifact) -> Awaitable[ExtractionArtifact]:
         async def run() -> ExtractionArtifact:
-            result = await extract_observations(service, artifact, char_budget=8000)
+            result = await extract_observations(service, artifact)
             return _artifact(cited_observations(result.output, artifact))
 
         return run()
@@ -201,7 +211,6 @@ def _registered(vllm: StubVLLMService) -> Callable[[str], Extractor]:
         return get_extractor(
             name,
             vllm=cast(VLLMService, vllm),
-            char_budget=8000,
         )
 
     return extractor_factory
@@ -240,7 +249,9 @@ def test_success_stores_the_report_and_marks_done() -> None:
     assert value is not None
     assert value.text == "12.5"
     assert QUOTE[value.evidence[0].start : value.evidence[0].end] == "12.5"
-    assert stored.observations[0].verbatimScientificName.text == "Mus musculus"
+    printed = stored.observations[0].verbatimScientificName
+    assert printed is not None
+    assert printed.text == "Mus musculus"
     assert stored.extractor == "default"
     assert stored.extractor_version == EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
     assert "model" not in stored.model_dump()
@@ -266,6 +277,24 @@ def test_duplicate_delivery_does_not_call_the_model_again() -> None:
     assert jobs.state.status == "done"
 
 
+def test_a_retry_reuses_an_extraction_stored_before_done() -> None:
+    jobs = StubJobs(_parsed().with_changes(status="extracting", extracting_claims=1))
+    storage = _storage()
+    storage.payloads[RESULT_PATH] = _artifact([]).model_dump_json().encode()
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        raise AssertionError("model was called")
+
+    handler = _handler(jobs, storage, extract)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "done"
+    assert jobs.state.extract_result_ref == RESULT_PATH
+
+
 def test_an_unlocated_observation_is_not_stored() -> None:
     jobs = StubJobs(_parsed())
     storage = _storage()
@@ -273,8 +302,8 @@ def test_an_unlocated_observation_is_not_stored() -> None:
         observations=[
             {
                 "taxon": "Mus musculus",
-                "trait_code": "body_mass",
-                "value": 12.5,
+                "trait_name": "body mass",
+                "value": "12.5",
                 "unit": "kg",
                 "evidence_block_id": "b0",
                 "quotation": "not in the paper",
@@ -341,6 +370,93 @@ def test_a_rejected_request_is_permanent() -> None:
     assert jobs.state.status == "failed"
     assert jobs.state.error_code == "extraction_failed"
     assert jobs.state.claims("extracting") == 1
+
+
+def test_a_long_paper_keeps_the_prefix_that_fits() -> None:
+    paper = _parser_artifact()
+    second = (
+        paper.pages[0]
+        .blocks[0]
+        .model_copy(update={"block_id": "b1", "order": 1, "content": TextContent(text="later")})
+    )
+    paper.pages[0].blocks.append(second)
+
+    class ShortFit(StubVLLMService):
+        async def fit_prefix(
+            self,
+            parts: list[str],
+            *,
+            system_prompt: str | None = None,
+            separator: str = "\n\n",
+            max_tokens: int | None = None,
+            enable_thinking: bool = False,
+        ) -> int:
+            return 1
+
+    prompt = asyncio.run(render_prompt(paper, vllm=cast(VLLMService, ShortFit())))
+
+    assert prompt.text == f"[b0] {QUOTE}"
+    assert prompt.blocks == {"b0": QUOTE}
+
+
+def test_a_short_prefix_is_logged_without_the_text(caplog: pytest.LogCaptureFixture) -> None:
+    paper = _parser_artifact()
+    second = (
+        paper.pages[0]
+        .blocks[0]
+        .model_copy(update={"block_id": "b1", "order": 1, "content": TextContent(text="later")})
+    )
+    paper.pages[0].blocks.append(second)
+
+    class ShortFit(StubVLLMService):
+        async def fit_prefix(
+            self,
+            parts: list[str],
+            *,
+            system_prompt: str | None = None,
+            separator: str = "\n\n",
+            max_tokens: int | None = None,
+            enable_thinking: bool = False,
+        ) -> int:
+            return 1
+
+    with caplog.at_level(logging.WARNING, logger="bioparser.extract.backend.default.extractor"):
+        asyncio.run(render_prompt(paper, vllm=cast(VLLMService, ShortFit())))
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "extraction prompt kept 1 of 2 eligible blocks"
+    ]
+    assert QUOTE not in caplog.text
+    assert "later" not in caplog.text
+
+
+def test_eligible_text_that_does_not_fit_is_a_context_length_error() -> None:
+    class NoneFit(StubVLLMService):
+        async def fit_prefix(
+            self,
+            parts: list[str],
+            *,
+            system_prompt: str | None = None,
+            separator: str = "\n\n",
+            max_tokens: int | None = None,
+            enable_thinking: bool = False,
+        ) -> int:
+            return 0
+
+    with pytest.raises(VLLMContextLengthError, match="context window"):
+        asyncio.run(render_prompt(_parser_artifact(), vllm=cast(VLLMService, NoneFit())))
+
+
+def test_a_paper_with_no_eligible_text_stays_empty() -> None:
+    paper = _parser_artifact()
+    paper.pages[0].blocks[0] = (
+        paper.pages[0].blocks[0].model_copy(update={"role": BlockRole.REFERENCE})
+    )
+
+    prompt = asyncio.run(render_prompt(paper, vllm=cast(VLLMService, StubVLLMService())))
+
+    assert prompt.text == ""
+    assert prompt.blocks == {}
 
 
 def test_vllm_down_leaves_the_job_parsed(caplog: pytest.LogCaptureFixture) -> None:
@@ -432,7 +548,7 @@ def test_vllm_answering_still_extracts() -> None:
     assert vllm.prompts
 
 
-def test_on_failed_on_a_parsed_job_says_it_cannot_be_marked_failed(
+def test_on_failed_on_a_parsed_job_records_the_wait_for_extraction(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     jobs = StubJobs(_parsed())
@@ -442,9 +558,11 @@ def test_on_failed_on_a_parsed_job_says_it_cannot_be_marked_failed(
     asyncio.run(handler.aclose())
 
     assert jobs.state is not None
-    assert jobs.state.status == "parsed"
-    assert "cannot be marked failed" in caplog.text
-    assert "already finished or moved on" not in caplog.text
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "retries_exhausted"
+    assert jobs.state.failed_stage == "parsed"
+    assert jobs.state.parse_result_ref == PARSE_REF
+    assert "Marked the job failed (retries_exhausted)" in caplog.text
 
 
 def test_vllm_errors_are_retried() -> None:
@@ -505,7 +623,7 @@ def test_a_job_still_parsing_is_left_alone() -> None:
         status="parsing",
         parser="default",
         extractor="default",
-        pdf_ref="pdf/abc",
+        document_checksum="ab" * 32,
         created_at=CREATED_AT,
     )
     jobs = StubJobs(state)
@@ -532,7 +650,21 @@ def test_deferral_expiry_marks_an_extracting_job_failed() -> None:
 
     assert jobs.state is not None
     assert jobs.state.status == "failed"
-    assert jobs.state.error_code == "internal_error"
+    assert jobs.state.error_code == "deferral_expired"
+    assert jobs.state.failed_stage == "extracting"
+    assert jobs.state.parse_result_ref == PARSE_REF
+
+
+def test_deferral_expiry_while_still_parsed_keeps_the_parser_artifact() -> None:
+    jobs = StubJobs(_parsed())
+    handler = _handler(jobs, _storage(), _real_extract(_stub()))
+    asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "deferral_expired"
+    assert jobs.state.failed_stage == "parsed"
     assert jobs.state.parse_result_ref == PARSE_REF
 
 
@@ -545,10 +677,11 @@ def test_on_failed_records_timeout_and_keeps_the_parser_artifact() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "failed"
     assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "extracting"
     assert jobs.state.parse_result_ref == PARSE_REF
 
 
-def test_second_job_with_the_same_parser_artifact_reuses_the_result() -> None:
+def test_second_job_with_the_same_parser_artifact_extracts_again() -> None:
     storage = _storage()
     vllm = _stub()
     first = StubJobs(_parsed())
@@ -562,11 +695,14 @@ def test_second_job_with_the_same_parser_artifact_reuses_the_result() -> None:
     asyncio.run(handler.handle(ExtractJobMessage(job_id=other_id)))
     asyncio.run(handler.aclose())
 
-    assert len(vllm.prompts) == 1
-    assert storage.stores == 1
+    assert len(vllm.prompts) == 2
+    assert storage.stores == 2
     assert second.state is not None
     assert second.state.status == "done"
-    assert second.state.extract_result_ref == RESULT_PATH
+    assert second.state.extract_result_ref == extract_result_path(
+        PARSE_REF, "default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME], str(other_id)
+    )
+    assert second.state.extract_result_ref != RESULT_PATH
 
 
 def test_an_invalid_stored_extraction_fails_without_calling_the_model() -> None:
@@ -590,7 +726,7 @@ def test_an_invalid_stored_extraction_fails_without_calling_the_model() -> None:
 
 
 def test_a_parse_path_that_cannot_take_an_extraction_is_internal_error() -> None:
-    suffix = "/extracted/default/2"
+    suffix = f"/extracted/default/2/{JOB_ID}"
     ref = "/".join(("a" * 200, "b" * 200, "c" * 93))
     assert len(ref) <= ARTIFACT_PATH_MAX_LENGTH
     assert len(ref) + len(suffix) > ARTIFACT_PATH_MAX_LENGTH
@@ -611,8 +747,8 @@ def test_a_parse_path_that_cannot_take_an_extraction_is_internal_error() -> None
 
 
 def test_two_mineru_tiers_get_two_extractions() -> None:
-    basic_text = "Mus musculus basic tier recorded 12.5 kg."
-    standard_text = "Mus musculus standard tier recorded 40.0 kg."
+    basic_text = "Mus musculus basic tier body mass recorded 12.5 kg."
+    standard_text = "Mus musculus standard tier body mass recorded 40.0 kg."
     basic_ref = parse_result_path(PDF_CHECKSUM, "mineru", "2", "basic")
     standard_ref = parse_result_path(PDF_CHECKSUM, "mineru", "2", "standard")
     storage = _storage()
@@ -626,8 +762,8 @@ def test_two_mineru_tiers_get_two_extractions() -> None:
         seen.append(content.text)
         observation = ModelObservation(
             taxon="Mus musculus",
-            trait_code="body_mass",
-            value=12.5,
+            trait_name="body mass",
+            value="12.5",
             unit="kg",
             evidence_block_id="b0",
             quotation=content.text,
@@ -646,8 +782,8 @@ def test_two_mineru_tiers_get_two_extractions() -> None:
     asyncio.run(handler.aclose())
 
     version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
-    basic_path = extract_result_path(basic_ref, "default", version)
-    standard_path = extract_result_path(standard_ref, "default", version)
+    basic_path = extract_result_path(basic_ref, "default", version, str(JOB_ID))
+    standard_path = extract_result_path(standard_ref, "default", version, str(other_id))
     assert basic.state is not None and standard.state is not None
     assert basic.state.extract_result_ref == basic_path
     assert standard.state.extract_result_ref == standard_path
@@ -694,7 +830,9 @@ def test_worker_runs_the_extractor_named_on_the_job(monkeypatch: pytest.MonkeyPa
 
     assert seen == ["other"]
     assert jobs.state is not None
-    assert jobs.state.extract_result_ref == extract_result_path(PARSE_REF, "other", "4")
+    assert jobs.state.extract_result_ref == extract_result_path(
+        PARSE_REF, "other", "4", str(JOB_ID)
+    )
 
 
 def _range(start: int, end: int, text: str) -> Citation:
@@ -750,7 +888,6 @@ def test_registered_extractor_stores_the_resolved_version() -> None:
         return get_extractor(
             name,
             vllm=cast(VLLMService, vllm),
-            char_budget=8000,
         )
 
     handler = ExtractJobHandler(
@@ -768,7 +905,7 @@ def test_registered_extractor_stores_the_resolved_version() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "done"
     assert jobs.state.extract_result_ref == extract_result_path(
-        PARSE_REF, DEFAULT_EXTRACTOR_NAME, version
+        PARSE_REF, DEFAULT_EXTRACTOR_NAME, version, str(JOB_ID)
     )
     assert vllm.prompts
 
@@ -792,7 +929,7 @@ def test_artifact_path_uses_the_version_resolved_for_the_run(
 
     assert jobs.state is not None
     assert jobs.state.extract_result_ref == extract_result_path(
-        PARSE_REF, DEFAULT_EXTRACTOR_NAME, "4"
+        PARSE_REF, DEFAULT_EXTRACTOR_NAME, "4", str(JOB_ID)
     )
 
 
@@ -859,13 +996,58 @@ def test_an_unknown_extractor_is_internal_error() -> None:
     assert jobs.state.error_code == "internal_error"
 
 
-def test_malformed_message_cannot_fail_a_parsed_job() -> None:
-    """`parsed` has no transition to `failed`. The job stays for a valid wake-up."""
+def test_a_malformed_extract_message_fails_a_parsed_job() -> None:
+    """The extract queue gave up before claiming, so the parse result stays."""
     jobs = StubJobs(_parsed())
     handler = _handler(jobs, _storage(), _real_extract(_stub()))
     asyncio.run(handler.on_malformed({"job_id": str(JOB_ID), "extra": "nope"}))
     asyncio.run(handler.aclose())
 
     assert jobs.state is not None
-    assert jobs.state.status == "parsed"
-    assert jobs.state.error_code is None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+    assert jobs.state.failed_stage == "parsed"
+    assert jobs.state.parse_result_ref == PARSE_REF
+
+
+def _consume(handler: ExtractJobHandler, *, max_retries: int, time_limit_ms: int) -> None:
+    """Submit the job and run it to the end through a real queue on an in-memory broker."""
+    broker = StubBroker(fail_fast_default=False)
+    try:
+        (time_limit,) = [m for m in broker.middleware if isinstance(m, TimeLimit)]
+        time_limit.manager.interval = 0.05  # type: ignore[union-attr]
+        queue = DramatiqJobConsumer(
+            name="extract",
+            model=ExtractJobMessage,
+            broker=broker,
+            max_retries=max_retries,
+            min_backoff_ms=1,
+            time_limit_ms=time_limit_ms,
+            worker_timeout_ms=50,
+        )
+        asyncio.run(DramatiqJobSubmitter(name="extract", broker=broker).submit(_message()))
+        queue.consume(handler, until_empty=True)
+    finally:
+        asyncio.run(handler.aclose())
+        broker.flush_all()
+        broker.close()
+
+
+def test_queue_time_limit_fails_the_job_as_timeout_without_retry() -> None:
+    """A cancelled extraction is one timeout, even when the queue has retries left."""
+    calls = 0
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(30)
+        raise AssertionError("the time limit never interrupted the extraction")
+
+    jobs = StubJobs(_parsed())
+    _consume(_handler(jobs, _storage(), extract), max_retries=3, time_limit_ms=200)
+
+    assert calls == 1
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "extracting"

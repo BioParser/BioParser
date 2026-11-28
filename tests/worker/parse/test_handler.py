@@ -14,9 +14,9 @@ from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware.time_limit import TimeLimit
 from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs, failed_task, fake_mineru
 
-from bioparser.artifact_paths import parse_result_path
+from bioparser.artifact_paths import parse_result_path, pdf_path
 from bioparser.db.engine import DatabaseError, DatabaseUnavailableError
-from bioparser.jobs.queue import JobDeferred, JobTimeLimitExceeded
+from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
 from bioparser.jobs.queue.dramatiq import DramatiqJobConsumer, DramatiqJobSubmitter
 from bioparser.jobs.queue.messages import ParseJobMessage
 from bioparser.jobs.state import CorruptJobStateError, JobNotFoundError, JobState
@@ -39,18 +39,16 @@ from bioparser.parser.models import (
     TextContent,
 )
 from bioparser.parser.protocol import PdfParser
+from bioparser.parser_names import PARSER_VERSIONS
 from bioparser.services.mineru.client import MinerUClient
 from bioparser.worker.parse.before_claim import mineru_before_claim
 from bioparser.worker.parse.config import DEFAULT_PARSE_MAX_RETRIES
 from bioparser.worker.parse.handler import ParseJobHandler
 
 JOB_ID = UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34")
-PDF_REF = (
-    "6b1f0c2a-7d44-4e1a-9c3b-2f8e5a0d6c11"  # kept as a UUID: the worker doesn't depend on its shape
-)
 PDF_BYTES = b"%PDF-1.4"
 PDF_CHECKSUM = hashlib.sha256(PDF_BYTES).hexdigest()
-RESULT_PATH = parse_result_path(PDF_CHECKSUM, "default", "1")
+RESULT_PATH = parse_result_path(PDF_CHECKSUM, "default", PARSER_VERSIONS["default"])
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -71,7 +69,7 @@ def _mineru_ready_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _storage() -> MemoryStorage:
-    return MemoryStorage({PDF_REF: PDF_BYTES})
+    return MemoryStorage({pdf_path(PDF_CHECKSUM): PDF_BYTES})
 
 
 class RecordingParser:
@@ -122,7 +120,7 @@ def _queued() -> JobState:
         status="queued",
         parser="default",
         extractor="default",
-        pdf_ref=PDF_REF,
+        document_checksum=PDF_CHECKSUM,
         created_at=CREATED_AT,
     )
 
@@ -258,7 +256,8 @@ def test_claim_is_counted_and_a_further_start_stops_at_the_cap() -> None:
 
     assert len(parser.paths) == 1
     assert jobs.state.status == "failed"
-    assert jobs.state.error_code == "internal_error"
+    assert jobs.state.error_code == "retries_exhausted"
+    assert jobs.state.failed_stage == "parsing"
     assert jobs.state.claims("parsing") == 1
 
 
@@ -516,6 +515,37 @@ def test_parser_timeout_fails_with_timeout_without_retry(error: BaseException) -
     assert jobs.state.error_code == "timeout"
 
 
+def test_a_cancelled_stage_clears_the_request_before_recording_timeout() -> None:
+    """The failure write runs after the swallowed cancellation is cleared."""
+    started = asyncio.Event()
+
+    class _HangingParser:
+        async def parse(self, path: Path) -> ParserArtifact:
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("the cancellation never reached the parser")
+
+    jobs = StubJobs(_queued())
+    handler = _handler(
+        jobs, _storage(), RecordingParser(_artifact()), factory=lambda _name: _HangingParser()
+    )
+
+    async def run() -> asyncio.Task[None]:
+        task = asyncio.create_task(handler.handle(_message()))
+        await started.wait()
+        task.cancel()
+        await task
+        return task
+
+    task = asyncio.run(run())
+    asyncio.run(handler.aclose())
+
+    assert task.cancelling() == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+
+
 def test_invalid_existing_artifact_fails_the_job() -> None:
     jobs = StubJobs(_queued())
     storage = _storage()
@@ -618,7 +648,7 @@ def test_on_failed_does_not_reopen_a_finished_job(capsys: pytest.CaptureFixture[
     asyncio.run(handler.aclose())
     assert jobs.state == finished
     records = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
-    assert any("Not marking the job failed (internal_error)" in r["msg"] for r in records)
+    assert any("Not marking the job failed (retries_exhausted)" in r["msg"] for r in records)
     assert not any("Marked the job failed" in r["msg"] for r in records)
 
 
@@ -749,7 +779,8 @@ def test_a_failing_parse_is_retried_then_fails_the_job() -> None:
     assert len(parser.paths) == 3
     assert jobs.state is not None
     assert jobs.state.status == "failed"
-    assert jobs.state.error_code == "internal_error"
+    assert jobs.state.error_code == "retries_exhausted"
+    assert jobs.state.failed_stage == "parsing"
 
 
 def test_claim_cap_stops_retries_that_the_queue_would_still_allow() -> None:
@@ -762,7 +793,31 @@ def test_claim_cap_stops_retries_that_the_queue_would_still_allow() -> None:
     assert len(parser.paths) == 2
     assert jobs.state is not None
     assert jobs.state.status == "failed"
-    assert jobs.state.error_code == "internal_error"
+    assert jobs.state.error_code == "retries_exhausted"
+    assert jobs.state.failed_stage == "parsing"
+
+
+def test_an_expired_mineru_deferral_records_the_stage() -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "deferral_expired"
+    assert jobs.state.failed_stage == "queued"
+
+
+def test_an_expired_postgres_deferral_uses_the_same_code() -> None:
+    jobs = StubJobs(_queued().with_changes(status="parsing", parsing_claims=1))
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.error_code == "deferral_expired"
+    assert jobs.state.failed_stage == "parsing"
 
 
 def test_queue_time_limit_fails_the_job_as_timeout_without_retry() -> None:
@@ -821,7 +876,9 @@ def test_the_mineru_result_path_has_the_tier_as_its_last_segment() -> None:
     asyncio.run(handler.aclose())
 
     assert jobs.state is not None
-    assert jobs.state.parse_result_ref == f"pdf/{PDF_CHECKSUM}/parsed/mineru/3/standard"
+    assert jobs.state.parse_result_ref == (
+        f"pdf/{PDF_CHECKSUM}/parsed/mineru/{PARSER_VERSIONS['mineru']}/standard"
+    )
 
 
 def test_each_backend_gets_its_own_result_path() -> None:
@@ -834,7 +891,9 @@ def test_each_backend_gets_its_own_result_path() -> None:
 
     assert jobs.state is not None
     # Without a tier the handler names the default tier's path
-    assert jobs.state.parse_result_ref == parse_result_path(PDF_CHECKSUM, "mineru", "3", "basic")
+    assert jobs.state.parse_result_ref == parse_result_path(
+        PDF_CHECKSUM, "mineru", PARSER_VERSIONS["mineru"], "basic"
+    )
 
 
 def test_the_parser_reads_a_closed_temp_file_that_is_removed_afterwards(
