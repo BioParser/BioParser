@@ -30,6 +30,18 @@ _DATE_FORMATS = (
     "%b %d %Y",
     "%B %d %Y",
 )
+_YEAR_MONTH_FORMATS = (
+    "%Y-%m",
+    "%Y/%m",
+    "%Y.%m",
+    "%m-%Y",
+    "%m/%Y",
+    "%m.%Y",
+    "%b %Y",
+    "%B %Y",
+    "%Y %b",
+    "%Y %B",
+)
 _NUMERIC_DAY_MONTH = re.compile(r"^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$")
 _ORDINAL = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.IGNORECASE)
 _LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
@@ -54,12 +66,12 @@ def parse_date(text: str) -> str | None:
     if re.fullmatch(r"[0-9]{4}", prepared):
         return prepared if int(prepared) >= 1 else None
 
-    if re.fullmatch(r"[0-9]{4}-[0-9]{2}", prepared):
+    for fmt in _YEAR_MONTH_FORMATS:
         try:
-            datetime.strptime(prepared, "%Y-%m")
+            parsed = datetime.strptime(prepared, fmt)
         except ValueError:
-            return None
-        return prepared
+            continue
+        return f"{parsed.year:04d}-{parsed.month:02d}"
 
     for fmt in _DATE_FORMATS:
         try:

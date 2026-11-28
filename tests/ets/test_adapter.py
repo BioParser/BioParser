@@ -295,7 +295,7 @@ def test_a_written_date_accepts_prose_and_other_separators() -> None:
     assert parse_date("Aug. 5. 2020") == "2020-08-05"
     assert parse_date("8\u2013Mar\u20131963") == "1963-03-08"
     assert parse_date("  8 Mar 1963  ") == "1963-03-08"
-    assert parse_date("March 1963") is None
+    assert parse_date("March 1963") == "1963-03"
     assert parse_date("8\u201310 March 1963") is None
 
 
