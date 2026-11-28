@@ -6,11 +6,13 @@ This folder includes the OKD/Kubernetes manifests (configs) for running BioParse
 
 ### Configs (ConfigMap)
 
-Copy [bioparser-configmap-example.yaml](bioparser-configmap-example.yaml) to `bioparser-configmap.yaml` in this folder. Git ignores the copy. Set `namespace` in the copy, then run:
+[bioparser-configmap.yaml](bioparser-configmap.yaml) in this folder is the ConfigMap for the OKD project `biogpt-ohtu-s2026`. Apply it with:
 
 ```sh
 oc apply -f manifests/bioparser-configmap.yaml
 ```
+
+For another cluster, copy [bioparser-configmap-example.yaml](bioparser-configmap-example.yaml) to `bioparser-configmap.yaml`, set `namespace`, and apply that copy.
 
 The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files.
 
