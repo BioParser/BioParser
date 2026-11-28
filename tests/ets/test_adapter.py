@@ -92,7 +92,7 @@ def test_a_located_observation_becomes_one_ets_row() -> None:
     assert dumped["individualCount"] == "25"
     assert dumped["measurementValue_min"] is None
     assert dumped["dispersion"] is None
-    assert dumped["warnings"] == ""
+    assert dumped["warnings"] == "not_verified:taxonRank"
     assert "evidence" not in dumped
     assert "trait" not in dumped
     aliases = {field.alias or name for name, field in EtsRow.model_fields.items()}
@@ -123,7 +123,7 @@ def test_a_stored_name_is_copied_and_not_verified() -> None:
     assert row.scientificName == "Mus musculus"
     assert row.taxonID is None
     assert row.verbatimScientificName == "M. musculus"
-    assert row.warnings == "not_verified:scientificName"
+    assert row.warnings == "not_verified:scientificName | not_verified:taxonRank"
 
 
 def test_a_stored_trait_part_does_not_fill_the_standardized_columns() -> None:
@@ -204,9 +204,9 @@ def test_sex_tries_the_reading_before_the_printed_word() -> None:
     fallback_row = to_ets(_artifact(fallback), references=_DOCUMENT_ID).rows[0]
 
     assert preferred_row.sex == "male"
-    assert preferred_row.warnings == ""
+    assert preferred_row.warnings == "not_verified:taxonRank"
     assert fallback_row.sex == "male"
-    assert fallback_row.warnings == ""
+    assert fallback_row.warnings == "not_verified:taxonRank"
 
 
 def test_a_country_code_is_written_in_uppercase() -> None:
@@ -331,7 +331,7 @@ def test_a_zero_padded_number_keeps_its_spelling() -> None:
     assert row.month == "03"
     assert row.day == "08"
     assert row.individualCount == "03"
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_an_empty_observation_list_returns_no_rows() -> None:
@@ -438,7 +438,7 @@ def test_a_missing_unit_stays_empty() -> None:
     row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
 
     assert row.verbatimTraitUnit is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_negative_age_is_parsed_and_reversed_bounds_are_kept() -> None:
@@ -522,7 +522,7 @@ def test_an_impossible_day_stays_and_a_leap_day_is_kept() -> None:
     assert (bad.year, bad.month, bad.day) == ("2021", "2", "31")
     assert "not_a_date:year,month,day" in bad.warnings
     assert (good.year, good.month, good.day) == ("2020", "2", "29")
-    assert good.warnings == ""
+    assert good.warnings == "not_verified:taxonRank"
 
 
 def test_a_range_and_a_dispersion_stay_printed() -> None:
@@ -540,7 +540,7 @@ def test_a_range_and_a_dispersion_stay_printed() -> None:
     assert row.measurementValue_min == "10"
     assert row.measurementValue_max == "14"
     assert row.statisticalMethod == "mean ± SD, range"
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_missing_method_stays_empty() -> None:
@@ -550,7 +550,7 @@ def test_a_missing_method_stays_empty() -> None:
 
     assert row.dispersion == "0.2"
     assert row.statisticalMethod is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_missing_count_and_dispersion_stay_empty() -> None:
@@ -560,7 +560,7 @@ def test_a_missing_count_and_dispersion_stay_empty() -> None:
 
     assert row.individualCount is None
     assert row.dispersion is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_decimal_keeps_the_printed_spelling() -> None:
@@ -575,7 +575,7 @@ def test_a_decimal_keeps_the_printed_spelling() -> None:
     assert row.measurementValue_min == "0.20"
     assert row.measurementValue_max == "10"
     assert row.dispersion == "0.00"
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_minimum_stays_printed() -> None:
@@ -585,7 +585,7 @@ def test_a_minimum_stays_printed() -> None:
 
     assert row.measurementValue_min == "1.5"
     assert row.measurementValue_max is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_an_empty_maximum_stays_empty() -> None:
@@ -597,7 +597,7 @@ def test_an_empty_maximum_stays_empty() -> None:
     assert row.measurementValue_max is None
     assert row.statisticalMethod is None
     assert row.dispersion is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_an_empty_document_id_is_rejected() -> None:
@@ -641,6 +641,8 @@ def test_taxon_rank_is_inferred_from_the_printed_name(name: str, expected_rank: 
     row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
 
     assert row.taxonRank == expected_rank
+    assert row.warnings == ("not_verified:taxonRank" if expected_rank is not None else "")
+    assert assess(observation).taxon_rank == expected_rank
     assert row.verbatimScientificName == name
     assert observation.model_dump() == before
 
@@ -669,4 +671,4 @@ def test_date_warnings_distinguish_ambiguous_and_invalid_dates(
     row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
 
     assert getattr(row, field) == expected
-    assert row.warnings == (f"{warning}:{field}" if warning else "")
+    assert row.warnings == "not_verified:taxonRank" + (f" | {warning}:{field}" if warning else "")
