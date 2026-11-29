@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bioparser.hashing import Sha256Hex
 
-PARSER_ARTIFACT_SCHEMA_VERSION = "2"
+PARSER_ARTIFACT_SCHEMA_VERSION = "3"
 _EDGE_PLACES = 4
 
 
