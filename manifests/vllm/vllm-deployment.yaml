@@ -14,6 +14,8 @@ spec:
       labels:
         app.kubernetes.io/name: vllm
     spec:
+      # No container uses the Kubernetes API.
+      automountServiceAccountToken: false
       containers:
         - name: vllm
           image: vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
@@ -26,11 +28,9 @@ spec:
               value: "/data"
             - name: ONEDNN_VERBOSE
               value: "0"
-            - name: HF_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: bioparser-secret
-                  key: HF_TOKEN
+            # huggingface_hub reads the token from this file. An empty file: no token.
+            - name: HF_TOKEN_PATH
+              value: "/etc/bioparser/secrets/hf_token"
             - name: HF_HOME
               value: "/data/huggingface"
             - name: XDG_CACHE_HOME
@@ -66,6 +66,11 @@ spec:
               mountPath: /data
             - name: dshm
               mountPath: /dev/shm
+            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at that
+            # path, and it drops a pod volume there.
+            - name: secrets
+              mountPath: /etc/bioparser/secrets
+              readOnly: true
           resources:
             requests:
               cpu: "12"
@@ -81,3 +86,11 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 2Gi
+        # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
+        - name: secrets
+          secret:
+            secretName: bioparser-secret
+            defaultMode: 0440
+            items:
+              - key: HF_TOKEN
+                path: hf_token

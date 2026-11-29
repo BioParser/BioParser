@@ -18,6 +18,8 @@ spec:
       labels:
         app: mineru
     spec:
+      # No container uses the Kubernetes API, and MinerU reads no secret.
+      automountServiceAccountToken: false
       containers:
         - name: mineru-cpu
           image: mineru:cpu

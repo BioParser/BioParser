@@ -1,5 +1,5 @@
-# THIS IS AN EXAMPLE CONFIGMAP. Copy it and name the copy `bioparser-configmap.yaml`
-# BIOPARSER_REDIS_URL and BIOPARSER_DATABASE_URL need to be set
+# THIS IS AN EXAMPLE CONFIGMAP. Copy it and name the copy `bioparser-configmap.yaml`.
+# The ConfigMap holds no secret. Do not put a password in it, also not in a URL.
 
 apiVersion: v1
 kind: ConfigMap
@@ -32,7 +32,13 @@ data:
   # API settings
   BIOPARSER_AUTH_DISABLED: "false"
 
-  # Postgres settings
+  # Database and Redis connections. The URLs hold no password: the API and the workers read
+  # their passwords from files in /run/secrets. They connect as bioparser_app.
+  # Only the migrate init container connects as the superuser. See manifests/README.md.
+  BIOPARSER_REDIS_URL: "redis://redis:6379/0"
+  BIOPARSER_DATABASE_URL: "postgresql://bioparser_app@postgres:5432/bioparser"
+
+  # Postgres settings. POSTGRES_USER is the superuser.
   POSTGRES_USER: "bioparser"
   POSTGRES_DB: "bioparser"
 
