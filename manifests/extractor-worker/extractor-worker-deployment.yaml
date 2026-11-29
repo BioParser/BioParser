@@ -18,8 +18,7 @@ spec:
       labels:
         app: extractor-worker
     spec:
-      # No container uses the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets in a Debian image: the secret volume below.
+      # No container uses the Kubernetes API.
       automountServiceAccountToken: false
       initContainers:
         - name: wait-for-api
@@ -51,10 +50,17 @@ spec:
           envFrom:
             - configMapRef:
                 name: bioparser-config
+          # One mount for each file, not a directory: CRI-O on OKD mounts the subscription files
+          # of the node at /run/secrets, and it drops a pod volume at that path.
           volumeMounts:
             - mountPath: /data
               name: artifact-storage
-            - mountPath: /run/secrets
+            - mountPath: /run/secrets/bioparser_redis_password
+              subPath: bioparser_redis_password
+              name: secrets
+              readOnly: true
+            - mountPath: /run/secrets/bioparser_database_password
+              subPath: bioparser_database_password
               name: secrets
               readOnly: true
           resources:

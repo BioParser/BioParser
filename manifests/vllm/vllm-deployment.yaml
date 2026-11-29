@@ -14,8 +14,7 @@ spec:
       labels:
         app.kubernetes.io/name: vllm
     spec:
-      # No container uses the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets here: the secret volume below.
+      # No container uses the Kubernetes API.
       automountServiceAccountToken: false
       containers:
         - name: vllm
@@ -31,7 +30,7 @@ spec:
               value: "0"
             # huggingface_hub reads the token from this file. An empty file: no token.
             - name: HF_TOKEN_PATH
-              value: "/run/secrets/hf_token"
+              value: "/etc/bioparser/secrets/hf_token"
             - name: HF_HOME
               value: "/data/huggingface"
             - name: XDG_CACHE_HOME
@@ -67,8 +66,10 @@ spec:
               mountPath: /data
             - name: dshm
               mountPath: /dev/shm
+            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at that
+            # path, and it drops a pod volume there.
             - name: secrets
-              mountPath: /run/secrets
+              mountPath: /etc/bioparser/secrets
               readOnly: true
           resources:
             requests:

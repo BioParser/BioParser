@@ -1,10 +1,9 @@
-"""The OKD manifests give each container only its own secrets, as files in /run/secrets."""
+"""The OKD manifests give each container only its own secrets, as files."""
 
 import re
 import shutil
 import subprocess
 import sys
-from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,9 +24,15 @@ MANIFESTS = Path(__file__).resolve().parents[1] / "manifests"
 # The local copies that manifests/README.md tells you to make. Git ignores them.
 LOCAL_COPIES = {"bioparser-configmap.yaml", "bioparser-secret.yaml"}
 SECRET = "bioparser-secret"
-SECRETS_DIR = "/run/secrets"
-# The files in /run/secrets of each container, and their keys in the Secret. A container
-# that is not here mounts no secret.
+# Our images read the files in /run/secrets (bioparser.docker_secrets). The images of Redis,
+# Postgres and vLLM read a path, in this directory.
+RUN_SECRETS = "/run/secrets"
+SECRETS_DIR = "/etc/bioparser/secrets"
+# CRI-O on OKD mounts the subscription files of the node at /run/secrets, and it drops a pod
+# volume at that path. In a Debian image, /var/run is /run.
+NOT_A_MOUNT = {"/run/secrets", "/var/run/secrets"}
+# The files of each container, and their keys in the Secret. A container that is not here
+# mounts no secret.
 SECRETS_OF = {
     ("bioparser-api-dep", "migrate"): {
         "bioparser_database_password": "POSTGRES_PASSWORD",
@@ -50,16 +55,16 @@ SECRETS_OF = {
     ("postgres", "postgres"): {"postgres_password": "POSTGRES_PASSWORD"},
     ("vllm-server", "vllm"): {"hf_token": "HF_TOKEN"},
 }
-# The settings that read the files of each of our containers.
+# The settings that read the files of each of our containers, in /run/secrets.
 SETTINGS_OF: dict[tuple[str, str], type[BaseSettings]] = {
     ("bioparser-api-dep", "migrate"): _Passwords,
     ("bioparser-api-dep", "bioparser-api"): ApiSettings,
     ("parser-worker", "parser-worker"): WorkerSettings,
     ("extractor-worker", "extractor-worker"): ExtractWorkerSettings,
 }
-# The image of Redis, Postgres and vLLM reads the file through a setting with its path.
+# The other images read their file through a variable with its path, or the start script reads it.
 FILE_SETTINGS = {
-    ("redis", "redis"): None,  # the start script reads the file
+    ("redis", "redis"): (None, "redis_password"),
     ("postgres", "postgres"): ("POSTGRES_PASSWORD_FILE", "postgres_password"),
     ("vllm-server", "vllm"): ("HF_TOKEN_PATH", "hf_token"),
 }
@@ -143,21 +148,30 @@ def _environment(container: dict[str, Any], config: dict[str, str]) -> dict[str,
 
 def test_no_pod_mounts_the_kubernetes_api_token() -> None:
     for name, pod in _pods().items():
-        # No pod uses the API. In a Debian image, the token mount is in /run/secrets.
-        assert pod.get("automountServiceAccountToken") is False, name
+        assert pod.get("automountServiceAccountToken") is False, name  # no pod uses the API
+
+
+def test_no_volume_is_mounted_at_run_secrets() -> None:
+    """CRI-O on OKD mounts the subscription files of the node at /run/secrets.
+
+    CRI-O then drops a pod volume with the same mountPath, and the container has no secret
+    file. Compose does not show this, because Docker has no such mount.
+    """
+    for key, _, container in _containers():
+        paths = {mount["mountPath"].rstrip("/") for mount in container.get("volumeMounts", [])}
+        assert paths.isdisjoint(NOT_A_MOUNT), key
 
 
 def test_each_container_mounts_only_its_own_secret_files() -> None:
-    volume_of: dict[tuple[str, str], tuple[str, str]] = {}
+    users: dict[tuple[str, str], set[str]] = {}
     for key, pod, container in _containers():
         mounts = _secret_mounts(pod, container)
         if key not in SECRETS_OF:
             assert mounts == [], key
             continue
-        [mount] = mounts
-        # One read-only directory, without subPath: Kubernetes can change the files in it.
-        assert mount == {"mountPath": SECRETS_DIR, "name": mount["name"], "readOnly": True}, key
-        [volume] = [v for v in pod["volumes"] if v["name"] == mount["name"]]
+        # One volume of secrets for each container.
+        [name] = {mount["name"] for mount in mounts}
+        [volume] = [v for v in pod["volumes"] if v["name"] == name]
         assert volume.keys() == {"name", "secret"}, key
         secret = volume["secret"]
         # Not optional: then a key that is not in the Secret stops the pod. With optional, the
@@ -167,28 +181,41 @@ def test_each_container_mounts_only_its_own_secret_files() -> None:
         assert secret["defaultMode"] == 0o440, key
         assert all(item.keys() == {"key", "path"} for item in secret["items"]), key
         assert {item["path"]: item["key"] for item in secret["items"]} == SECRETS_OF[key], key
-        volume_of[key] = (key[0], mount["name"])
-    assert volume_of.keys() == SECRETS_OF.keys()
+        if key in SETTINGS_OF:
+            # Our images read /run/secrets: one read-only mount for each file.
+            files = sorted(SECRETS_OF[key])
+            expected = [
+                {"mountPath": f"{RUN_SECRETS}/{f}", "subPath": f, "name": name, "readOnly": True}
+                for f in files
+            ]
+            assert sorted(mounts, key=lambda mount: str(mount["mountPath"])) == expected, key
+        else:
+            # One read-only directory, without subPath: Kubernetes changes the files in it
+            # after a change of the Secret.
+            assert mounts == [{"mountPath": SECRETS_DIR, "name": name, "readOnly": True}], key
+        users.setdefault((key[0], name), set()).add(key[1])
+    seen = {(deployment, user) for (deployment, _), names in users.items() for user in names}
+    assert seen == SECRETS_OF.keys()
     # A volume of secrets belongs to one container. For example, the API container cannot
     # read the files of the migrate init container in the same pod.
-    assert all(count == 1 for count in Counter(volume_of.values()).values()), volume_of
+    assert all(len(names) == 1 for names in users.values()), users
 
 
 def test_the_file_names_are_the_names_of_the_settings() -> None:
     # as_posix: on Windows, str() of the path has backslashes.
-    assert docker_secrets._RUN_SECRETS.as_posix() == SECRETS_DIR
+    assert docker_secrets._RUN_SECRETS.as_posix() == RUN_SECRETS
     for key, settings in SETTINGS_OF.items():
         prefix = str(settings.model_config.get("env_prefix", "")).lower()
         fields = {prefix + field for field in settings.model_fields}
         assert SECRETS_OF[key].keys() <= fields, key
-    for key, setting in FILE_SETTINGS.items():
-        if setting is None:
-            continue
-        name, file = setting
-        [container] = [c for k, _, c in _containers() if k == key]
-        env = {var["name"]: var.get("value") for var in container.get("env", [])}
-        assert env[name] == f"{SECRETS_DIR}/{file}", key
+    for key, (variable, file) in FILE_SETTINGS.items():
         assert file in SECRETS_OF[key], key
+        [container] = [c for k, _, c in _containers() if k == key]
+        if variable is None:
+            assert f"{SECRETS_DIR}/{file}" in " ".join(container["args"]), key
+        else:
+            env = {var["name"]: var.get("value") for var in container.get("env", [])}
+            assert env[variable] == f"{SECRETS_DIR}/{file}", key
 
 
 def test_no_secret_is_in_an_environment_variable_or_a_command() -> None:

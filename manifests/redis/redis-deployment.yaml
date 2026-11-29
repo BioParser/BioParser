@@ -22,8 +22,7 @@ spec:
       labels:
         io.kompose.service: redis
     spec:
-      # No container uses the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets here: the secret volume below.
+      # No container uses the Kubernetes API.
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -43,7 +42,7 @@ spec:
         command: ["sh", "-ec"]
         args:
         - |
-          password=$(cat /run/secrets/redis_password)
+          password=$(cat /etc/bioparser/secrets/redis_password)
           # The line puts the password between double quotes.
           case $password in
             "" | *[!!-~]* | *[\"\\]*)
@@ -86,7 +85,9 @@ spec:
         volumeMounts:
         - mountPath: /data
           name: redis-data
-        - mountPath: /run/secrets
+        # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at that path,
+        # and it drops a pod volume there.
+        - mountPath: /etc/bioparser/secrets
           name: secrets
           readOnly: true
       restartPolicy: Always

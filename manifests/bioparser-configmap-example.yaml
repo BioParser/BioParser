@@ -32,8 +32,8 @@ data:
   # API settings
   BIOPARSER_AUTH_DISABLED: "false"
 
-  # Database and Redis connections. The URLs hold no password: each container reads its
-  # passwords from files in /run/secrets. The API and the workers connect as bioparser_app.
+  # Database and Redis connections. The URLs hold no password: the API and the workers read
+  # their passwords from files in /run/secrets. They connect as bioparser_app.
   # Only the migrate init container connects as the superuser. See manifests/README.md.
   BIOPARSER_REDIS_URL: "redis://redis:6379/0"
   BIOPARSER_DATABASE_URL: "postgresql://bioparser_app@postgres:5432/bioparser"

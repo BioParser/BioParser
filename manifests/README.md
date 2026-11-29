@@ -16,20 +16,22 @@ The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL
 
 ### Secrets (Secret)
 
-All secrets are in the Secret `bioparser-secret`. The containers read them from files in `/run/secrets`. No secret is in an environment variable, a command line, the ConfigMap or Git. Each container mounts only the keys that it uses:
+All secrets are in the Secret `bioparser-secret`. The containers read them from files. No secret is in an environment variable, a command line, the ConfigMap or Git. Each container mounts only the keys that it uses:
 
-| Deployment | Container | Key in `bioparser-secret` | File in `/run/secrets` |
+| Deployment | Container | Key in `bioparser-secret` | File |
 |---|---|---|---|
-| `bioparser-api-dep` | `migrate` (init container) | `POSTGRES_PASSWORD` | `bioparser_database_password` |
-| `bioparser-api-dep` | `migrate` (init container) | `POSTGRES_APP_PASSWORD` | `postgres_app_password` |
-| `bioparser-api-dep` | `bioparser-api` | `REDIS_PASSWORD` | `bioparser_redis_password` |
-| `bioparser-api-dep` | `bioparser-api` | `POSTGRES_APP_PASSWORD` | `bioparser_database_password` |
-| `bioparser-api-dep` | `bioparser-api` | `BIOPARSER_API_KEY` | `bioparser_api_key` |
-| `parser-worker`, `extractor-worker` | the worker | `REDIS_PASSWORD` | `bioparser_redis_password` |
-| `parser-worker`, `extractor-worker` | the worker | `POSTGRES_APP_PASSWORD` | `bioparser_database_password` |
-| `redis` | `redis` | `REDIS_PASSWORD` | `redis_password` |
-| `postgres` | `postgres` | `POSTGRES_PASSWORD` | `postgres_password` |
-| `vllm-server` | `vllm` | `HF_TOKEN` | `hf_token` |
+| `bioparser-api-dep` | `migrate` (init container) | `POSTGRES_PASSWORD` | `/run/secrets/bioparser_database_password` |
+| `bioparser-api-dep` | `migrate` (init container) | `POSTGRES_APP_PASSWORD` | `/run/secrets/postgres_app_password` |
+| `bioparser-api-dep` | `bioparser-api` | `REDIS_PASSWORD` | `/run/secrets/bioparser_redis_password` |
+| `bioparser-api-dep` | `bioparser-api` | `POSTGRES_APP_PASSWORD` | `/run/secrets/bioparser_database_password` |
+| `bioparser-api-dep` | `bioparser-api` | `BIOPARSER_API_KEY` | `/run/secrets/bioparser_api_key` |
+| `parser-worker`, `extractor-worker` | the worker | `REDIS_PASSWORD` | `/run/secrets/bioparser_redis_password` |
+| `parser-worker`, `extractor-worker` | the worker | `POSTGRES_APP_PASSWORD` | `/run/secrets/bioparser_database_password` |
+| `redis` | `redis` | `REDIS_PASSWORD` | `/etc/bioparser/secrets/redis_password` |
+| `postgres` | `postgres` | `POSTGRES_PASSWORD` | `/etc/bioparser/secrets/postgres_password` |
+| `vllm-server` | `vllm` | `HF_TOKEN` | `/etc/bioparser/secrets/hf_token` |
+
+No volume is mounted at `/run/secrets` itself. On OKD, CRI-O mounts the subscription files of the node at `/run/secrets` in each container (`/usr/share/containers/mounts.conf`), and it drops a pod volume at that path. Our images read the files in `/run/secrets` (`secrets_dir`). For this reason, each of their files has its own mount (`subPath`), and `ls /run/secrets` also shows files of the node, for example `redhat.repo`. The images of Redis, Postgres and vLLM read a path: their directory is `/etc/bioparser/secrets`.
 
 `POSTGRES_PASSWORD` is the password of the superuser `bioparser`. Only Postgres and the `migrate` init container receive it. The API and the workers receive files from users, and they connect as `bioparser_app` with `POSTGRES_APP_PASSWORD` (#286). At each start, `migrate` gives `bioparser_app` the password in `POSTGRES_APP_PASSWORD`.
 
@@ -70,7 +72,7 @@ oc policy scc-subject-review -f manifests/api/api-deployment.yaml
 
 #### Rotate a secret
 
-Kubernetes changes the files in a pod after some time, but the containers read the files only at start. To rotate a key, make a new file, put the file in the Secret, and restart the Deployments of the key:
+The containers read the files only at start. Kubernetes changes the files in `/etc/bioparser/secrets` of a pod that runs after some time, but a file with its own mount (`subPath`) does not change. To rotate a key, make a new file, put the file in the Secret, and restart the Deployments of the key:
 
 | Key | Restart |
 |---|---|
@@ -101,11 +103,11 @@ OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
 rm "$OKD_SECRETS_DIR/postgres_password"
 BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
 oc set data secret/bioparser-secret --from-file=POSTGRES_PASSWORD="$OKD_SECRETS_DIR/postgres_password"
-until oc exec -i deployment/postgres -- sh -c 'test "$(cat /run/secrets/postgres_password)" = "$(cat)"' < "$OKD_SECRETS_DIR/postgres_password"; do sleep 10; done
+until oc exec -i deployment/postgres -- sh -c 'test "$(cat /etc/bioparser/secrets/postgres_password)" = "$(cat)"' < "$OKD_SECRETS_DIR/postgres_password"; do sleep 10; done
 oc exec -i deployment/postgres -- psql -U bioparser -d bioparser -v ON_ERROR_STOP=1 <<'SQL'
 SET log_statement = 'none';
 SET log_min_error_statement = 'panic';
-\set password `cat /run/secrets/postgres_password`
+\set password `cat /etc/bioparser/secrets/postgres_password`
 ALTER ROLE bioparser PASSWORD :'password';
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bioparser' AND pid <> pg_backend_pid();
 SQL
@@ -196,10 +198,11 @@ The API and the workers must connect as `bioparser_app`. At this time, only this
 oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "select usename, count(*) from pg_stat_activity where backend_type = 'client backend' group by usename"
 ```
 
-Each container must show only its files from the table above:
+Each container must show its files from the table above. In `/run/secrets`, the other entries come from the node, for example `redhat.repo`:
 
 ```sh
-oc exec deployment/bioparser-api-dep -c bioparser-api -- ls /run/secrets
+oc exec deployment/bioparser-api-dep -c bioparser-api -- ls -l /run/secrets
+oc exec deployment/redis -- ls -l /etc/bioparser/secrets
 ```
 
 ## Other variables that need to be manually set/changed

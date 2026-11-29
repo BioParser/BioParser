@@ -21,8 +21,7 @@ spec:
       labels:
         app: bioparser-api
     spec:
-      # No container uses the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets in a Debian image: the secret volumes below.
+      # No container uses the Kubernetes API.
       automountServiceAccountToken: false
       initContainers:
         - name: wait-for-postgres
@@ -58,8 +57,16 @@ spec:
             # of bioparser_app from /run/secrets/postgres_app_password.
             - name: BIOPARSER_DATABASE_URL
               value: "postgresql://$(POSTGRES_USER)@postgres:5432/$(POSTGRES_DB)"
+          # One mount for each file, not a directory: CRI-O on OKD mounts the subscription files
+          # of the node at /run/secrets, and it drops a pod volume at that path. The settings
+          # read /run/secrets (secrets_dir).
           volumeMounts:
-            - mountPath: /run/secrets
+            - mountPath: /run/secrets/bioparser_database_password
+              subPath: bioparser_database_password
+              name: migrate-secrets
+              readOnly: true
+            - mountPath: /run/secrets/postgres_app_password
+              subPath: postgres_app_password
               name: migrate-secrets
               readOnly: true
           resources:
@@ -80,10 +87,20 @@ spec:
           envFrom:
             - configMapRef:
                 name: bioparser-config
+          # One mount for each file: see the migrate init container.
           volumeMounts:
             - mountPath: /data
               name: artifact-storage
-            - mountPath: /run/secrets
+            - mountPath: /run/secrets/bioparser_redis_password
+              subPath: bioparser_redis_password
+              name: secrets
+              readOnly: true
+            - mountPath: /run/secrets/bioparser_database_password
+              subPath: bioparser_database_password
+              name: secrets
+              readOnly: true
+            - mountPath: /run/secrets/bioparser_api_key
+              subPath: bioparser_api_key
               name: secrets
               readOnly: true
           resources:

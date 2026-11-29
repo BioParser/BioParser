@@ -16,8 +16,7 @@ spec:
       labels:
         app: postgres
     spec:
-      # No container uses the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets here: the secret volume below.
+      # No container uses the Kubernetes API.
       automountServiceAccountToken: false
       containers:
         - name: postgres
@@ -39,7 +38,7 @@ spec:
             # The image reads the password from this file only when postgres-data is empty.
             # Then Postgres keeps the password in its data: see manifests/README.md to rotate it.
             - name: POSTGRES_PASSWORD_FILE
-              value: "/run/secrets/postgres_password"
+              value: "/etc/bioparser/secrets/postgres_password"
           resources:
             requests:
               cpu: "100m"
@@ -68,8 +67,11 @@ spec:
           volumeMounts:
             - name: postgres-data
               mountPath: /var/lib/postgresql
+            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at that
+            # path, and it drops a pod volume there. A directory, not subPath: Kubernetes changes
+            # the file after a change of the Secret, and the rotation in the README waits for it.
             - name: secrets
-              mountPath: /run/secrets
+              mountPath: /etc/bioparser/secrets
               readOnly: true
       volumes:
         - name: postgres-data
