@@ -4,10 +4,15 @@ metadata:
   annotations:
     alpha.image.policy.openshift.io/resolve-names: "*"
     image.openshift.io/triggers: >-
-      [{"from":{"kind":"ImageStreamTag","name":"bioparser-api:latest","namespace":"biogpt-ohtu-s2026"},"fieldPath":"spec.template.spec.containers[?(@.name==\"bioparser-api\")].image","pause":"false"}]
+      [
+        {"from":{"kind":"ImageStreamTag","name":"bioparser-api:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"bioparser-api\")].image"},
+        {"from":{"kind":"ImageStreamTag","name":"migrate:latest"},"fieldPath":"spec.template.spec.initContainers[?(@.name==\"migrate\")].image"}
+      ]
   name: bioparser-api-dep
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
   selector:
     matchLabels:
       app: bioparser-api
@@ -16,32 +21,77 @@ spec:
       labels:
         app: bioparser-api
     spec:
-      # The pod does not use the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets in a Debian image: the secrets volume below.
-      automountServiceAccountToken: false
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z postgres 5432; do echo "waiting for postgres..."; sleep 2; done
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+        - name: migrate
+          image: migrate:latest
+          imagePullPolicy: Always
+          command: ["bioparser-migrate"]
+          env:
+            - name: BIOPARSER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: bioparser-secret
+                  key: BIOPARSER_DATABASE_URL
+            - name: POSTGRES_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: bioparser-secret
+                  key: POSTGRES_APP_PASSWORD
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
       containers:
         - name: bioparser-api
-          image: ghcr.io/bioparser/bioparser/api:latest
+          image: bioparser-api:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
           envFrom:
             - configMapRef:
                 name: bioparser-config
+          env:
+            - name: BIOPARSER_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: bioparser-secret
+                  key: BIOPARSER_REDIS_URL
+            - name: BIOPARSER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: bioparser-secret
+                  key: BIOPARSER_DATABASE_URL
+            - name: BIOPARSER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bioparser-secret
+                  key: BIOPARSER_API_KEY
           volumeMounts:
             - mountPath: /data
               name: artifact-storage
-            # The settings read each file that has the name of a setting (secrets_dir).
-            - mountPath: /run/secrets
-              name: secrets
-              readOnly: true
           resources:
-            limits:
-              memory: "4Gi"
-              cpu: "1"
             requests:
-              memory: "2Gi"
-              cpu: "500m"
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
           livenessProbe:
             httpGet:
               path: /health
@@ -60,16 +110,3 @@ spec:
         - name: artifact-storage
           persistentVolumeClaim:
             claimName: bioparser-artifact-pvc
-        # Only the keys of this pod. Mode 0440: only the owner (root) and the group read the
-        # files. The container user of OKD is in that group.
-        - name: secrets
-          secret:
-            secretName: bioparser-secret
-            defaultMode: 0440
-            items:
-              - key: REDIS_PASSWORD
-                path: bioparser_redis_password
-              - key: POSTGRES_APP_PASSWORD
-                path: bioparser_database_password
-              - key: BIOPARSER_API_KEY
-                path: bioparser_api_key

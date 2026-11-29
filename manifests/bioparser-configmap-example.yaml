@@ -1,5 +1,5 @@
 # THIS IS AN EXAMPLE CONFIGMAP. Copy it and name the copy `bioparser-configmap.yaml`
-# The ConfigMap holds no secret. Do not put a password in it, also not in a URL.
+# BIOPARSER_REDIS_URL and BIOPARSER_DATABASE_URL need to be set
 
 apiVersion: v1
 kind: ConfigMap
@@ -12,10 +12,17 @@ data:
   MINERU_API_CONCURRENCY: "1"
   BIOPARSER_MINERU_BASE_URL: "http://mineru:8000"
   BIOPARSER_MINERU_TIMEOUT_SECONDS: "600"
+  # MinerU's own limit for a parse, in seconds of parsing. 
+  # Keep it above the client's wait (BIOPARSER_PARSE_TIME_LIMIT_SECONDS minus 30 seconds).
+  # A parse that reaches this limit makes mineru-api refuse all work until the container restarts.
+  MINERU_API_TASK_TIMEOUT: "2100"
+
+  # Queue time limits
   BIOPARSER_PARSE_TIME_LIMIT_SECONDS: "1800"
+  BIOPARSER_EXTRACT_TIME_LIMIT_SECONDS: "3600"
 
   # VLLM settings
-  BIOPARSER_VLLM_BASE_URL: "http://vllm:8000/v1"
+  BIOPARSER_VLLM_BASE_URL: "http://vllm-server:8000/v1"
 
   # Queues and storage paths
   BIOPARSER_ARTIFACT_STORAGE_PATH: "/data"
@@ -25,10 +32,7 @@ data:
   # API settings
   BIOPARSER_AUTH_DISABLED: "false"
 
-  # Database and Redis connections. The URLs hold no password: the API reads the
-  # passwords from files in /run/secrets. See manifests/README.md.
-  BIOPARSER_REDIS_URL: "redis://redis:6379/0"
-  BIOPARSER_DATABASE_URL: "postgresql://bioparser_app@postgres:5432/bioparser"
+  # Postgres settings
   POSTGRES_USER: "bioparser"
   POSTGRES_DB: "bioparser"
 

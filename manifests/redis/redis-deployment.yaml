@@ -22,47 +22,34 @@ spec:
       labels:
         io.kompose.service: redis
     spec:
-      # The pod does not use the Kubernetes API. Kubernetes mounts the API token in
-      # /var/run/secrets, which is /run/secrets here.
-      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
       - name: redis
-        image: redis:8.10.2@sha256:97ec88159e6d7cfb5ddef9015386087d58a912de80112f06ebdfa78fa5989901
+        image: redis:8.10.3@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53
         env:
         - name: REDIS_MAX_MEMORY
           valueFrom:
             configMapKeyRef:
               name: bioparser-config
               key: REDIS_MAX_MEMORY
-        # redis-server reads the password on stdin ("-") as a redis.conf line. An argument
-        # shows in the pod spec and in /proc.
-        command: ["sh", "-ec"]
+        command: ["sh", "-c"]
         args:
         - |
-          password=$(cat /run/secrets/redis_password)
-          # The line puts the password between double quotes.
-          case $password in
-            "" | *[!!-~]* | *[\"\\]*)
-              echo "redis: the REDIS_PASSWORD key of bioparser-secret must be printable ASCII without spaces, double quotes or backslashes" >&2
-              exit 1 ;;
-          esac
-          exec redis-server - \
+          redis-server \
             --appendonly yes \
             --appendfsync everysec \
             --save "" \
             --maxmemory ${REDIS_MAX_MEMORY} \
-            --maxmemory-policy noeviction <<EOF
-          requirepass "$password"
-          EOF
-        # Liveness only: a NOAUTH reply shows that Redis answers. The probe does not read
-        # the password.
+            --maxmemory-policy noeviction \
+            --requirepass ""
         livenessProbe:
           exec:
-            command: ["sh", "-c", "redis-cli ping 2>&1 | grep -q -e PONG -e NOAUTH"]
+            command:
+            - redis-cli
+            - ping
           failureThreshold: 5
           initialDelaySeconds: 10
           periodSeconds: 10
@@ -72,31 +59,19 @@ spec:
           protocol: TCP
         resources:
           requests:
-            memory: "768Mi"
-            cpu: "500m"
+            cpu: "100m"
+            memory: "500Mi"
           limits:
-            memory: "768Mi"
-            # Not below the request: Kubernetes does not accept a request above the limit.
             cpu: "500m"
+            memory: "1Gi"
         securityContext:
           allowPrivilegeEscalation: false
           runAsNonRoot: true
         volumeMounts:
         - mountPath: /data
           name: redis-data
-        - mountPath: /run/secrets
-          name: secrets
-          readOnly: true
       restartPolicy: Always
       volumes:
       - name: redis-data
         persistentVolumeClaim:
           claimName: redis-data
-      # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
-      - name: secrets
-        secret:
-          secretName: bioparser-secret
-          defaultMode: 0440
-          items:
-          - key: REDIS_PASSWORD
-            path: redis_password
