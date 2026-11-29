@@ -2,8 +2,6 @@ apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: bioparser-route
-  # set your own namespace
-  namespace: biogpt-ohtu-s2026
   labels:
     app: bioparser
     router: external
