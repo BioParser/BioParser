@@ -403,6 +403,46 @@ def test_oversized_span_product_is_capped(raw: str) -> None:
     assert cells[0].colspan == HTML_CELL_MAX_SPAN
 
 
+def test_reference_entries_in_a_list_keep_glyph_geometry() -> None:
+    refs = {
+        "type": "list",
+        "index": 7,
+        "sub_type": "ref_text",
+        "bbox": [0.05, 0.1, 0.5, 0.95],
+        "content": [_block("ref_text", 8, "Amichai, E., 2017. Example reference.")],
+    }
+    middle = _middle([refs])
+    middle["extensions"]["bioparser_lines"] = {
+        "version": 1,
+        "pages": [
+            {
+                "page_idx": 0,
+                "blocks": [
+                    {
+                        "index": 8,
+                        "lines": [
+                            {
+                                "y0": 0.37,
+                                "y1": 0.39,
+                                "glyphs": [
+                                    {"t": "Amichai", "x0": 0.06, "x1": 0.12},
+                                    {"t": ",", "x0": 0.12, "x1": 0.13},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    content = _text(_from_middle(middle).pages[0].blocks[0])
+    assert content.text.startswith("Amichai")
+    boxes = boxes_for_range(content.lines, 0, len("Amichai"))
+    assert len(boxes) == 1
+    assert boxes[0].x0 == pytest.approx(0.06)
+    assert boxes[0].x1 == pytest.approx(0.12)
+
+
 def test_glyph_edges_highlight_inside_a_superscript() -> None:
     middle = _middle([_block("text", 0, "April 9"), _block("text", 1, "x")])
     # The stored text wraps the superscript the way text.py does. The edges are the glyphs.

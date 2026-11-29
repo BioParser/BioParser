@@ -32,10 +32,13 @@ _PAGES = "docvortex/postprocess/pages.py"
 _DOCUMENT = "docvortex/postprocess/document.py"
 _PAGE_BLOCKS = "docvortex/postprocess/page_blocks.py"
 _STRUCTURE = "docvortex/postprocess/pdf_structure.py"
+_VISUAL = "docvortex/postprocess/visual.py"
 _MODELS = "docvortex/analyzers/native/pdf/models.py"
 _PIPELINE = "docvortex/analyzers/native/pdf/pipeline.py"
 _MERGING = "docvortex/analyzers/native/pdf/line_merging.py"
 _TAGGED = "docvortex/analyzers/native/pdf/tagged.py"
+_FOOTNOTES_ASM = "docvortex/analyzers/native/pdf/text_assembly/footnotes.py"
+_TABLE_MATERIALIZATION = "docvortex/analyzers/native/pdf/table_materialization.py"
 
 
 # -- 1. Native PDF text: copy character boxes before ``chars`` is deleted ----------------
@@ -426,6 +429,64 @@ OCR_HOOKS = (
     ),
 )
 
+TABLE_CAPTION_ASM_HOOKS = (
+    Hook(
+        _TABLE_MATERIALIZATION,
+        """                "_line_heights": [_line_effective_height(line, bbox) for line, bbox in group],
+                "_font_signatures": {
+                    line.font_signature
+                    for line, _bbox in group
+                    if line.font_signature is not None and line.font_coverage >= 0.5
+                },
+                # 已由表格检测器给出完整边界，禁止通用表注规则继续向下扩张。
+                "_table_annotation_complete": True,
+            }
+        )
+""",
+        """                "_line_heights": [_line_effective_height(line, bbox) for line, bbox in group],
+                "_font_signatures": {
+                    line.font_signature
+                    for line, _bbox in group
+                    if line.font_signature is not None and line.font_coverage >= 0.5
+                },
+                "_text_lines": [line for line, _bbox in group],
+                # 已由表格检测器给出完整边界，禁止通用表注规则继续向下扩张。
+                "_table_annotation_complete": True,
+            }
+        )
+""",
+    ),
+)
+
+FOOTNOTE_ASM_HOOKS = (
+    Hook(
+        _FOOTNOTES_ASM,
+        """                block = {
+                    "type": "page_footnote",
+                    "bbox": _bbox_union_many([tight_bboxes[line.source_index] for line in ordered_lines]),
+                    "angle": angle,
+                    "content": content,
+                    "_visual_row_ids": visual_row_ids,
+                    "_single_run_row_id": single_run_row_id,
+                    "_inline_math_regions": [region for line in ordered_lines for region in line.inline_math_regions],
+                }
+                tight_output_bbox = _lines_tight_output_bbox(
+""",
+        """                block = {
+                    "type": "page_footnote",
+                    "bbox": _bbox_union_many([tight_bboxes[line.source_index] for line in ordered_lines]),
+                    "angle": angle,
+                    "content": content,
+                    "_visual_row_ids": visual_row_ids,
+                    "_single_run_row_id": single_run_row_id,
+                    "_inline_math_regions": [region for line in ordered_lines for region in line.inline_math_regions],
+                    "_text_lines": ordered_lines,
+                }
+                tight_output_bbox = _lines_tight_output_bbox(
+""",
+    ),
+)
+
 # -- 3. DocVortex pages: carry the lines past the step that deletes them -----------------
 #
 # A page is a flat list of blocks, then gets its ``page_idx`` and its final indices.
@@ -452,6 +513,24 @@ PAGES_HOOKS = (
         """    blocks = _normalize_raw_blocks(page_model_list)
     bioparser_glyphs.note_flat(blocks)
     _apply_caption_fallbacks(blocks, use_bbox=resolved_use_bbox)
+    for block in blocks:
+        if block.get("type") == "caption":
+            bioparser_glyphs.stash_visual_lines(block)
+    bioparser_glyphs.note_flat(blocks)
+""",
+    ),
+    Hook(
+        _PAGE_BLOCKS,
+        """    result.extend(
+        list_blocks + text_blocks + ref_text_blocks + index_blocks + image_blocks + table_blocks + chart_blocks + code_blocks
+    )
+    return result
+""",
+        """    result.extend(
+        list_blocks + text_blocks + ref_text_blocks + index_blocks + image_blocks + table_blocks + chart_blocks + code_blocks
+    )
+    bioparser_glyphs.note_finished_page(result)
+    return result
 """,
     ),
     # Tagged pages renumber the flat list after that snapshot.
@@ -482,9 +561,24 @@ PAGES_HOOKS = (
         """    page_blocks = process_page_blocks(page_model_list, use_bbox=use_bbox)
     page_blocks.sort(key=lambda block: block["index"])
 """,
-        """    page_blocks = process_page_blocks(page_model_list, use_bbox=use_bbox)
+        """    bioparser_glyphs.set_native_page(page_idx)
+    page_blocks = process_page_blocks(page_model_list, use_bbox=use_bbox)
+    bioparser_glyphs.set_native_page(None)
     bioparser_glyphs.set_page_idx(page_idx)
     page_blocks.sort(key=lambda block: block["index"])
+""",
+    ),
+    Hook(
+        _PIPELINE,
+        """    return [
+        normalized for block in sorted_blocks if (normalized := _normalize_output_block(block, prepared.page_size)) is not None
+    ]
+""",
+        """    result = [
+        normalized for block in sorted_blocks if (normalized := _normalize_output_block(block, prepared.page_size)) is not None
+    ]
+    bioparser_glyphs.note_native_page_blocks(page_index, result)
+    return result
 """,
     ),
     Hook(
@@ -550,14 +644,60 @@ NATIVE_LINE_HOOKS = (
     ),
     Hook(
         _PIPELINE,
+        """_LINE_METADATA_OUTPUT_TYPES = {
+    "text",
+    "ref_text",
+    "doc_title",
+    "paragraph_title",
+    "caption",
+    "footnote",
+}
+""",
+        """_LINE_METADATA_OUTPUT_TYPES = {
+    "text",
+    "ref_text",
+    "doc_title",
+    "paragraph_title",
+    "caption",
+    "footnote",
+    "page_footnote",
+    "image_caption",
+    "table_caption",
+    "chart_caption",
+    "code_caption",
+}
+""",
+    ),
+    Hook(
+        _PIPELINE,
         """    if normalized_type in _LINE_METADATA_OUTPUT_TYPES:
         output_block["lines"] = _normalize_output_line_items(block, page_size)
 """,
-        """    lines = bioparser_glyphs.output_lines(
+        """    bioparser_glyphs.ensure_member_glyphs(block.get("_text_lines"), page_size)
+    lines = bioparser_glyphs.output_lines(
         _normalize_output_line_items(block, page_size), block.get("_text_lines")
     )
     if lines or normalized_type in _LINE_METADATA_OUTPUT_TYPES:
         output_block["lines"] = lines
+""",
+    ),
+    Hook(
+        _PIPELINE,
+        """    local_line_bboxes = block.get("_local_line_bboxes")
+    if not isinstance(local_line_bboxes, list):
+        return []
+
+    angle = int(block.get("angle", 0) or 0) % 360
+""",
+        """    local_line_bboxes = block.get("_local_line_bboxes")
+    if not isinstance(local_line_bboxes, list):
+        members = block.get("_text_lines")
+        if isinstance(members, list) and members:
+            angle = int(block.get("angle", 0) or 0) % 360
+            return bioparser_glyphs.line_items_from_text_members(members, page_size, angle)
+        return []
+
+    angle = int(block.get("angle", 0) or 0) % 360
 """,
     ),
     # Three places build a merged line. Each one keeps its members' glyphs.
@@ -619,7 +759,105 @@ NATIVE_LINE_HOOKS = (
     ),
 )
 
-HOOKS = NATIVE_HOOKS + OCR_HOOKS + PAGES_HOOKS + NATIVE_LINE_HOOKS
+CAPTION_RETYPE_HOOKS = (
+    Hook(
+        _VISUAL,
+        """        if not is_inline_caption_fragment(previous_block, block, next_block):
+            continue
+
+        _set_block_field(block, "type", RAW_CAPTION)
+""",
+        """        if not is_inline_caption_fragment(previous_block, block, next_block):
+            continue
+
+        bioparser_glyphs.stash_visual_lines(block)
+        _set_block_field(block, "type", RAW_CAPTION)
+""",
+    ),
+    Hook(
+        _VISUAL,
+        """    for block in leading_blocks:
+        _set_block_field(block, "type", RAW_CAPTION)
+""",
+        """    for block in leading_blocks:
+        bioparser_glyphs.stash_visual_lines(block)
+        _set_block_field(block, "type", RAW_CAPTION)
+""",
+    ),
+    Hook(
+        _VISUAL,
+        """        content = _block_text_content(next_block).strip().lower()
+        if any(content.startswith(prefix) for prefix in prefixes):
+            _set_block_field(next_block, "type", RAW_CAPTION)
+""",
+        """        content = _block_text_content(next_block).strip().lower()
+        if any(content.startswith(prefix) for prefix in prefixes):
+            bioparser_glyphs.stash_visual_lines(next_block)
+            _set_block_field(next_block, "type", RAW_CAPTION)
+""",
+    ),
+    Hook(
+        _VISUAL,
+        """        last_caption_pos = find_last_caption_position(caption_cluster)
+        if last_caption_pos is None:
+            continue
+
+        for block in caption_cluster[last_caption_pos + 1 :]:
+            if _block_type(block) in INLINE_CAPTION_FRAGMENT_TYPES and is_single_line_caption_fragment(block):
+                _set_block_field(block, "type", RAW_CAPTION)
+""",
+        """        last_caption_pos = find_last_caption_position(caption_cluster)
+        retype_from = 0 if last_caption_pos is None else last_caption_pos + 1
+        for block in caption_cluster:
+            bioparser_glyphs.stash_visual_lines(block)
+        for block in caption_cluster[retype_from:]:
+            if _block_type(block) in INLINE_CAPTION_FRAGMENT_TYPES and is_single_line_caption_fragment(block):
+                _set_block_field(block, "type", RAW_CAPTION)
+""",
+    ),
+)
+
+VISUAL_HOOKS = (
+    *CAPTION_RETYPE_HOOKS,
+    Hook(
+        _VISUAL,
+        """            child_block = deepcopy(caption)
+            _set_block_field(child_block, "type", mapping["caption"])
+            child_block.pop("lines", None)
+            captions.append(child_block)
+""",
+        """            child_block = deepcopy(caption)
+            _set_block_field(child_block, "type", mapping["caption"])
+            bioparser_glyphs.stash_visual_lines(child_block)
+            child_block.pop("lines", None)
+            captions.append(child_block)
+""",
+    ),
+    Hook(
+        _VISUAL,
+        """            child_block = deepcopy(footnote)
+            _set_block_field(child_block, "type", mapping["footnote"])
+            child_block.pop("lines", None)
+            footnotes.append(child_block)
+""",
+        """            child_block = deepcopy(footnote)
+            _set_block_field(child_block, "type", mapping["footnote"])
+            bioparser_glyphs.stash_visual_lines(child_block)
+            child_block.pop("lines", None)
+            footnotes.append(child_block)
+""",
+    ),
+)
+
+HOOKS = (
+    NATIVE_HOOKS
+    + OCR_HOOKS
+    + TABLE_CAPTION_ASM_HOOKS
+    + FOOTNOTE_ASM_HOOKS
+    + PAGES_HOOKS
+    + VISUAL_HOOKS
+    + NATIVE_LINE_HOOKS
+)
 
 FEATURE = Feature(
     name="glyph_edges",
@@ -633,6 +871,9 @@ FEATURE = Feature(
             _DOCUMENT,
             _PAGE_BLOCKS,
             _STRUCTURE,
+            _VISUAL,
+            _FOOTNOTES_ASM,
+            _TABLE_MATERIALIZATION,
             _MODELS,
             _PIPELINE,
             _MERGING,

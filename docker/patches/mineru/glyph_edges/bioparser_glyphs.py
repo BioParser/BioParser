@@ -13,9 +13,11 @@ The data flow, in the order the pinned packages run:
    places them along the detection box.
 3. Tagged PDF text. ``tagged_lines`` groups tagged characters into visual lines.
 4. Lines per block. ``line_glyphs`` and ``output_lines`` put glyph edges next to each
-   line box. ``start_capture``, ``note_flat``, ``remap_open_page`` and
-   ``set_page_idx`` record those lines while a page is still a flat list.
-   ``attach_lines`` stores the result as ``extensions.bioparser_lines``.
+   line box. ``stash_visual_lines`` copies glyph ``lines`` to ``_lines`` before
+   DocVortex drops them on visual children. ``start_capture``, ``note_flat``,
+   ``note_finished_page``, ``remap_open_page`` and ``set_page_idx`` record those
+   lines while a page is built. ``attach_lines`` stores the result as
+   ``extensions.bioparser_lines``.
 
 ``extensions.bioparser_lines`` is version 1. ``pages`` is a list of ``{"page_idx", "blocks"}``.
 A block is ``{"index", "lines"}`` and a line is ``{"y0", "y1", "glyphs"}``. A glyph is
@@ -113,6 +115,58 @@ def line_glyphs(spans: Sequence[Any], to_unit: Normalizer, equation_type: object
             glyph["latex"] = latex
         glyphs.append(glyph)
     return glyphs
+
+
+def _unit_bbox_from_points(bbox: Sequence[float], page_size: tuple[float, float]) -> list[float] | None:
+    if len(bbox) != 4:
+        return None
+    width, height = page_size
+    if width <= 0 or height <= 0:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(value) for value in bbox)
+    except (TypeError, ValueError):
+        return None
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return [x0 / width, y0 / height, x1 / width, y1 / height]
+
+
+def ensure_member_glyphs(members: object, page_size: tuple[float, float]) -> None:
+    """Give each native ``_text_lines`` member glyph edges before ``output_lines`` pairs them."""
+    if not isinstance(members, list):
+        return
+
+    def to_unit(box: object) -> Sequence[float] | None:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            return None
+        return _unit_bbox_from_points(box, page_size)
+
+    for member in members:
+        existing = getattr(member, "bioparser_glyphs", None)
+        if isinstance(existing, list) and existing:
+            continue
+        edges = char_edges(getattr(member, "chars", None), to_unit)
+        if edges:
+            member.bioparser_glyphs = edges
+
+
+def line_items_from_text_members(
+    members: list[Any],
+    page_size: tuple[float, float],
+    angle: int,
+) -> list[dict[str, Any]]:
+    """Line boxes for blocks (e.g. ``page_footnote``) that keep ``_text_lines`` but no ``_local_line_bboxes``."""
+    del angle  # Footnote lines are axis-aligned today; rotation follows block angle later if needed.
+    items: list[dict[str, Any]] = []
+    for member in members:
+        bbox = getattr(member, "bbox", None) or getattr(member, "ink_bbox", None)
+        if bbox is None:
+            continue
+        unit = _unit_bbox_from_points(bbox, page_size)
+        if unit is not None:
+            items.append({"bbox": unit})
+    return items
 
 
 def output_lines(items: list[dict[str, Any]], members: object) -> list[dict[str, Any]]:
@@ -309,11 +363,119 @@ def tagged_lines(chars: object, page_size: object) -> list[dict[str, object]]:
 # -- capture while a page is a flat list -------------------------------------------------
 
 _captured: ContextVar[dict[str, Any] | None] = ContextVar("bioparser_lines", default=None)
+_native_page: ContextVar[int | None] = ContextVar("bioparser_native_page", default=None)
+# Measured lines keyed by unit bbox, filled at native page finalize before ModelJson drops them.
+_pending_native: dict[int, dict[tuple[float, float, float, float], list[dict[str, object]]]] = {}
+
+
+def _bbox_key(bbox: object) -> tuple[float, float, float, float] | None:
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    try:
+        return tuple(round(float(value), 4) for value in bbox)  # type: ignore[return-value]
+    except (TypeError, ValueError):
+        return None
+
+
+def set_native_page(page_index: int | None) -> None:
+    """The native page whose measured lines ``_glyph_blocks`` may look up by bbox."""
+    _native_page.set(page_index)
+
+
+def note_native_page_blocks(page_index: int, blocks: list[dict[str, Any]]) -> None:
+    """Remember measured ``lines`` from native output while the block still carries them."""
+    stored: dict[tuple[float, float, float, float], list[dict[str, object]]] = {}
+    for block in blocks:
+        lines = block.get("lines")
+        if not isinstance(lines, list) or not any(isinstance(line, dict) and line.get("glyphs") for line in lines):
+            continue
+        key = _bbox_key(block.get("bbox"))
+        if key is not None:
+            stored[key] = lines  # type: ignore[assignment]
+    if stored:
+        _pending_native[page_index] = stored
+
+
+def _pending_lines_for_block(block: dict[str, Any]) -> list[dict[str, object]] | None:
+    page_index = _native_page.get()
+    if page_index is None:
+        return None
+    key = _bbox_key(block.get("bbox"))
+    if key is None:
+        return None
+    lines = _pending_native.get(page_index, {}).get(key)
+    return lines if isinstance(lines, list) else None
 
 
 def start_capture() -> None:
     """Begin a document. Called when DocVortex starts to build its pages."""
     _captured.set({"version": 1, "pages": []})
+
+
+def stash_visual_lines(block: dict[str, Any]) -> None:
+    """Keep measured glyph lines before DocVortex drops ``lines`` on visual children."""
+    lines = block.get("lines")
+    if not isinstance(lines, list) or not lines:
+        return
+    if block.get("_lines"):
+        return
+    if any(isinstance(line, dict) and line.get("glyphs") for line in lines):
+        block["_lines"] = lines
+
+
+def _flatten_block_tree(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every block in a page result, including nested visual children in ``content``."""
+    found: list[dict[str, Any]] = []
+
+    def walk(items: list[dict[str, Any]]) -> None:
+        for block in items:
+            if not isinstance(block, dict):
+                continue
+            found.append(block)
+            nested = block.get("blocks")
+            if isinstance(nested, list):
+                walk(nested)
+            content = block.get("content")
+            if isinstance(content, list):
+                walk(content)
+
+    walk(blocks)
+    return found
+
+
+def _captured_glyph_count(block: object) -> int:
+    if not isinstance(block, dict):
+        return 0
+    lines = block.get("_lines") or block.get("lines")
+    if not isinstance(lines, list):
+        return 0
+    total = 0
+    for line in lines:
+        if isinstance(line, dict) and isinstance(line.get("glyphs"), list):
+            total += len(line["glyphs"])
+    return total
+
+
+def _merge_blocks(into: list[dict[str, object]], found: list[dict[str, object]]) -> None:
+    """``found`` wins on index collision so later snapshots replace earlier ones."""
+    positions = {
+        block["index"]: position
+        for position, block in enumerate(into)
+        if isinstance(block, dict) and isinstance(block.get("index"), int) and not isinstance(block.get("index"), bool)
+    }
+    for block in found:
+        index = block.get("index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            continue
+        position = positions.get(index)
+        if position is None:
+            positions[index] = len(into)
+            into.append(block)
+            continue
+        existing = into[position]
+        if _captured_glyph_count(block) < _captured_glyph_count(existing):
+            continue
+        into[position] = block
 
 
 def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
@@ -324,7 +486,7 @@ def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
             continue
         index = block.get("index")
         # Tagged text keeps its measured lines apart from the public one-box line.
-        lines = block.get("_lines") or block.get("lines")
+        lines = block.get("_lines") or block.get("lines") or _pending_lines_for_block(block)
         if not isinstance(index, int) or isinstance(index, bool):
             continue
         if not isinstance(lines, list) or not lines:
@@ -368,7 +530,12 @@ def note_flat(blocks: list[dict[str, Any]]) -> None:
         return
     on_page = open_page.setdefault("blocks", [])
     if isinstance(on_page, list):
-        on_page.extend(found)
+        _merge_blocks(on_page, found)
+
+
+def note_finished_page(blocks: list[dict[str, Any]]) -> None:
+    """Capture final page blocks, including visual children that only keep ``_lines``."""
+    note_flat(_flatten_block_tree(blocks))
 
 
 def remap_open_page(positions: list[int]) -> None:
@@ -395,6 +562,8 @@ def attach_lines(middle_json: Any) -> Any:
     """Store the captured lines on the finished document and return it."""
     captured = _captured.get()
     _captured.set(None)  # Nothing from this document may reach the next one.
+    _pending_native.clear()
+    _native_page.set(None)
     if isinstance(captured, dict) and captured.get("pages"):
         middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}
     return middle_json

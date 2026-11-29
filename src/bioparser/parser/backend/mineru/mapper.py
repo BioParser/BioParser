@@ -55,6 +55,9 @@ SKIPPED_BLOCK_TYPES = frozenset(
     }
 )
 LIST_TYPES = frozenset({"list", "index"})
+# Flat list entries keep renumbered child indices, but bibliography rows keep the page
+# block index that ``bioparser_lines`` captured on the flat page list.
+_GLYPH_INDEX_LEAF_TYPES = frozenset({"ref_text"})
 
 
 class MiddleJsonContractError(ValueError):
@@ -103,11 +106,14 @@ def _prepare_leaf(leaf: MiddleBlock, *, in_list: bool) -> _PreparedBlock | None:
     if not text.strip():
         return None
     role, heading_level = role_and_heading(leaf, in_list=in_list)
-    return _PreparedBlock(
-        leaf_type=leaf.type,
+    geometry_index = leaf.index
+    if in_list and leaf.type not in _GLYPH_INDEX_LEAF_TYPES:
         # A list renumbers its children from 0, so their index would name a top-level
         # block on the page. The patch records no glyph lines for them.
-        index=None if in_list else leaf.index,
+        geometry_index = None
+    return _PreparedBlock(
+        leaf_type=leaf.type,
+        index=geometry_index,
         kind=BlockKind.TEXT,
         role=role,
         content=TextContent(text=text, heading_level=heading_level),
