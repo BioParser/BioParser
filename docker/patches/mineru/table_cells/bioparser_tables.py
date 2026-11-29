@@ -1,7 +1,7 @@
 """Table cell geometry MinerU measures, kept for ``extensions.bioparser_tables``.
 
-Runs after the glyph patch. DocVortex and MinerU call into this module where hooks add an
-import; native PDF recovery still inlines a copy of the helpers it needs.
+Runs after the glyph patch. Each hook in ``hooks.py`` is a call into this module, so the
+logic lives here and tests import it directly.
 """
 
 from __future__ import annotations
@@ -1113,6 +1113,91 @@ def _bioparser_tables_extension(captured: Any, middle_json: Any) -> dict[str, ob
     if pages is None and isinstance(middle_json, dict):
         pages = middle_json.get("pages")
     return _bioparser_merge_tables_from_pages(harvested, pages)
+
+
+def _bioparser_forget_native_cells() -> None:
+    _bioparser_native_cells.set(None)
+
+
+def _bioparser_remember_native_cells(content: str, result: Any, table_input: Any) -> None:
+    """Keep the cells of a native recovery for the HTML it produced."""
+    _bioparser_native_cells.set((content, _bioparser_cells_from_native(result, table_input)))
+
+
+def _bioparser_tagged_cells(
+    cells: Sequence[tuple[int, int, int, Any]],
+    selected_rows: Sequence[int],
+    objects_of: Any,
+    box_of: Any,
+    normalized_box: Any,
+    page_size: Any,
+    suppressed_spaces: Any,
+) -> list[dict[str, object]]:
+    """Cell boxes and glyph lines of a tagged PDF table.
+
+    ``cells`` holds ``(row_index, column, row_span, cell)``. The other callables are
+    DocVortex's own, so this module does not import its tagged parser.
+    """
+    from bioparser_glyphs import tagged_lines
+
+    saved: list[dict[str, object]] = []
+    for row_index, column, row_span, cell in cells:
+        covered = [index for index in selected_rows if row_index <= index < row_index + row_span]
+        if not covered:
+            continue
+        members = objects_of(cell)
+        box = normalized_box(box_of(members), page_size)
+        measured: list[dict[str, object]] = []
+        if cell.actual_text is None:
+            measured = [
+                char
+                for obj in members
+                for char in getattr(obj, "chars", ())
+                if isinstance(char, dict) and char.get("char_idx") not in suppressed_spaces
+            ]
+        lines: list[dict[str, object]] = []
+        for line in tagged_lines(measured, page_size):
+            bbox = line.get("bbox")
+            glyphs = line.get("glyphs")
+            if isinstance(bbox, list) and len(bbox) == 4 and isinstance(glyphs, list):
+                lines.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
+        item: dict[str, object] = {
+            "row": list(selected_rows).index(covered[0]),
+            "col": column,
+            "lines": lines,
+        }
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            item["bbox"] = list(box)
+        saved.append(item)
+    return saved
+
+
+def _bioparser_attach_vlm_cells(
+    table_task: Any, wireless_html: str, wired_cells: Any, html_code: str
+) -> None:
+    """Find each cell of a VLM table on its crop and store the result on the block.
+
+    The vision HTML stays the table. Structure boxes only say where a cell sits. The
+    models ran on the upright crop, so boxes are crop-space like basic tables.
+    """
+    block = table_task["table_block"]
+    _, records = _bioparser_adopt_medium_geometry(
+        wireless_html=wireless_html,
+        html_code=html_code,
+        wired_cells=wired_cells,
+        wireless_records=_bioparser_task_wireless_cells(table_task),
+    )
+    table_task["angle"] = 0
+    cells = _bioparser_match_vlm_cells(table_task, records)
+    if not cells:
+        return
+    content = block.get("content")
+    if not isinstance(content, list):
+        block["bioparser_table_cells"] = cells
+        return
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "table_body":
+            item["bioparser_table_cells"] = cells
 
 
 def _bioparser_cells_matching(content: str) -> list[dict[str, object]]:

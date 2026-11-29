@@ -126,7 +126,7 @@ def test_a_table_without_the_extension_keeps_empty_cells() -> None:
 
 
 def test_cell_lines_drop_glyph_spans_wider_than_the_measured_box() -> None:
-    from bioparser.parser.backend.mineru.tables import _cell_lines, _lines_plausible_for_cell
+    from bioparser.parser.backend.mineru.tables import _cell_lines, _lines_fit_cell
     from bioparser.parser.models import BoundingBox
 
     bbox = BoundingBox(x0=0.2, y0=0.3, x1=0.35, y1=0.4)
@@ -147,4 +147,4 @@ def test_cell_lines_drop_glyph_spans_wider_than_the_measured_box() -> None:
     ]
     lines = _cell_lines("ok", ok_raw, bbox)
     assert lines
-    assert _lines_plausible_for_cell(lines, bbox)
+    assert _lines_fit_cell(lines, bbox)

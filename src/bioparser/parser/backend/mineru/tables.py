@@ -166,7 +166,11 @@ def _cell_bbox(raw: object) -> BoundingBox | None:
     return bbox_from_unit((x0, y0, x1, y1))
 
 
-def _lines_plausible_for_cell(lines: list[TextLine], bbox: BoundingBox | None) -> bool:
+def _lines_fit_cell(lines: list[TextLine], bbox: BoundingBox | None) -> bool:
+    """Whether every line sits inside the cell box, give or take a margin.
+
+    Lines that spill far outside belong to a neighbour, so the cell keeps its box only.
+    """
     if bbox is None:
         return True
     width = bbox.x1 - bbox.x0
@@ -176,16 +180,14 @@ def _lines_plausible_for_cell(lines: list[TextLine], bbox: BoundingBox | None) -
     margin_x = width * 0.08
     margin_y = height * 0.25
     for line in lines:
-        xs0 = [value for value in line.x0 if value is not None]
-        xs1 = [value for value in line.x1 if value is not None]
-        if not xs0 or not xs1:
+        left = [value for value in line.x0 if value is not None]
+        right = [value for value in line.x1 if value is not None]
+        if not left or not right:
             continue
-        span = max(xs1) - min(xs0)
-        if span > width * 1.15:
-            return False
-        if line.y0 < bbox.y0 - margin_y or line.y1 > bbox.y1 + margin_y:
-            return False
-        if min(xs0) < bbox.x0 - margin_x or max(xs1) > bbox.x1 + margin_x:
+        too_wide = max(right) - min(left) > width * 1.15
+        too_far_across = min(left) < bbox.x0 - margin_x or max(right) > bbox.x1 + margin_x
+        too_far_down = line.y0 < bbox.y0 - margin_y or line.y1 > bbox.y1 + margin_y
+        if too_wide or too_far_across or too_far_down:
             return False
     return True
 
@@ -195,9 +197,7 @@ def _cell_lines(text: str, raw: object, bbox: BoundingBox | None) -> list[TextLi
         lines = text_lines_for_block(text, raw)
     except (TypeError, ValueError):
         return []
-    if not _lines_plausible_for_cell(lines, bbox):
-        return []
-    return lines
+    return lines if _lines_fit_cell(lines, bbox) else []
 
 
 def cells_with_geometry(

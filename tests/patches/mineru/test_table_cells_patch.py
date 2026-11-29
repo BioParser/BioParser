@@ -86,9 +86,11 @@ def _assert_table_patch(site: Path) -> None:
                 assert text.count(hook.new) == 1, hook.path
         if f"{_RUNTIME}." in text:
             assert text.count(f"import {_RUNTIME}\n") == 1, relative
-    assert "def _bioparser_cells_from_native" in _text(site, _TABLE_PATCH._MATERIAL)
+    assert "bioparser_tables._bioparser_remember_native_cells" in _text(
+        site, _TABLE_PATCH._MATERIAL
+    )
     assert '"bioparser_table_cells",' in _text(site, _TABLE_PATCH._PAGES)
-    assert "def _bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
+    assert "bioparser_tables._bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
     assert "plot_html_table.bioparser_cells = []" in _text(site, _TABLE_PATCH._RECOVER)
     assert "bioparser_tables._bioparser_tables_extension" in glyphs.read_text(encoding="utf-8")
     assert "def _apply_vlm_table_cell_geometry" in _text(site, _TABLE_PATCH._TABLES)
