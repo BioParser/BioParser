@@ -63,7 +63,7 @@ The script writes 64 hex digits. Your own Redis password must be printable ASCII
 
 Change the Secret only with `oc create secret` and `oc set data`, not with `oc apply`. `oc apply` keeps a copy of all values in the annotation `kubectl.kubernetes.io/last-applied-configuration`.
 
-Before you apply a changed manifest, look at the change on the cluster. `oc diff` shows the change, and it changes nothing. The SCC examines pods, not Deployments. `oc policy scc-subject-review` shows the SCC that accepts the pod of a Deployment:
+Before you apply a changed manifest, look at the change on the cluster. `oc diff` shows the change, and it changes nothing. The SCC examines pods, not Deployments. Run `oc policy scc-subject-review` as a project admin of the namespace: it shows the SCC that accepts the pod of a Deployment, and it must show `restricted-v2`. With other identities, the result is different: a cluster-admin sees `anyuid`, and an `edit` user receives an error.
 
 ```sh
 oc diff -f manifests/api/api-deployment.yaml
@@ -94,7 +94,7 @@ oc rollout restart deployment/redis deployment/bioparser-api-dep deployment/pars
 
 For `POSTGRES_PASSWORD`, set the new password in Postgres. These steps do not restart Postgres:
 
-1. The loop waits until the Postgres pod has the new file. The loop compares the two files, and it shows no value.
+1. The loop waits until the Postgres pod has the new file. The loop compares the two files, and it shows no value. Each try before the change prints `command terminated with exit code 1`: this message is not an error.
 2. `psql` reads the password from that file, not from a command line. The statement does not go to the log of Postgres.
 3. `psql` ends the other sessions of the superuser. A session that the old password opened stays open after a change of the password.
 
@@ -198,11 +198,17 @@ The API and the workers must connect as `bioparser_app`. At this time, only this
 oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "select usename, count(*) from pg_stat_activity where backend_type = 'client backend' group by usename"
 ```
 
-Each container must show its files from the table above. In `/run/secrets`, the other entries come from the node, for example `redhat.repo`:
+Each container must show its files from the table above, with mode `-r--r-----`. In `/run/secrets`, the other entries come from the node, for example `redhat.repo`. `-L` shows the files, not the links of the kubelet:
 
 ```sh
-oc exec deployment/bioparser-api-dep -c bioparser-api -- ls -l /run/secrets
-oc exec deployment/redis -- ls -l /etc/bioparser/secrets
+oc exec deployment/bioparser-api-dep -c bioparser-api -- ls -lL /run/secrets
+oc exec deployment/redis -- ls -lL /etc/bioparser/secrets
+```
+
+Each pod must show the SCC `restricted-v2`:
+
+```sh
+oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.openshift\.io/scc'
 ```
 
 ## Other variables that need to be manually set/changed
