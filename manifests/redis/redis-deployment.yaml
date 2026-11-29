@@ -22,6 +22,9 @@ spec:
       labels:
         io.kompose.service: redis
     spec:
+      # No container uses the Kubernetes API. Kubernetes mounts the API token in
+      # /var/run/secrets, which is /run/secrets here: the secret volume below.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -35,25 +38,46 @@ spec:
             configMapKeyRef:
               name: bioparser-config
               key: REDIS_MAX_MEMORY
-        command: ["sh", "-c"]
+        # redis-server reads the password on stdin ("-") as a redis.conf line, as in Compose.
+        # An argument shows in /proc/<pid>/cmdline.
+        command: ["sh", "-ec"]
         args:
         - |
-          redis-server \
+          password=$(cat /run/secrets/redis_password)
+          # The line puts the password between double quotes.
+          case $password in
+            "" | *[!!-~]* | *[\"\\]*)
+              echo "redis: the REDIS_PASSWORD key of bioparser-secret must be printable ASCII without spaces, double quotes or backslashes" >&2
+              exit 1 ;;
+          esac
+          exec redis-server - \
             --appendonly yes \
             --appendfsync everysec \
             --save "" \
             --maxmemory ${REDIS_MAX_MEMORY} \
-            --maxmemory-policy noeviction \
-            --requirepass ""
+            --maxmemory-policy noeviction <<EOF
+          requirepass "$password"
+          EOF
+        # Liveness: Redis answers. A NOAUTH reply also passes, so this probe reads no password.
+        # It also passes while Redis loads its data: Redis sends NOAUTH before LOADING.
         livenessProbe:
           exec:
-            command:
-            - redis-cli
-            - ping
+            command: ["sh", "-c", "redis-cli ping 2>&1 | grep -q -e PONG -e NOAUTH"]
           failureThreshold: 5
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 3
+        # Readiness: Redis accepts the password. REDISCLI_AUTH, not -a: the password is not an
+        # argument. While Redis loads its data, the reply is LOADING, and the pod is not ready.
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - 'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" redis-cli ping | grep -qx PONG'
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
         ports:
         - containerPort: 6379
           protocol: TCP
@@ -70,8 +94,19 @@ spec:
         volumeMounts:
         - mountPath: /data
           name: redis-data
+        - mountPath: /run/secrets
+          name: secrets
+          readOnly: true
       restartPolicy: Always
       volumes:
       - name: redis-data
         persistentVolumeClaim:
           claimName: redis-data
+      # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
+      - name: secrets
+        secret:
+          secretName: bioparser-secret
+          defaultMode: 0440
+          items:
+          - key: REDIS_PASSWORD
+            path: redis_password

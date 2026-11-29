@@ -18,6 +18,9 @@ spec:
       labels:
         app: extractor-worker
     spec:
+      # No container uses the Kubernetes API. Kubernetes mounts the API token in
+      # /var/run/secrets, which is /run/secrets in a Debian image: the secret volume below.
+      automountServiceAccountToken: false
       initContainers:
         - name: wait-for-api
           image: busybox:1.36
@@ -43,23 +46,17 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 5
             failureThreshold: 3
+          # The URLs in the ConfigMap hold no password. The settings read the passwords from
+          # the files in /run/secrets (secrets_dir).
           envFrom:
             - configMapRef:
                 name: bioparser-config
-          env:
-            - name: BIOPARSER_REDIS_URL
-              valueFrom:
-                secretKeyRef:
-                  name: bioparser-secret
-                  key: BIOPARSER_REDIS_URL
-            - name: BIOPARSER_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: bioparser-secret
-                  key: BIOPARSER_DATABASE_URL
           volumeMounts:
             - mountPath: /data
               name: artifact-storage
+            - mountPath: /run/secrets
+              name: secrets
+              readOnly: true
           resources:
             requests:
               cpu: "250m"
@@ -71,3 +68,13 @@ spec:
         - name: artifact-storage
           persistentVolumeClaim:
             claimName: bioparser-artifact-pvc
+        # Only the keys of the worker. Mode 0440: the container user of OKD is in the group.
+        - name: secrets
+          secret:
+            secretName: bioparser-secret
+            defaultMode: 0440
+            items:
+              - key: REDIS_PASSWORD
+                path: bioparser_redis_password
+              - key: POSTGRES_APP_PASSWORD
+                path: bioparser_database_password
