@@ -329,13 +329,14 @@ Poll a job.
 
 - `queued`, `parsing`, `parsed`, `extracting`, and `done` return `job_id`, `status`,
   `waiting_for`, and `waiting_since`.
-- `waiting_for` is set while the job cannot start because its stage's service does not
-  answer: `parser` for MinerU, `extractor` for the vLLM server. `waiting_since` is when
+- `waiting_for` is set while the job cannot start because its stage's service cannot
+  take it: `parser` for MinerU, `extractor` for the vLLM server. `waiting_since` is when
   that wait began. Later deferrals keep it. Both are null otherwise, and both clear when
-  a worker claims the job or marks it failed. A wait for Postgres is not recorded. The
-  job fails with `deferral_expired` once the queue has deferred it for an hour. That
-  hour is counted per queue message and starts again after a retry, so `waiting_since`
-  plus an hour is only an estimate of when it fails.
+  a worker claims the job, retries it, or marks it failed. A wait for Postgres is not
+  recorded. The job fails with `deferral_expired` once the queue has deferred it for an
+  hour. A retry starts that hour again and clears the wait, so the next deferral sets a
+  new `waiting_since`. The job fails at the first deferral that comes about an hour
+  after `waiting_since`.
 - `failed` is `job_id`, `status`, `error`, and `failed_stage`. `failed_stage` is the
   status the job had when it failed: `queued`, `parsing`, `parsed`, or `extracting`.
   The parser artifact is kept exactly when that stage is `parsed` or `extracting`.

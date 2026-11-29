@@ -670,6 +670,53 @@ async def test_record_waiting_leaves_a_job_that_moved_on(database: str) -> None:
     assert stored.waiting_since is None
 
 
+async def _clear_waiting(job_id: uuid.UUID, from_statuses: tuple[str, ...] = _PARSE_STAGE) -> bool:
+    async with db_engine.transaction() as connection:
+        return await job_queries.clear_waiting(connection, job_id, from_statuses=from_statuses)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_clear_waiting_ends_the_wait_and_the_next_one_starts_again(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+    first = await _get(state.job_id)
+    assert first is not None
+    assert first.waiting_since is not None
+
+    assert await _clear_waiting(state.job_id) is True
+    cleared = await _get(state.job_id)
+    assert cleared is not None
+    assert cleared.status == "queued"
+    assert cleared.parsing_claims == 0
+    assert cleared.waiting_for is None
+    assert cleared.waiting_since is None
+
+    # A row with no wait is not written again.
+    assert await _clear_waiting(state.job_id) is False
+    assert await _get(state.job_id) == cleared
+
+    assert await _record_waiting(state.job_id) is True
+    second = await _get(state.job_id)
+    assert second is not None
+    assert second.waiting_since is not None
+    assert second.waiting_since > first.waiting_since
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_clear_waiting_leaves_a_job_outside_the_stage(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+
+    assert await _clear_waiting(state.job_id, from_statuses=("parsed", "extracting")) is False
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.waiting_for == "parser"
+
+
 @pytest.mark.integration
 @pytest.mark.anyio
 async def test_a_claim_ends_the_wait(database: str) -> None:

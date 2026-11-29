@@ -96,11 +96,13 @@ archive. PDFs and versioned outputs live behind an artifact storage interface:
   one statement. The statement changes its own columns and matches only a status
   that may make that change. No matching row leaves the job as it is. `created_at`
   and `updated_at` are set by the database. The update trigger sets `updated_at`.
-- **Waits:** when MinerU or vLLM does not answer, the stage defers the job and
+- **Waits:** when MinerU or vLLM cannot take the job, the stage defers it and
   records `waiting_for` (`parser` or `extractor`). It sets `waiting_since` only if it
   is empty, and writes nothing when the row already records that wait. The status and
   the claim counts stay as they are. A claim or a failure clears both columns in the
-  same statement. A deferral because Postgres is not reachable writes nothing. The API
+  same statement. A retry before the claim clears them with `clear_waiting`, because
+  the retry also starts the queue's deferral hour again. A deferral because Postgres
+  is not reachable writes nothing. The API
   cannot reach MinerU or vLLM, so these columns are how it shows the wait.
 - **Retention:** a row stays until something deletes it.
 - **Timeouts:** a driver failure, including one raised by a statement inside
@@ -278,7 +280,7 @@ Job state holds the document checksum and the artifact paths, typed `ArtifactPat
 | `document_checksum` | sha256 hex | Always. The document this job belongs to. The PDF is `pdf_path(document_checksum)`. |
 | `parse_result_ref` | `ArtifactPath \| None` | In `parsed`, `extracting` and `done`. Also on `failed` when `failed_stage` is `parsed` or `extracting`. `None` in `queued` and `parsing`, and on `failed` when `failed_stage` is `queued` or `parsing`. |
 | `failed_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `failed`. It is the status the job had when it failed. |
-| `waiting_for` | `parser` or `extractor` | Set while the stage's service does not answer and the job is deferred. `parser` only in `queued` or `parsing`, `extractor` only in `parsed` or `extracting`. Cleared by a claim or a failure. |
+| `waiting_for` | `parser` or `extractor` | Set while the stage's service cannot take the job and the job is deferred. `parser` only in `queued` or `parsing`, `extractor` only in `parsed` or `extracting`. Cleared by a claim, a retry, or a failure. |
 | `waiting_since` | timestamp | Set together with `waiting_for`: when that wait began. A later deferral keeps it. |
 
 Queue messages carry only `job_id`. Workers read the checksum and the result paths from job state.

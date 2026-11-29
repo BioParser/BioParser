@@ -26,6 +26,19 @@ function job(id: string, status: JobStatus = "done"): JobList[number] {
     : { ...metadata, status, waiting_for: null, waiting_since: null };
 }
 
+function waitingJob(
+  id: string,
+  status: "queued" | "parsed",
+  waiting: "parser" | "extractor",
+): JobList[number] {
+  return {
+    ...job(id, status),
+    status,
+    waiting_for: waiting,
+    waiting_since: "2026-11-21T08:49:00Z",
+  };
+}
+
 function mount(path = "/") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -151,28 +164,48 @@ describe("Dashboard", () => {
   });
 
   it.each([
-    ["queued", "parser", "Waiting for MinerU"],
-    ["parsed", "extractor", "Waiting for the extraction model"],
-  ] as const)("shows a waiting %s job by what it waits for", async (status, waiting, label) => {
-    const waitingJob: JobList[number] = {
-      job_id: "one",
-      display_name: "one.pdf",
-      created_at: "2026-11-06T12:00:00Z",
-      parser: "mineru",
-      extractor: "default",
-      document_checksum: "abc",
-      status,
-      waiting_for: waiting,
-      waiting_since: "2026-11-21T08:49:00Z",
-    };
-    jobs = [waitingJob, job("two", status)];
+    ["queued", "parser"],
+    ["parsed", "extractor"],
+  ] as const)("shows a %s job waiting for the %s as Waiting", async (status, waiting) => {
+    jobs = [waitingJob("one", status, waiting), job("two", status)];
     mount();
     await screen.findByRole("link", { name: "one.pdf" });
     const rows = screen.getAllByRole("row");
-    expect(rows[1].querySelector(".job-status")?.textContent).toBe(label);
+    expect(rows[1].querySelector(".job-status")?.textContent).toBe("Waiting");
+    expect(rows[1].querySelector(".job-status")?.className).toContain(`status-${status}`);
+    // The service and the time are on the job's page.
+    expect(rows[1].textContent).not.toContain("MinerU");
     expect(rows[2].querySelector(".job-status")?.textContent).toBe(
       status === "queued" ? "Queued" : "Parsed",
     );
+  });
+
+  it("filters to waiting jobs from the full list", async () => {
+    jobs = [
+      waitingJob("parse-wait", "queued", "parser"),
+      job("queued", "queued"),
+      waitingJob("extract-wait", "parsed", "extractor"),
+      job("failed", "failed"),
+    ];
+    const router = mount();
+    await screen.findByRole("link", { name: "queued.pdf" });
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "waiting" } });
+    expect(router.state.location.search).toBe("?status=waiting");
+    expect(await screen.findByRole("link", { name: "parse-wait.pdf" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "extract-wait.pdf" })).toBeDefined();
+    expect(screen.queryByRole("link", { name: "queued.pdf" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "failed.pdf" })).toBeNull();
+    expect(screen.getByText("Page 1 of 1 · 2 jobs")).toBeDefined();
+    // Waiting is not a stored status, so the API is asked for every job.
+    expect(listCalls().map(([url]) => url)).toEqual(["/api/jobs?detail=full"]);
+  });
+
+  it("sends the parser filter with Waiting and says when no job is waiting", async () => {
+    jobs = [job("queued", "queued")];
+    mount("/?status=waiting&parser=mineru");
+    await screen.findByText("No jobs match these filters.");
+    expect(listCalls()[0][0]).toBe("/api/jobs?detail=full&parser=mineru");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it.each(["queued", "parsing", "parsed", "extracting", "done", "failed"] as const)(

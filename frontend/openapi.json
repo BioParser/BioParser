@@ -1290,7 +1290,7 @@
     "/api/jobs/{job_id}": {
       "get": {
         "summary": "Job Status",
-        "description": "The job.\n\n`queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,\n`waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while\nthe stage's service does not answer, and `waiting_since` is when that wait began.\nBoth are null otherwise. `failed` is `job_id`, `status`, `error`, and\n`failed_stage`, the status the job had when it failed. The ETS rows are\n`GET /api/jobs/{job_id}/ets`. This route does not read the extraction artifact.\n\n`?detail=full` adds the stored record: `created_at`, `display_name`, `parser`,\n`extractor`, and `document_checksum`.",
+        "description": "The job.\n\n`queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,\n`waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while\nthe stage's service cannot take the job, and `waiting_since` is when that wait began.\nBoth are null otherwise. `failed` is `job_id`, `status`, `error`, and\n`failed_stage`, the status the job had when it failed. The ETS rows are\n`GET /api/jobs/{job_id}/ets`. This route does not read the extraction artifact.\n\n`?detail=full` adds the stored record: `created_at`, `display_name`, `parser`,\n`extractor`, and `document_checksum`.",
         "operationId": "job_status_api_jobs__job_id__get",
         "security": [
           {

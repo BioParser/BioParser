@@ -724,7 +724,7 @@ async def job_status(
 
     `queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,
     `waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while
-    the stage's service does not answer, and `waiting_since` is when that wait began.
+    the stage's service cannot take the job, and `waiting_since` is when that wait began.
     Both are null otherwise. `failed` is `job_id`, `status`, `error`, and
     `failed_stage`, the status the job had when it failed. The ETS rows are
     `GET /api/jobs/{job_id}/ets`. This route does not read the extraction artifact.

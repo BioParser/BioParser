@@ -39,8 +39,8 @@ JobStatus = Literal["queued", "parsing", "parsed", "extracting", "done", "failed
 FailedStage = Literal["queued", "parsing", "parsed", "extracting"]
 # The service a job is waiting for while its stage cannot claim it: MinerU for the
 # parser, vLLM for the extractor. A stage sets it only for a status it owns.
-WaitingFor = Literal["parser", "extractor"]
-WAITING_STATUSES: Mapping[WaitingFor, frozenset[JobStatus]] = MappingProxyType(
+WaitingService = Literal["parser", "extractor"]
+WAITING_STATUSES: Mapping[WaitingService, frozenset[JobStatus]] = MappingProxyType(
     {
         "parser": frozenset({"queued", "parsing"}),
         "extractor": frozenset({"parsed", "extracting"}),
@@ -101,10 +101,10 @@ class JobState(BaseModel):
     error_code: SafeErrorCode | None = None
     # The status this job had when it was marked failed. Empty for every other status.
     failed_stage: FailedStage | None = None
-    # Set when the stage's service did not answer and the job was deferred. Both are
-    # empty again once the job is claimed or failed. `waiting_since` is the first
-    # deferral of this wait.
-    waiting_for: WaitingFor | None = None
+    # Set when the stage's service could not take the job and the job was deferred.
+    # Both are empty again once the job is claimed, retried, or failed.
+    # `waiting_since` is the first deferral of this wait.
+    waiting_for: WaitingService | None = None
     waiting_since: AwareDatetime | None = None
     parsing_claims: int = Field(default=0, ge=0)
     extracting_claims: int = Field(default=0, ge=0)

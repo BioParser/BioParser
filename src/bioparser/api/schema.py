@@ -8,7 +8,7 @@ from bioparser.ets.models import EtsRow
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, ExtractorName
 from bioparser.hashing import Sha256Hex
 from bioparser.jobs import SafeError
-from bioparser.jobs.state import FailedStage, WaitingFor
+from bioparser.jobs.state import FailedStage, WaitingService
 from bioparser.parser_names import DEFAULT_PARSER_NAME, ParserName
 
 
@@ -82,7 +82,7 @@ class JobResponse(BaseModel):
 
     job_id: UUID
     status: Literal["queued", "parsing", "parsed", "extracting", "done"]
-    waiting_for: WaitingFor | None
+    waiting_for: WaitingService | None
     waiting_since: AwareDatetime | None
 
 

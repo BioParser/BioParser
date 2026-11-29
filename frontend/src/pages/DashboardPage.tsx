@@ -2,13 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError, getReadiness, type JobList, type JobStatus, listJobs } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
-import { JOB_STATUS_LABELS, jobStatusLabel } from "../jobStatus";
+import { JOB_STATUS_LABELS, jobStatusLabel, WAITING_LABEL, waitingFor } from "../jobStatus";
 import type { DeletedJobState } from "./JobDetailPage";
 
 const INTERVAL = 5000;
 const IDLE_INTERVAL = 30000;
 const PAGE_SIZE = 10;
 const STATUSES: JobStatus[] = ["queued", "parsing", "parsed", "extracting", "done", "failed"];
+// Not a stored status. The dashboard asks for every job and keeps the waiting ones.
+const WAITING = "waiting";
 
 function Progress({ job }: { job: JobList[number] }) {
   const parseCompleted =
@@ -50,12 +52,14 @@ export function DashboardPage() {
   // Set by the job page after a delete.
   const deletedJob = (useLocation().state as Partial<DeletedJobState> | null)?.deletedJob;
   const status = params.get("status") ?? "";
-  const invalidStatus = status !== "" && !STATUSES.includes(status as JobStatus);
+  const waitingOnly = status === WAITING;
+  const apiStatus = waitingOnly ? "" : status;
+  const invalidStatus = apiStatus !== "" && !STATUSES.includes(apiStatus as JobStatus);
   const parser = params.get("parser") ?? "";
   const requestedPage = Number(params.get("page") ?? 1);
   const jobs = useQuery({
-    queryKey: ["jobs", status, parser],
-    queryFn: ({ signal }) => listJobs(status, parser, signal),
+    queryKey: ["jobs", apiStatus, parser],
+    queryFn: ({ signal }) => listJobs(apiStatus, parser, signal),
     enabled: !invalidStatus,
     retry: false,
     refetchOnWindowFocus: false,
@@ -74,7 +78,8 @@ export function DashboardPage() {
     refetchOnWindowFocus: false,
     refetchInterval: INTERVAL,
   });
-  const items = jobs.data ?? [];
+  const all = jobs.data ?? [];
+  const items = waitingOnly ? all.filter((job) => waitingFor(job) !== null) : all;
   const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const page = Math.min(
     pageCount,
@@ -127,6 +132,7 @@ export function DashboardPage() {
               Status
               <select value={status} onChange={(event) => filter("status", event.target.value)}>
                 <option value="">All statuses</option>
+                <option value={WAITING}>{WAITING_LABEL}</option>
                 {invalidStatus && <option value={status}>{status}</option>}
                 {STATUSES.map((value) => (
                   <option key={value} value={value}>
@@ -197,8 +203,8 @@ export function DashboardPage() {
                           </Link>
                         </td>
                         <td>
-                          {/* The error code is on the job's page, with what it means. A
-                              waiting job names the service it waits for instead. */}
+                          {/* The error code is on the job's page, with what it means. So
+                              are the service a waiting job waits for and since when. */}
                           <span className={`job-status status-badge status-${job.status}`}>
                             {jobStatusLabel(job)}
                           </span>

@@ -27,7 +27,7 @@ from bioparser.jobs import (
     SafeErrorCode,
 )
 from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
-from bioparser.jobs.state import WAITING_STATUSES, WaitingFor
+from bioparser.jobs.state import WAITING_STATUSES, WaitingService
 from bioparser.logging_config import log_context
 
 LOGGER = logging.getLogger(__name__)
@@ -59,7 +59,9 @@ class StageJobHandler[T: JobMessage]:
     deferral records that the job is waiting for `waiting_for`, the stage's
     service. A deferral because Postgres is not reachable records nothing.
     Any other result drops that outage's clock, so a retry of this message
-    starts a new hour if it has to defer.
+    starts a new hour if it has to defer. Any other error from `before_claim`
+    clears the recorded wait for the same reason, so the next deferral starts a
+    new `waiting_since` with that hour. A claim clears it on every other path.
     `on_failed` then marks the job failed when its status allows it.
     """
 
@@ -71,12 +73,12 @@ class StageJobHandler[T: JobMessage]:
         owned: frozenset[JobStatus],
         claim_status: JobStatus,
         max_claims: int,
-        waiting_for: WaitingFor,
+        waiting_for: WaitingService,
         before_claim: Callable[[JobState], Awaitable[None]] | None = None,
     ) -> None:
         if not owned <= WAITING_STATUSES[waiting_for]:
             raise ValueError(f"a stage owning {sorted(owned)} cannot wait for the {waiting_for}")
-        self._waiting_for: WaitingFor = waiting_for
+        self._waiting_for: WaitingService = waiting_for
         self._database_url = database_url
         self._database_password = database_password
         self._owned = owned
@@ -154,6 +156,12 @@ class StageJobHandler[T: JobMessage]:
             except JobDeferred:
                 await self._record_waiting(state.job_id)
                 raise
+            except (Exception, asyncio.CancelledError):
+                # The queue retries this message and drops its outage clock, so the
+                # wait is over too. A cancel is the queue's time limit.
+                if state.waiting_for is not None:
+                    await self._clear_waiting(state.job_id)
+                raise
         if not await self._mark_running(state):
             return
         try:
@@ -212,6 +220,19 @@ class StageJobHandler[T: JobMessage]:
             return
         if wrote:
             LOGGER.info(f"recorded that the job is waiting for the {self._waiting_for}")
+
+    async def _clear_waiting(self, job_id: UUID) -> None:
+        """Clear a recorded wait before a retry. The delivery's own error stands."""
+        try:
+            async with database.transaction() as connection:
+                cleared = await job_queries.clear_waiting(
+                    connection, job_id, from_statuses=self._owned
+                )
+        except Exception as exc:  # noqa: BLE001 - the clear must not replace the delivery's error
+            LOGGER.warning(f"could not clear the wait before the retry ({type(exc).__name__})")
+            return
+        if cleared:
+            LOGGER.info(f"cleared the wait for the {self._waiting_for} before the retry")
 
     async def _mark_failed(self, job_id: UUID, code: SafeErrorCode) -> bool:
         """Record `failed` when this stage still owns the job. True when the write lands."""

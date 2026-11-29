@@ -37,7 +37,7 @@ from bioparser.jobs.state import (
     JobState,
     JobStatus,
     SafeErrorCode,
-    WaitingFor,
+    WaitingService,
 )
 
 # The same status list the column check uses. Schema version, parser names,
@@ -256,6 +256,7 @@ async def delete_finished(connection: AsyncConnection, job_id: UUID) -> DeleteOu
 
 
 # A claim and a failure end any wait. Both write these in the same statement.
+# `clear_waiting` writes them when a retry ends the wait.
 _NOT_WAITING: dict[str, object] = {"waiting_for": None, "waiting_since": None}
 
 ClaimOutcome = Literal["claimed", "exhausted", "skipped", "missing"]
@@ -309,15 +310,16 @@ async def claim(
 async def record_waiting(
     connection: AsyncConnection,
     job_id: UUID,
-    waiting_for: WaitingFor,
+    waiting_for: WaitingService,
     *,
     from_statuses: Collection[str],
 ) -> bool:
     """Record that the job waits for `waiting_for` while its status is in `from_statuses`.
 
-    `waiting_since` keeps the time of the first deferral of this wait. Only these two
-    columns change. A row that already records the same wait is not written, so
-    `updated_at` stays too. True when the row changed.
+    `waiting_since` keeps the time of the first deferral of this wait. A retry
+    clears the wait first (`clear_waiting`), so the deferral after it starts a new
+    one. Only these two columns change. A row that already records the same wait is
+    not written, so `updated_at` stays too. True when the row changed.
     """
     result = await connection.execute(
         sql_update(Job)
@@ -330,6 +332,28 @@ async def record_waiting(
             waiting_for=waiting_for,
             waiting_since=func.coalesce(Job.waiting_since, func.now()),
         )
+    )
+    return result.rowcount == 1
+
+
+async def clear_waiting(
+    connection: AsyncConnection,
+    job_id: UUID,
+    *,
+    from_statuses: Collection[str],
+) -> bool:
+    """Clear `waiting_for` and `waiting_since` while the status is in `from_statuses`.
+
+    A row that records no wait is not written. True when the row changed.
+    """
+    result = await connection.execute(
+        sql_update(Job)
+        .where(
+            Job.job_id == job_id,
+            Job.status.in_(from_statuses),
+            Job.waiting_for.is_not(None),
+        )
+        .values(**_NOT_WAITING)
     )
     return result.rowcount == 1
 

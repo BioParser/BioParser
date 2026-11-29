@@ -105,7 +105,7 @@ describe("JobDetailPage", () => {
       const time = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       const line = document.querySelector(".job-waiting");
       expect(line?.textContent).toBe(
-        `Waiting for ${service} since ${time}. The job fails if ${service} does not answer within an hour.`,
+        `Waiting for ${service} since ${time}. The job fails if ${service} isn't able to start it within an hour.`,
       );
       expect(line?.querySelector("time")?.dateTime).toBe(since);
     },

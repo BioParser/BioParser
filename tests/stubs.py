@@ -538,6 +538,7 @@ class StubJobs:
         self.doc_get_error: Exception | None = None
         self.delete_error: Exception | None = None
         self.waiting_error: Exception | None = None
+        self.clear_waiting_error: Exception | None = None
         # The database's now() for a recorded wait.
         self.now = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
 
@@ -622,6 +623,22 @@ class StubJobs:
         self.states[str(job_id)] = state.with_changes(
             waiting_for=waiting_for, waiting_since=state.waiting_since or self.now
         )
+        return True
+
+    async def clear_waiting(
+        self,
+        connection: object,
+        job_id: object,
+        *,
+        from_statuses: Collection[str],
+    ) -> bool:
+        self.events.append("job_state.clear_waiting")
+        if self.clear_waiting_error is not None:
+            raise self.clear_waiting_error
+        state = self.states.get(str(job_id))
+        if state is None or state.status not in from_statuses or state.waiting_for is None:
+            return False
+        self.states[str(job_id)] = state.with_changes(**_NOT_WAITING)
         return True
 
     async def record_parsed(self, connection: object, job_id: object, artifact_path: str) -> bool:
@@ -787,6 +804,14 @@ def bind_jobs(monkeypatch: Any) -> None:
             connection, job_id, waiting_for, from_statuses=from_statuses
         )
 
+    async def clear_waiting(
+        connection: object,
+        job_id: object,
+        *,
+        from_statuses: Collection[str],
+    ) -> bool:
+        return await tables[-1].clear_waiting(connection, job_id, from_statuses=from_statuses)
+
     async def record_parsed(connection: object, job_id: object, artifact_path: str) -> bool:
         return await tables[-1].record_parsed(connection, job_id, artifact_path)
 
@@ -861,6 +886,7 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(job_queries, "create", create)
     monkeypatch.setattr(job_queries, "claim", claim)
     monkeypatch.setattr(job_queries, "record_waiting", record_waiting)
+    monkeypatch.setattr(job_queries, "clear_waiting", clear_waiting)
     monkeypatch.setattr(job_queries, "record_parsed", record_parsed)
     monkeypatch.setattr(job_queries, "record_done", record_done)
     monkeypatch.setattr(job_queries, "mark_failed", mark_failed)

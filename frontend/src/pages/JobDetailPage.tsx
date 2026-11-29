@@ -178,7 +178,7 @@ function JobStatus({
           <p className="job-waiting">
             Waiting for {wait.service} since{" "}
             <time dateTime={wait.since}>{waitTime(wait.since)}</time>. The job fails if{" "}
-            {wait.service} does not answer within an hour.
+            {wait.service} isn't able to start it within an hour.
           </p>
         )}
         <ol className="job-detail-progress" aria-label="Job progress">
