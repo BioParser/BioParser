@@ -117,7 +117,9 @@ def line_glyphs(spans: Sequence[Any], to_unit: Normalizer, equation_type: object
     return glyphs
 
 
-def _unit_bbox_from_points(bbox: Sequence[float], page_size: tuple[float, float]) -> list[float] | None:
+def _unit_bbox_from_points(
+    bbox: Sequence[float], page_size: tuple[float, float]
+) -> list[float] | None:
     if len(bbox) != 4:
         return None
     width, height = page_size
@@ -157,7 +159,9 @@ def line_items_from_text_members(
     angle: int,
 ) -> list[dict[str, Any]]:
     """Line boxes for blocks (e.g. ``page_footnote``) that keep ``_text_lines`` but no ``_local_line_bboxes``."""
-    del angle  # Footnote lines are axis-aligned today; rotation follows block angle later if needed.
+    del (
+        angle
+    )  # Footnote lines are axis-aligned today; rotation follows block angle later if needed.
     items: list[dict[str, Any]] = []
     for member in members:
         bbox = getattr(member, "bbox", None) or getattr(member, "ink_bbox", None)
@@ -387,7 +391,9 @@ def note_native_page_blocks(page_index: int, blocks: list[dict[str, Any]]) -> No
     stored: dict[tuple[float, float, float, float], list[dict[str, object]]] = {}
     for block in blocks:
         lines = block.get("lines")
-        if not isinstance(lines, list) or not any(isinstance(line, dict) and line.get("glyphs") for line in lines):
+        if not isinstance(lines, list) or not any(
+            isinstance(line, dict) and line.get("glyphs") for line in lines
+        ):
             continue
         key = _bbox_key(block.get("bbox"))
         if key is not None:
@@ -461,7 +467,9 @@ def _merge_blocks(into: list[dict[str, object]], found: list[dict[str, object]])
     positions = {
         block["index"]: position
         for position, block in enumerate(into)
-        if isinstance(block, dict) and isinstance(block.get("index"), int) and not isinstance(block.get("index"), bool)
+        if isinstance(block, dict)
+        and isinstance(block.get("index"), int)
+        and not isinstance(block.get("index"), bool)
     }
     for block in found:
         index = block.get("index")

@@ -150,7 +150,16 @@ def _flat(index: int, glyph_text: str = "a") -> dict[str, Any]:
 def test_line_items_from_text_members_build_line_boxes() -> None:
     member = SimpleNamespace(bbox=(61.0, 654.0, 120.0, 665.0))
     items = glyphs.line_items_from_text_members([member], (612.0, 792.0), 0)
-    assert items == [{"bbox": [pytest.approx(61 / 612), pytest.approx(654 / 792), pytest.approx(120 / 612), pytest.approx(665 / 792)]}]
+    assert items == [
+        {
+            "bbox": [
+                pytest.approx(61 / 612),
+                pytest.approx(654 / 792),
+                pytest.approx(120 / 612),
+                pytest.approx(665 / 792),
+            ]
+        }
+    ]
 
 
 def test_ensure_member_glyphs_reads_native_characters() -> None:
@@ -199,7 +208,9 @@ def test_glyph_blocks_match_native_lines_by_bbox() -> None:
         ]
     )
     glyphs.set_page_idx(3)
-    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"]["pages"]
+    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+        "pages"
+    ]
     assert pages[0]["blocks"][0]["lines"][0]["glyphs"] == [{"t": "a", "x0": 0.07, "x1": 0.08}]
 
 
@@ -213,8 +224,12 @@ def test_note_flat_after_caption_stash_records_private_lines() -> None:
     }
     glyphs.stash_visual_lines(caption)
     glyphs.note_flat([caption])
-    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"]["pages"]
-    assert pages[0]["blocks"] == [{"index": 5, "lines": [{"y0": 0.24, "y1": 0.25, "glyphs": [{"t": "T"}]}]}]
+    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+        "pages"
+    ]
+    assert pages[0]["blocks"] == [
+        {"index": 5, "lines": [{"y0": 0.24, "y1": 0.25, "glyphs": [{"t": "T"}]}]}
+    ]
 
 
 def test_merge_blocks_keeps_richer_glyph_capture_on_same_index() -> None:
@@ -222,7 +237,9 @@ def test_merge_blocks_keeps_richer_glyph_capture_on_same_index() -> None:
     glyphs.note_flat([_flat(0, "a")])
     weaker = {"index": 0, "lines": []}
     glyphs.note_flat([weaker])
-    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"]["pages"]
+    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+        "pages"
+    ]
     assert pages[0]["blocks"][0]["lines"][0]["glyphs"] == [{"t": "a"}]
 
 
@@ -236,15 +253,21 @@ def test_note_finished_page_reaches_nested_visual_children() -> None:
     table = {"index": 3, "type": "table", "content": [nested]}
     glyphs.note_finished_page([table])
     glyphs.set_page_idx(0)
-    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"]["pages"]
-    assert pages[0]["blocks"] == [{"index": 6, "lines": [{"y0": 0.2, "y1": 0.25, "glyphs": [{"t": "T"}]}]}]
+    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+        "pages"
+    ]
+    assert pages[0]["blocks"] == [
+        {"index": 6, "lines": [{"y0": 0.2, "y1": 0.25, "glyphs": [{"t": "T"}]}]}
+    ]
 
 
 def test_note_flat_replaces_an_earlier_capture_on_the_same_index() -> None:
     glyphs.start_capture()
     glyphs.note_flat([_flat(0, "a")])
     glyphs.note_flat([_flat(0, "b")])
-    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"]["pages"]
+    pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+        "pages"
+    ]
     assert pages[0]["blocks"][0]["lines"][0]["glyphs"] == [{"t": "b"}]
 
 
