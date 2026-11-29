@@ -256,6 +256,4 @@ oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.open
 ```
 
 ## Other variables that need to be manually set/changed
-In [api-route.yaml](/manifests/api/api-route.yaml), the following variables need to be updated:
-- namespace
-- host - host URL of the BioParser API
+In [api-route.yaml](/manifests/api/api-route.yaml), update `spec.host` to the public URL of the BioParser API. Apply with `oc apply -n <project> -f manifests/api/api-route.yaml`.
