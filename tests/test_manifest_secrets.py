@@ -160,6 +160,9 @@ def test_each_container_mounts_only_its_own_secret_files() -> None:
         [volume] = [v for v in pod["volumes"] if v["name"] == mount["name"]]
         assert volume.keys() == {"name", "secret"}, key
         secret = volume["secret"]
+        # Not optional: then a key that is not in the Secret stops the pod. With optional, the
+        # pod starts without the file, and the error comes later.
+        assert secret.keys() <= {"secretName", "defaultMode", "items"}, key
         assert secret["secretName"] == SECRET, key
         assert secret["defaultMode"] == 0o440, key
         assert all(item.keys() == {"key", "path"} for item in secret["items"]), key

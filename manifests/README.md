@@ -59,10 +59,13 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
 
 The script writes 64 hex digits. Your own Redis password must be printable ASCII without spaces, double quotes or backslashes. If it has other characters, Redis does not start, and the log of the pod shows the cause.
 
-Before you apply a changed manifest, you can test it on the cluster. A server-side dry run uses the admission of the cluster, also the SCC, and it changes nothing:
+Change the Secret only with `oc create secret` and `oc set data`, not with `oc apply`. `oc apply` keeps a copy of all values in the annotation `kubectl.kubernetes.io/last-applied-configuration`.
+
+Before you apply a changed manifest, look at the change on the cluster. `oc diff` shows the change, and it changes nothing. The SCC examines pods, not Deployments. `oc policy scc-subject-review` shows the SCC that accepts the pod of a Deployment:
 
 ```sh
-oc apply --dry-run=server -f manifests/api/api-deployment.yaml
+oc diff -f manifests/api/api-deployment.yaml
+oc policy scc-subject-review -f manifests/api/api-deployment.yaml
 ```
 
 #### Rotate a secret
@@ -87,25 +90,39 @@ oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR
 oc rollout restart deployment/redis deployment/bioparser-api-dep deployment/parser-worker deployment/extractor-worker
 ```
 
-For `POSTGRES_PASSWORD`, also set the new password in Postgres. After the restart, the Postgres pod has the new file. `psql` reads the password from that file, not from a command line:
+For `POSTGRES_PASSWORD`, set the new password in Postgres. These steps do not restart Postgres:
+
+1. The loop waits until the Postgres pod has the new file. The loop compares the two files, and it shows no value.
+2. `psql` reads the password from that file, not from a command line. The statement does not go to the log of Postgres.
+3. `psql` ends the other sessions of the superuser. A session that the old password opened stays open after a change of the password.
 
 ```sh
 OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
 rm "$OKD_SECRETS_DIR/postgres_password"
 BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
 oc set data secret/bioparser-secret --from-file=POSTGRES_PASSWORD="$OKD_SECRETS_DIR/postgres_password"
-oc rollout restart deployment/postgres
-oc rollout status deployment/postgres
+until oc exec -i deployment/postgres -- sh -c 'test "$(cat /run/secrets/postgres_password)" = "$(cat)"' < "$OKD_SECRETS_DIR/postgres_password"; do sleep 10; done
 oc exec -i deployment/postgres -- psql -U bioparser -d bioparser -v ON_ERROR_STOP=1 <<'SQL'
+SET log_statement = 'none';
+SET log_min_error_statement = 'panic';
 \set password `cat /run/secrets/postgres_password`
 ALTER ROLE bioparser PASSWORD :'password';
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bioparser' AND pid <> pg_backend_pid();
 SQL
 oc rollout restart deployment/bioparser-api-dep
 ```
 
+After a leak of `POSTGRES_APP_PASSWORD`, end the sessions of `bioparser_app` after the restarts of the table. The API and the workers connect again with the new password:
+
+```sh
+oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bioparser_app'"
+```
+
 #### A cluster with the old manifests
 
-The old manifests gave the secrets to the containers as environment variables, and Redis had no password. The Secret held the two URLs with their passwords, and the API and the workers connected as the superuser. Do these steps in this order. The data in Postgres and Redis stays.
+The old manifests gave the secrets to the containers as environment variables, and Redis had no password. The Secret held the two URLs with their passwords, and the API and the workers connected as the superuser. The data in Postgres and Redis stays.
+
+Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU and vLLM, and a job in flight fails.
 
 1. Write the values of the cluster to the directory of the cluster files. Then the directory and the Secret have the same values. `oc extract` writes one file for each key, and it shows no value.
    ```sh
@@ -123,21 +140,47 @@ The old manifests gave the secrets to the containers as environment variables, a
    oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password"
    ```
 3. Copy `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` from the example to your `bioparser-configmap.yaml`, without a password. Then run `oc apply -f manifests/bioparser-configmap.yaml`.
-4. Apply the Deployments in this order. Redis comes last. The clients send the password first: `redis-py` sends it with `HELLO 3 AUTH`, and Redis without a password accepts each password. vLLM loads its model again, and this takes some minutes.
+4. Look at the change of each Deployment. The diff must remove each old `secretKeyRef`. If an old `secretKeyRef` stays, the Deployment has no `last-applied-configuration` annotation. Then use `oc replace -f` instead of `oc apply -f` for that file.
+   ```sh
+   oc diff -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml
+   ```
+5. Apply each Deployment, but not Redis. The last command shows "all rollouts are complete" only when the three rollouts are complete. vLLM loads its model again, and this takes some minutes.
    ```sh
    oc apply -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml
    oc rollout status deployment/postgres
    oc apply -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml
-   oc rollout status deployment/bioparser-api-dep
-   oc rollout status deployment/parser-worker
-   oc rollout status deployment/extractor-worker
-   oc apply -f manifests/redis/redis-deployment.yaml
+   oc rollout status deployment/bioparser-api-dep && oc rollout status deployment/parser-worker && oc rollout status deployment/extractor-worker && echo "all rollouts are complete"
    ```
-5. Remove the two URLs from the Secret, because they hold the passwords.
+6. Do this step only after the message "all rollouts are complete". If a rollout fails, stop and go back (see below). The clients already send the password. `redis-py` sends it with `HELLO 3 AUTH`, and Redis without a password accepts each password.
+   ```sh
+   oc apply -f manifests/redis/redis-deployment.yaml
+   oc rollout status deployment/redis
+   ```
+7. Do the tests in "Test the cluster". If a test fails, go back.
+8. Remove the old values. After this step, you cannot go back to the old manifests. The two URLs in the Secret hold the passwords. If the Secret came from `oc apply`, its annotation holds a copy of all old values. Your old local copy `manifests/bioparser-secret.yaml` holds them too.
    ```sh
    oc set data secret/bioparser-secret BIOPARSER_REDIS_URL- BIOPARSER_DATABASE_URL-
+   oc annotate secret/bioparser-secret kubectl.kubernetes.io/last-applied-configuration-
+   rm -f manifests/bioparser-secret.yaml
    ```
-6. The old manifests gave the superuser password to the API and the workers. Give the superuser a new password: do the steps for `POSTGRES_PASSWORD` in "Rotate a secret".
+9. The old manifests gave the superuser password to the API and the workers, and the parser worker opens PDF files from users. Give the superuser a new password: do the steps for `POSTGRES_PASSWORD` in "Rotate a secret".
+10. Look for roles and rights that you do not know. Only `bioparser` must be a superuser, and no role must have `rolreplication` or `rolbypassrls`. The second command must show no row: `bioparser_app` must be a member of no role.
+    ```sh
+    oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname NOT LIKE 'pg\_%'"
+    oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles a ON a.oid = m.member WHERE a.rolname = 'bioparser_app'"
+    ```
+
+**Go back.** Before step 8, you can go back to the old manifests. Undo only the Deployments that you applied. If you did step 6, undo Redis first: then Redis has no password again, and the old clients can connect.
+
+```sh
+oc rollout undo deployment/redis
+oc rollout undo deployment/bioparser-api-dep
+oc rollout undo deployment/parser-worker
+oc rollout undo deployment/extractor-worker
+oc rollout undo deployment/postgres
+oc rollout undo deployment/vllm-server
+oc rollout undo deployment/mineru
+```
 
 #### Test the cluster
 

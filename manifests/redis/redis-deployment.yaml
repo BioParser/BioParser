@@ -67,17 +67,9 @@ spec:
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 3
-        # Readiness: Redis accepts the password. REDISCLI_AUTH, not -a: the password is not an
-        # argument. While Redis loads its data, the reply is LOADING, and the pod is not ready.
-        readinessProbe:
-          exec:
-            command:
-            - sh
-            - -c
-            - 'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" redis-cli ping | grep -qx PONG'
-          periodSeconds: 10
-          timeoutSeconds: 3
-          failureThreshold: 3
+        # No readiness probe with the password: Kubernetes changes the file after a change of the
+        # Secret, but redis-server keeps the password of its start. Then the probe fails, and
+        # Redis leaves its Service before the restart.
         ports:
         - containerPort: 6379
           protocol: TCP
