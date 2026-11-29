@@ -175,7 +175,8 @@ def test_each_container_mounts_only_its_own_secret_files() -> None:
 
 
 def test_the_file_names_are_the_names_of_the_settings() -> None:
-    assert str(docker_secrets._RUN_SECRETS) == SECRETS_DIR
+    # as_posix: on Windows, str() of the path has backslashes.
+    assert docker_secrets._RUN_SECRETS.as_posix() == SECRETS_DIR
     for key, settings in SETTINGS_OF.items():
         prefix = str(settings.model_config.get("env_prefix", "")).lower()
         fields = {prefix + field for field in settings.model_fields}
