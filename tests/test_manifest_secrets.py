@@ -21,8 +21,9 @@ from bioparser.worker.extract.config import ExtractWorkerSettings
 from bioparser.worker.parse.config import WorkerSettings
 
 MANIFESTS = Path(__file__).resolve().parents[1] / "manifests"
-# The local copies that manifests/README.md tells you to make. Git ignores them.
-LOCAL_COPIES = {"bioparser-configmap.yaml", "bioparser-secret.yaml"}
+# YAML that is not the cluster ConfigMap under test, or a local secret copy. Git ignores
+# bioparser-secret.yaml. bioparser-configmap-example.yaml is the template for other clusters.
+LOCAL_COPIES = {"bioparser-configmap-example.yaml", "bioparser-secret.yaml"}
 SECRET = "bioparser-secret"
 # Our images read the files in /run/secrets (bioparser.docker_secrets). The images of Redis,
 # Postgres and vLLM read a path, in this directory.
