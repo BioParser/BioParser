@@ -14,7 +14,7 @@ oc apply -f manifests/bioparser-configmap.yaml
 
 For another cluster, copy [bioparser-configmap-example.yaml](bioparser-configmap-example.yaml) to `bioparser-configmap.yaml`, set `namespace`, and apply that copy.
 
-The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files.
+The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files. `tests/test_manifest_secrets.py` checks this file, not the example.
 
 Because the OKD `vllm-server` manifest runs vLLM on CPU (`--max-num-seqs 1`), the example ConfigMap sets `BIOPARSER_EXTRACT_SAMPLES: "0"` so the default extraction path uses its single-pass greedy fast path. If you point `BIOPARSER_VLLM_BASE_URL` at a GPU vLLM server (`--max-num-seqs 8`, `--max-model-len 32768`), set `BIOPARSER_EXTRACT_SAMPLES: "8"` and `BIOPARSER_EXTRACT_MIN_VOTES: "5"` for full consensus voting.
 
