@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,8 +20,27 @@ from bioparser.parser import (
     parse_pdf_bytes,
 )
 from bioparser.parser.backend.factory import get_parser
+from bioparser.parser_names import MINERU_PARSER_NAME
+from bioparser.services.mineru.client import (
+    DEFAULT_BASE_URL,
+    DEFAULT_TIER,
+    MINERU_TIERS,
+    MinerUClient,
+    MinerUError,
+    MinerUTier,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _mineru_base_url() -> str:
+    return os.environ.get("BIOPARSER_MINERU_BASE_URL", DEFAULT_BASE_URL)
+
+
+def _artifact_key(backend: str, mineru_tier: MinerUTier) -> str:
+    if backend == MINERU_PARSER_NAME:
+        return f"{backend}:{mineru_tier}"
+    return backend
 
 
 @dataclass
@@ -32,6 +52,7 @@ class _Document:
 @dataclass
 class _Store:
     backend: str = DEFAULT_PARSER_NAME
+    mineru_tier: MinerUTier = DEFAULT_TIER
     document: _Document | None = field(default=None)
 
 
@@ -45,9 +66,33 @@ def _normalize_backend(name: str | None, fallback: str) -> str:
     return chosen
 
 
-async def _parse_or_http_error(pdf_bytes: bytes, backend: str) -> ParserArtifact:
+def _normalize_mineru_tier(tier: str | None, fallback: MinerUTier) -> MinerUTier:
+    chosen = fallback if tier is None or tier == "" else tier
+    if chosen not in MINERU_TIERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown MinerU tier {chosen!r}. Choose one of: {', '.join(MINERU_TIERS)}.",
+        )
+    return chosen
+
+
+def _parse_target(request: Request, store: _Store) -> tuple[str, MinerUTier, str]:
+    """Backend, MinerU tier and cache key a request asks for. Missing parts keep the last choice."""
+    backend = _normalize_backend(request.query_params.get("backend"), store.backend)
+    tier = _normalize_mineru_tier(request.query_params.get("tier"), store.mineru_tier)
+    return backend, tier, _artifact_key(backend, tier)
+
+
+async def _parse_or_http_error(
+    pdf_bytes: bytes, backend: str, mineru_tier: MinerUTier
+) -> ParserArtifact:
     try:
-        return await parse_pdf_bytes(get_parser(backend), pdf_bytes)
+        parser = (
+            get_parser(backend, mineru_tier=mineru_tier)
+            if backend == MINERU_PARSER_NAME
+            else get_parser(backend)
+        )
+        return await parse_pdf_bytes(parser, pdf_bytes)
     except ParserBackendUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except UnsupportedDocumentError as exc:
@@ -58,43 +103,89 @@ async def _parse_or_http_error(pdf_bytes: bytes, backend: str) -> ParserArtifact
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
-def _load_path(path: Path, backend: str) -> _Document:
+def _load_path(path: Path, backend: str, mineru_tier: MinerUTier) -> _Document:
     pdf_path = path.expanduser().resolve()
     if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
     pdf_bytes = pdf_path.read_bytes()
-    artifact = asyncio.run(get_parser(backend).parse(pdf_path))
-    return _Document(pdf_bytes=pdf_bytes, artifacts={backend: artifact})
+    parser = (
+        get_parser(backend, mineru_tier=mineru_tier)
+        if backend == MINERU_PARSER_NAME
+        else get_parser(backend)
+    )
+    artifact = asyncio.run(parser.parse(pdf_path))
+    key = _artifact_key(backend, mineru_tier)
+    return _Document(pdf_bytes=pdf_bytes, artifacts={key: artifact})
 
 
-def create_app(initial_pdf: Path | None = None, *, backend: str = DEFAULT_PARSER_NAME) -> FastAPI:
-    store = _Store(backend=_normalize_backend(backend, DEFAULT_PARSER_NAME))
+def _initial_mineru_tier(value: MinerUTier | None) -> MinerUTier:
+    tier = value or os.environ.get("BIOPARSER_MINERU_TIER", DEFAULT_TIER)
+    if tier not in MINERU_TIERS:
+        raise ParserBackendUnavailableError(
+            f"Unknown MinerU tier {tier!r}. Choose one of: {', '.join(MINERU_TIERS)}."
+        )
+    return tier
+
+
+def create_app(
+    initial_pdf: Path | None = None,
+    *,
+    backend: str = DEFAULT_PARSER_NAME,
+    mineru_tier: MinerUTier | None = None,
+) -> FastAPI:
+    store = _Store(
+        backend=_normalize_backend(backend, DEFAULT_PARSER_NAME),
+        mineru_tier=_initial_mineru_tier(mineru_tier),
+    )
     if initial_pdf is not None:
-        store.document = _load_path(initial_pdf, store.backend)
+        store.document = _load_path(initial_pdf, store.backend, store.mineru_tier)
 
     app = FastAPI(title="BioParser PDF viewer", docs_url=None, redoc_url=None)
 
-    def _cached_artifact(backend_name: str) -> ParserArtifact:
+    def _cached_artifact(cache_key: str) -> ParserArtifact:
         if store.document is None:
             raise HTTPException(status_code=404, detail="No document loaded")
-        artifact = store.document.artifacts.get(backend_name)
+        artifact = store.document.artifacts.get(cache_key)
         if artifact is None:
             raise HTTPException(
                 status_code=404,
-                detail=f"No cached parse for backend {backend_name!r}. Re-parse to create one.",
+                detail=f"No cached parse for {cache_key!r}. Re-parse to create one.",
             )
         return artifact
+
+    @app.get("/mineru-options.json")
+    async def get_mineru_options() -> dict[str, object]:
+        base_url = _mineru_base_url()
+        reachable = False
+        served: list[MinerUTier] = []
+        error: str | None = None
+        try:
+            served = list(await MinerUClient.served_tiers(base_url))
+            reachable = bool(served)
+        except MinerUError as exc:
+            error = str(exc)
+            # Assume every tier might work until proven otherwise; do not disable flash on a probe error.
+            served = list(MINERU_TIERS)
+        return {
+            "base_url": base_url,
+            "tiers": list(MINERU_TIERS),
+            "served": served,
+            "active": store.mineru_tier,
+            "reachable": reachable,
+            "error": error,
+        }
 
     @app.get("/cache.json")
     def get_cache() -> dict[str, object]:
         cached = list(store.document.artifacts) if store.document is not None else []
-        return {"active": store.backend, "cached": cached}
+        return {"active": _artifact_key(store.backend, store.mineru_tier), "cached": cached}
 
     @app.get("/artifact.json")
     def get_artifact(request: Request) -> Response:
-        backend_name = _normalize_backend(request.query_params.get("backend"), store.backend)
-        artifact = _cached_artifact(backend_name)
-        store.backend = backend_name
+        backend, tier, cache_key = _parse_target(request, store)
+        artifact = _cached_artifact(cache_key)
+        store.backend = backend
+        store.mineru_tier = tier
         return Response(content=artifact.model_dump_json(), media_type="application/json")
 
     @app.get("/document.pdf")
@@ -105,13 +196,14 @@ def create_app(initial_pdf: Path | None = None, *, backend: str = DEFAULT_PARSER
 
     @app.post("/parse")
     async def parse_upload(request: Request) -> Response:
-        backend_name = _normalize_backend(request.query_params.get("backend"), store.backend)
+        backend, tier, cache_key = _parse_target(request, store)
         pdf_bytes = await request.body()
         if not pdf_bytes:
             raise HTTPException(status_code=400, detail="Empty request body")
-        artifact = await _parse_or_http_error(pdf_bytes, backend_name)
-        store.backend = backend_name
-        store.document = _Document(pdf_bytes=pdf_bytes, artifacts={backend_name: artifact})
+        artifact = await _parse_or_http_error(pdf_bytes, backend, tier)
+        store.backend = backend
+        store.mineru_tier = tier
+        store.document = _Document(pdf_bytes=pdf_bytes, artifacts={cache_key: artifact})
         return Response(content=artifact.model_dump_json(), media_type="application/json")
 
     @app.post("/reparse")
@@ -119,10 +211,11 @@ def create_app(initial_pdf: Path | None = None, *, backend: str = DEFAULT_PARSER
         document = store.document
         if document is None:
             raise HTTPException(status_code=404, detail="No document loaded")
-        backend_name = _normalize_backend(request.query_params.get("backend"), store.backend)
-        artifact = await _parse_or_http_error(document.pdf_bytes, backend_name)
-        store.backend = backend_name
-        document.artifacts[backend_name] = artifact
+        backend, tier, cache_key = _parse_target(request, store)
+        artifact = await _parse_or_http_error(document.pdf_bytes, backend, tier)
+        store.backend = backend
+        store.mineru_tier = tier
+        document.artifacts[cache_key] = artifact
         return Response(content=artifact.model_dump_json(), media_type="application/json")
 
     @app.get("/")
