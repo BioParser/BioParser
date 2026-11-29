@@ -124,16 +124,6 @@ NATIVE_HOOKS = (
         """    target_block_types = set(ocr_det_type) | TITLE_BLOCK_TYPES | {BlockType.TEXT, BlockType.PAGE_FOOTNOTE}
 """,
     ),
-    # A page footnote is a target only for its measured lines. Its stored content stays.
-    Hook(
-        _CONTENT,
-        """        if not has_nonempty_content:
-            block_item["content"] = _lines_to_block_content(lines, block_type)
-""",
-        """        if not has_nonempty_content and block_type != BlockType.PAGE_FOOTNOTE:
-            block_item["content"] = _lines_to_block_content(lines, block_type)
-""",
-    ),
 )
 
 # -- 2. OCR: keep the recognizer's columns and place each character along the box --------
