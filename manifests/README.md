@@ -94,7 +94,7 @@ oc rollout restart deployment/redis deployment/bioparser-api-dep deployment/pars
 
 For `POSTGRES_PASSWORD`, set the new password in Postgres. These steps do not restart Postgres:
 
-1. The loop waits until the Postgres pod has the new file. The loop compares the two files, and it shows no value. Each try before the change prints `command terminated with exit code 1`: this message is not an error.
+1. The loop waits until the Postgres pod has the new file. The loop compares the two files, and it shows no value. Each try before the change prints `command terminated with exit code 1`: this message is not an error. On a test cluster, the loop waited 20 to 60 seconds.
 2. `psql` reads the password from that file, not from a command line. The statement does not go to the log of Postgres.
 3. `psql` ends the other sessions of the superuser. A session that the old password opened stays open after a change of the password.
 
@@ -114,6 +114,12 @@ SQL
 oc rollout restart deployment/bioparser-api-dep
 ```
 
+Then test the new password through the Service. In this image, Postgres accepts a connection through the local socket or `127.0.0.1` without a password (`trust`). A test through these connections does not prove the new password. The command below gives the password to `psql` from stdin. The output must be `1`:
+
+```sh
+oc exec -i deployment/postgres -- sh -c 'PGPASSWORD="$(cat)" psql -h postgres -U bioparser -d bioparser -tAc "SELECT 1"' < "$OKD_SECRETS_DIR/postgres_password"
+```
+
 After a leak of `POSTGRES_APP_PASSWORD`, end the sessions of `bioparser_app` after the restarts of the table. The API and the workers connect again with the new password:
 
 ```sh
@@ -124,7 +130,7 @@ oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT pg_term
 
 The old manifests gave the secrets to the containers as environment variables, and Redis had no password. The Secret held the two URLs with their passwords, and the API and the workers connected as the superuser. The data in Postgres and Redis stays.
 
-Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU and vLLM, and a job in flight fails.
+Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU, vLLM, the API and both workers, and a job that runs at that time fails. If your cluster does not run a Deployment, for example vLLM or MinerU, remove its file from the commands in steps 4 and 5.
 
 1. Write the values of the cluster to the directory of the cluster files. Then the directory and the Secret have the same values. `oc extract` writes one file for each key, and it shows no value.
    ```sh
@@ -136,27 +142,30 @@ Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU
    mv "$OKD_SECRETS_DIR/BIOPARSER_API_KEY" "$OKD_SECRETS_DIR/bioparser_api_key"
    mv "$OKD_SECRETS_DIR/HF_TOKEN" "$OKD_SECRETS_DIR/hf_token"
    ```
-2. Make a password for Redis, and put it in the Secret. The script makes only the files that do not exist.
+2. Make a password for Redis, and put it in the Secret. The script makes only the files that do not exist. The new value replaces the old value of the `REDIS_PASSWORD` key. No pod used the old value, because Redis had no password. The script also makes `grafana_admin_password`, which the cluster does not use.
    ```sh
    BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
    oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password"
    ```
 3. Copy `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` from the example to your `bioparser-configmap.yaml`, without a password. Then run `oc apply -f manifests/bioparser-configmap.yaml`.
-4. Look at the change of each Deployment. The diff must remove each old `secretKeyRef`. If an old `secretKeyRef` stays, the Deployment has no `last-applied-configuration` annotation. Then use `oc replace -f` instead of `oc apply -f` for that file.
+4. Look at the change of each Deployment. Each line that the command below shows must start with `-`. A line that starts with a space or `+` is an old `secretKeyRef` that stays. Then the Deployment has no `last-applied-configuration` annotation: use `oc replace -f` instead of `oc apply -f` for that file.
    ```sh
-   oc diff -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml
+   oc diff -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml | grep secretKeyRef
    ```
-5. Apply each Deployment, but not Redis. The last command shows "all rollouts are complete" only when the three rollouts are complete. vLLM loads its model again, and this takes some minutes.
+5. Apply each Deployment, but not Redis. The chain shows "all rollouts are complete" only when each command in it is successful. Each `oc rollout status` waits 10 minutes at most. If the chain stops with an error, stop and go back (see below). vLLM loads its model again, and this takes some minutes.
    ```sh
    oc apply -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml
-   oc rollout status deployment/postgres
-   oc apply -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml
-   oc rollout status deployment/bioparser-api-dep && oc rollout status deployment/parser-worker && oc rollout status deployment/extractor-worker && echo "all rollouts are complete"
+   oc rollout status deployment/postgres --timeout=10m \
+     && oc apply -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml \
+     && oc rollout status deployment/bioparser-api-dep --timeout=10m \
+     && oc rollout status deployment/parser-worker --timeout=10m \
+     && oc rollout status deployment/extractor-worker --timeout=10m \
+     && echo "all rollouts are complete"
    ```
-6. Do this step only after the message "all rollouts are complete". If a rollout fails, stop and go back (see below). The clients already send the password. `redis-py` sends it with `HELLO 3 AUTH`, and Redis without a password accepts each password.
+6. Do this step only after the message "all rollouts are complete". If a rollout fails, stop and go back (see below). The clients already send the password. `redis-py` sends it with `HELLO 3 AUTH`, and Redis without a password accepts each password. While Redis restarts, the workers log `CRITICAL` errors, for example `Error 111 connecting to redis:6379`, for some seconds. Then they connect again.
    ```sh
    oc apply -f manifests/redis/redis-deployment.yaml
-   oc rollout status deployment/redis
+   oc rollout status deployment/redis --timeout=10m
    ```
 7. Do the tests in "Test the cluster". If a test fails, go back.
 8. Remove the old values. After this step, you cannot go back to the old manifests. The two URLs in the Secret hold the passwords. If the Secret came from `oc apply`, its annotation holds a copy of all old values. Your old local copy `manifests/bioparser-secret.yaml` holds them too.
@@ -166,7 +175,7 @@ Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU
    rm -f manifests/bioparser-secret.yaml
    ```
 9. The old manifests gave the superuser password to the API and the workers, and the parser worker opens PDF files from users. Give the superuser a new password: do the steps for `POSTGRES_PASSWORD` in "Rotate a secret".
-10. Look for roles and rights that you do not know. Only `bioparser` must be a superuser, and no role must have `rolreplication` or `rolbypassrls`. The second command must show no row: `bioparser_app` must be a member of no role.
+10. Look for roles and rights that you do not know. In the first command, only `bioparser` has `t` in the five columns. Each other role, for example `bioparser_app`, must have `f` in all five columns. The second command must show no row: `bioparser_app` must be a member of no role.
     ```sh
     oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname NOT LIKE 'pg\_%'"
     oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles a ON a.oid = m.member WHERE a.rolname = 'bioparser_app'"
@@ -192,17 +201,46 @@ These commands show no secret value. Redis must reply `NOAUTH Authentication req
 oc exec deployment/redis -- redis-cli ping
 ```
 
-The API and the workers must connect as `bioparser_app`. At this time, only this `psql` connects as `bioparser`:
+The API and the workers must connect as `bioparser_app`. The row `bioparser` must show count 1. This one session is the `psql` of the command below.
 
 ```sh
 oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "select usename, count(*) from pg_stat_activity where backend_type = 'client backend' group by usename"
 ```
 
-Each container must show its files from the table above, with mode `-r--r-----`. In `/run/secrets`, the other entries come from the node, for example `redhat.repo`. `-L` shows the files, not the links of the kubelet:
+The workers and the API must use the Redis password. `/ready` opens only a TCP connection to Redis. This TCP connection does not prove that the clients use the password. A client without the correct password cannot keep a connection: its first command fails, and `redis-py` closes the connection. The workers keep their connections open. The IP of each worker pod must be in the first list:
+
+```sh
+oc exec deployment/redis -- sh -c 'REDISCLI_AUTH="$(cat /etc/bioparser/secrets/redis_password)" redis-cli client list' | grep -o ' addr=[0-9.]*' | sort -u
+oc get pods -l 'app in (parser-worker,extractor-worker)' -o custom-columns='POD:.metadata.name,IP:.status.podIP'
+```
+
+The API opens a Redis connection only when it sends a job. The command below makes the API connect with its own settings, and it shows no secret. The output must be `True`:
+
+```sh
+oc exec deployment/bioparser-api-dep -c bioparser-api -- python -c 'import redis; from bioparser.api.config import get_api_settings; s = get_api_settings(); p = s.redis_password; print(redis.Redis.from_url(str(s.redis_url), password=p.get_secret_value() if p else None).ping())'
+```
+
+Each container, except the init container `migrate`, must show its files from the table above, with mode `-r--r-----`. If your cluster does not run vLLM, do not use its command. In `/run/secrets`, the other entries come from the node, for example `redhat.repo`. `-L` shows the files, not the links of the kubelet:
 
 ```sh
 oc exec deployment/bioparser-api-dep -c bioparser-api -- ls -lL /run/secrets
+oc exec deployment/parser-worker -c parser-worker -- ls -lL /run/secrets
+oc exec deployment/extractor-worker -c extractor-worker -- ls -lL /run/secrets
 oc exec deployment/redis -- ls -lL /etc/bioparser/secrets
+oc exec deployment/postgres -- ls -lL /etc/bioparser/secrets
+oc exec deployment/vllm-server -- ls -lL /etc/bioparser/secrets
+```
+
+Through the Route, `/ready` must give 200. `/api/documents` must give 401 without the key and 200 with the key. The key goes into a header file in the directory of the cluster files, not into a command line. On a cluster with a self-signed certificate, give `curl` the certificate with `--cacert`:
+
+```sh
+OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
+HOST="$(oc get route bioparser-route -o jsonpath='{.spec.host}')"
+curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/ready"
+curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/api/documents"
+printf 'X-API-Key: %s\n' "$(cat "$OKD_SECRETS_DIR/bioparser_api_key")" > "$OKD_SECRETS_DIR/api_key_header"
+curl -s -o /dev/null -w '%{http_code}\n' -H @"$OKD_SECRETS_DIR/api_key_header" "https://$HOST/api/documents"
+rm "$OKD_SECRETS_DIR/api_key_header"
 ```
 
 Each pod must show the SCC `restricted-v2`:
