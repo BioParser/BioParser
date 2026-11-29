@@ -11,7 +11,7 @@ import pytest
 from bioparser.parser.backend.mineru.schema import DOCVORTEX_VERSION, MINERU_VERSION
 from bioparser.services.mineru.client import DEFAULT_TIER, MAX_WAIT_SECONDS
 
-_DOCKERFILE = Path(__file__).resolve().parents[2] / "docker" / "mineru.Dockerfile"
+_DOCKERFILE = Path(__file__).resolve().parents[3] / "docker" / "mineru.Dockerfile"
 _PIN = re.compile(r"mineru(?:\[(?:torch|full)\])?==([0-9]+\.[0-9]+\.[0-9]+)")
 _INSTALL = re.compile(r"uv pip install [^\n]*\"mineru[^\n]*")
 _DOCVORTEX_PIN = re.compile(r"\"docvortex==([0-9]+\.[0-9]+\.[0-9]+)\"")
