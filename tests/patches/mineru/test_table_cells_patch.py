@@ -90,7 +90,8 @@ def _assert_table_patch(site: Path) -> None:
     assert '"bioparser_table_cells",' in _text(site, _TABLE_PATCH._PAGES)
     assert "def _bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
     assert "plot_html_table.bioparser_cells = []" in _text(site, _TABLE_PATCH._RECOVER)
-    assert "bioparser_tables._bioparser_split_tables" in glyphs.read_text(encoding="utf-8")
+    assert "bioparser_tables._bioparser_tables_extension" in glyphs.read_text(encoding="utf-8")
+    assert "def _apply_vlm_table_cell_geometry" in _text(site, _TABLE_PATCH._TABLES)
     assert 'block.get("bioparser_table_cells")' in glyphs.read_text(encoding="utf-8")
 
 
@@ -142,9 +143,7 @@ def test_table_patch_follows_glyph_and_rewrites_once(
     assert snapshot == {relative: _text(site, relative) for relative in snapshot}
 
 
-def test_table_patch_refuses_a_moved_wheel_anchor(
-    tmp_path: Path, published_sources: Path
-) -> None:
+def test_table_patch_refuses_a_moved_wheel_anchor(tmp_path: Path, published_sources: Path) -> None:
     site = _install(tmp_path, published_sources)
     _apply_glyph(site)
     material = site / _TABLE_PATCH._MATERIAL
@@ -160,9 +159,7 @@ def test_table_patch_refuses_a_moved_wheel_anchor(
         _apply_table(site)
 
 
-def test_table_patch_refuses_a_moved_glyph_anchor(
-    tmp_path: Path, published_sources: Path
-) -> None:
+def test_table_patch_refuses_a_moved_glyph_anchor(tmp_path: Path, published_sources: Path) -> None:
     site = _install(tmp_path, published_sources)
     _apply_glyph(site)
     glyphs = site / _TABLE_PATCH._GLYPHS

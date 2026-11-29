@@ -22,6 +22,7 @@ _TABLES = "mineru/backend/analysis/pdf/tables.py"
 _SLANET = "mineru/model/table/rec/slanet_plus/main.py"
 _RECOVER = "mineru/model/table/rec/unet_table/utils_table_recover.py"
 _WIRED = "mineru/model/table/rec/unet_table/main.py"
+_WINDOW = "mineru/backend/analysis/pdf/window.py"
 _GLYPHS = "bioparser_glyphs.py"
 
 # -- 1. DocVortex native recovery: cells on the HTML and through PDFTableResult ------
@@ -98,6 +99,16 @@ PAGES_HOOKS = (
 MINERU_TABLE_HOOKS = (
     Hook(
         _TABLES,
+        '                    token_kinds.append("text")\n            except Exception as exc:\n                logger.warning(f"Hybrid medium table OCR failed',
+        '                    token_kinds.append("text")\n                    bioparser_tables._bioparser_note_table_chars(\n                        table_task, normalized_text, text, rec_result, box\n                    )\n            except Exception as exc:\n                logger.warning(f"Hybrid medium table OCR failed',
+    ),
+    Hook(
+        _TABLES,
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n\nimport bioparser_tables\n",
+    ),
+    Hook(
+        _TABLES,
         '            table_block["content"] = result.html\n            accepted_entries.append(table_entry)\n',
         '            table_block["content"] = result.html\n            saved_cells = getattr(result, "bioparser_table_cells", None)\n            if saved_cells:\n                table_block["bioparser_table_cells"] = list(saved_cells)\n            accepted_entries.append(table_entry)\n',
     ),
@@ -109,12 +120,12 @@ MINERU_TABLE_HOOKS = (
     Hook(
         "mineru/backend/analysis/pdf/tables.py",
         "def _trim_medium_table_html(html_code: Any) -> str:\n",
-        'def _bioparser_quad_rect(quad):\n    try:\n        points = [(float(point[0]), float(point[1])) for point in quad]\n    except (TypeError, ValueError, IndexError):\n        return None\n    if len(points) < 2:\n        return None\n    xs = [point[0] for point in points]\n    ys = [point[1] for point in points]\n    rect = [min(xs), min(ys), max(xs), max(ys)]\n    if rect[2] <= rect[0] or rect[3] <= rect[1]:\n        return None\n    return rect\n\n\ndef _bioparser_crop_box(box, origin, page_size):\n    try:\n        x0, y0, x1, y1 = (float(value) for value in box[:4])\n        origin_x, origin_y = float(origin[0]), float(origin[1])\n        width, height = float(page_size[0]), float(page_size[1])\n    except (TypeError, ValueError, IndexError):\n        return None\n    if width <= 0 or height <= 0 or x1 < x0 or y1 < y0:\n        return None\n    unit = (\n        min(max((origin_x + x0) / width, 0.0), 1.0),\n        min(max((origin_y + y0) / height, 0.0), 1.0),\n        min(max((origin_x + x1) / width, 0.0), 1.0),\n        min(max((origin_y + y1) / height, 0.0), 1.0),\n    )\n    if unit[2] < unit[0] or unit[3] < unit[1]:\n        return None\n    return [unit[0], unit[1], unit[2], unit[3]]\n\n\ndef _bioparser_structure_cells(table_task, records):\n    """Upright structure-model cells, with one line per OCR token that landed inside."""\n    if not isinstance(table_task, dict) or not isinstance(records, list) or not records:\n        return []\n    try:\n        angle = int(table_task.get("angle") or 0) % 360\n    except (TypeError, ValueError):\n        return []\n    if angle != 0:\n        return []\n    origin = table_task.get("table_bbox")\n    page_size = table_task.get("page_size")\n    if not isinstance(origin, (list, tuple)) or len(origin) != 4:\n        return []\n    if not isinstance(page_size, (list, tuple)) or len(page_size) != 2:\n        return []\n    tokens = []\n    for item in table_task.get("ocr_result") or []:\n        if not isinstance(item, (list, tuple)) or len(item) < 2 or not isinstance(item[1], str):\n            continue\n        rect = _bioparser_quad_rect(item[0])\n        text = html.unescape(item[1])\n        if rect is None or text == "":\n            continue\n        tokens.append((rect, text))\n    saved = []\n    for record in records:\n        if not isinstance(record, dict):\n            continue\n        row = record.get("row")\n        column = record.get("col")\n        raw = record.get("bbox")\n        if (\n            isinstance(row, bool)\n            or isinstance(column, bool)\n            or not isinstance(row, int)\n            or not isinstance(column, int)\n        ):\n            continue\n        unit = _bioparser_crop_box(raw, origin, page_size)\n        if unit is None:\n            continue\n        lines = []\n        for rect, text in tokens:\n            try:\n                center_x = (rect[0] + rect[2]) / 2\n                center_y = (rect[1] + rect[3]) / 2\n                inside = float(raw[0]) <= center_x <= float(raw[2]) and float(\n                    raw[1]\n                ) <= center_y <= float(raw[3])\n            except (TypeError, ValueError, IndexError):\n                continue\n            if not inside:\n                continue\n            token_unit = _bioparser_crop_box(rect, origin, page_size)\n            if token_unit is None:\n                continue\n            lines.append(\n                {\n                    "y0": token_unit[1],\n                    "y1": token_unit[3],\n                    "glyphs": [{"t": text, "x0": token_unit[0], "x1": token_unit[2]}],\n                }\n            )\n        saved.append({"row": row, "col": column, "bbox": unit, "lines": lines})\n    return saved\n\n\ndef _trim_medium_table_html(html_code: Any) -> str:\n',
+        'def _bioparser_structure_cells(table_task, records):\n    """Upright structure-model cells, with one line per OCR token that landed inside."""\n    return bioparser_tables._bioparser_structure_cells(table_task, records)\n\n\ndef _trim_medium_table_html(html_code: Any) -> str:\n',
     ),
     Hook(
         "mineru/backend/analysis/pdf/tables.py",
         '    for table_task in table_tasks:\n        cls_label = table_task["table_res"].get("cls_label")\n        try:\n            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)\n        except (TypeError, ValueError):\n            cls_score = 0.0\n        use_wired_model = cls_label == AtomicModelName.WiredTable or (\n            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9\n        )\n        if use_wired_model:\n            try:\n                wireless_html = table_task["table_res"].get("html", "") or ""\n                wired_html = local_model_context.wired_table_model.predict(\n                    table_task["wired_table_img"],\n                    table_task["ocr_result"],\n                    wireless_html,\n                    atomic_token_indices=table_task["atomic_token_indices"],\n                )\n                if wired_html is not None:\n                    table_task["table_res"]["html"] = wired_html\n            except Exception as exc:\n                logger.warning(f"Hybrid medium wired table recognition failed: page_idx={table_task[\'page_idx\']}, error={exc}")\n\n        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))\n        if html_code:\n            table_task["table_block"]["content"] = html_code\n',
-        '    for table_task in table_tasks:\n        cls_label = table_task["table_res"].get("cls_label")\n        try:\n            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)\n        except (TypeError, ValueError):\n            cls_score = 0.0\n        use_wired_model = cls_label == AtomicModelName.WiredTable or (\n            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9\n        )\n        wireless_html = _trim_medium_table_html(table_task["table_res"].get("html", ""))\n        wired_cells: list[dict[str, object]] = []\n        if use_wired_model:\n            try:\n                wireless_raw = table_task["table_res"].get("html", "") or ""\n                wired_html = local_model_context.wired_table_model.predict(\n                    table_task["wired_table_img"],\n                    table_task["ocr_result"],\n                    wireless_raw,\n                    atomic_token_indices=table_task["atomic_token_indices"],\n                )\n                wired_cells = list(getattr(local_model_context.wired_table_model, "bioparser_cells", []) or [])\n                if wired_html is not None:\n                    table_task["table_res"]["html"] = wired_html\n            except Exception as exc:\n                logger.warning(f"Hybrid medium wired table recognition failed: page_idx={table_task[\'page_idx\']}, error={exc}")\n\n        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))\n        if html_code:\n            table_task["table_block"]["content"] = html_code\n        if html_code and html_code == wireless_html:\n            records = table_task["table_res"].get("bioparser_cells")\n        elif html_code and wired_cells:\n            records = wired_cells\n        else:\n            records = None\n        structure_cells = _bioparser_structure_cells(table_task, records)\n        if structure_cells:\n            table_task["table_block"]["bioparser_table_cells"] = structure_cells\n',
+        '    for table_task in table_tasks:\n        cls_label = table_task["table_res"].get("cls_label")\n        try:\n            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)\n        except (TypeError, ValueError):\n            cls_score = 0.0\n        use_wired_model = cls_label == AtomicModelName.WiredTable or (\n            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9\n        )\n        wireless_html = _trim_medium_table_html(table_task["table_res"].get("html", ""))\n        wired_cells: list[dict[str, object]] = []\n        if use_wired_model:\n            try:\n                wireless_raw = table_task["table_res"].get("html", "") or ""\n                wired_html = local_model_context.wired_table_model.predict(\n                    table_task["wired_table_img"],\n                    table_task["ocr_result"],\n                    wireless_raw,\n                    atomic_token_indices=table_task["atomic_token_indices"],\n                )\n                wired_cells = list(getattr(local_model_context.wired_table_model, "bioparser_cells", []) or [])\n                if wired_html is not None:\n                    table_task["table_res"]["html"] = wired_html\n            except Exception as exc:\n                logger.warning(f"Hybrid medium wired table recognition failed: page_idx={table_task[\'page_idx\']}, error={exc}")\n\n        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))\n        if html_code:\n            table_task["table_block"]["content"] = html_code\n        wireless_records = bioparser_tables._bioparser_task_wireless_cells(table_task)\n        records = (\n            wired_cells\n            if wired_cells\n            else wireless_records\n            if wireless_records\n            else None\n        )\n        structure_cells = _bioparser_structure_cells(table_task, records)\n        if structure_cells:\n            table_task["table_block"]["bioparser_table_cells"] = structure_cells\n',
     ),
 )
 
@@ -179,7 +190,168 @@ GLYPH_EXTENSION_HOOKS = (
     Hook(
         _GLYPHS,
         'def attach_lines(middle_json: Any) -> Any:\n    """Store the captured lines on the finished document and return it."""\n    captured = _captured.get()\n    _captured.set(None)  # Nothing from this document may reach the next one.\n    _pending_native.clear()\n    _native_page.set(None)\n    if isinstance(captured, dict) and captured.get("pages"):\n        middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}\n    return middle_json',
-        'def attach_lines(middle_json: Any) -> Any:\n    """Store the captured lines on the finished document and return it."""\n    captured = _captured.get()\n    _captured.set(None)  # Nothing from this document may reach the next one.\n    if isinstance(captured, dict) and captured.get("pages"):\n        tables = bioparser_tables._bioparser_split_tables(captured)\n        middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}\n        if tables:\n            middle_json.extensions = {**middle_json.extensions, "bioparser_tables": tables}\n    return middle_json',
+        'def attach_lines(middle_json: Any) -> Any:\n    """Store the captured lines on the finished document and return it."""\n    captured = _captured.get()\n    _captured.set(None)  # Nothing from this document may reach the next one.\n    if isinstance(captured, dict) and captured.get("pages"):\n        tables = bioparser_tables._bioparser_tables_extension(captured, middle_json)\n        middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}\n        if tables:\n            middle_json.extensions = {**middle_json.extensions, "bioparser_tables": tables}\n    return middle_json',
+    ),
+)
+
+VLM_GEOMETRY_HOOKS = (
+    Hook(
+        _TABLES,
+        "def _remove_flash_ocr_table_inner_blocks(\n",
+        '''def _collect_vlm_table_geometry_tasks(
+    model_list: list[list[dict[str, Any]]],
+    np_images: list[np.ndarray],
+) -> list[dict[str, Any]]:
+    """Tables that already have VLM HTML but no measured cell boxes."""
+    table_tasks: list[dict[str, Any]] = []
+    for page_idx, (page_model_list, np_image) in enumerate(zip(model_list, np_images, strict=False)):
+        if not isinstance(page_model_list, list):
+            continue
+        image_h, image_w = np_image.shape[:2]
+        page_size = (image_w, image_h)
+        for block in page_model_list:
+            if not isinstance(block, dict) or block.get("type") != BlockType.TABLE:
+                continue
+            if not _has_non_empty_table_content(block):
+                continue
+            existing = block.get("bioparser_table_cells")
+            if isinstance(existing, list) and existing:
+                continue
+            vlm_html = bioparser_tables._bioparser_vlm_table_html(block)
+            if not vlm_html:
+                continue
+            pixel_bbox = _bbox_to_pixel_bbox(block.get("bbox"), page_size)
+            table_bbox = normalize_to_int_bbox(pixel_bbox, image_size=(image_h, image_w))
+            if table_bbox is None:
+                continue
+            x0, y0, x1, y1 = table_bbox
+            table_crop = np_image[y0:y1, x0:x1].copy()
+            if table_crop.size == 0:
+                continue
+            angle = _normalize_visual_block_angle(block.get("angle", 0))
+            rotated_crop = _rotate_visual_block_image_to_upright(table_crop, angle)
+            table_tasks.append(
+                {
+                    "page_idx": page_idx,
+                    "table_block": block,
+                    "table_bbox": table_bbox,
+                    "angle": angle,
+                    "table_img": rotated_crop,
+                    "wired_table_img": rotated_crop,
+                    "page_size": page_size,
+                    "ocr_result": [],
+                    "atomic_token_indices": frozenset(),
+                    "table_res": {},
+                    "inline_objects": [],
+                    "vlm_html": vlm_html,
+                }
+            )
+    return table_tasks
+
+
+def _apply_vlm_table_cell_geometry(
+    local_model_context: HybridLocalModelContext,
+    model_list: list[list[dict[str, Any]]],
+    np_images: list[np.ndarray],
+) -> None:
+    """Second pass: keep the vision HTML and find each cell's ink on the crop."""
+    table_tasks = _collect_vlm_table_geometry_tasks(model_list, np_images)
+    if not table_tasks:
+        return
+
+    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
+
+    try:
+        local_model_context.table_cls_model.batch_predict(table_tasks)
+    except Exception as exc:
+        logger.warning(f"Hybrid VLM table classification failed: {exc}")
+
+    try:
+        local_model_context.wireless_table_model.batch_predict(table_tasks)
+    except Exception as exc:
+        logger.warning(f"Hybrid VLM wireless table recognition failed: {exc}")
+
+    for table_task in table_tasks:
+        block = table_task.get("table_block")
+        if not isinstance(block, dict):
+            continue
+        cls_label = table_task["table_res"].get("cls_label")
+        try:
+            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            cls_score = 0.0
+        use_wired_model = cls_label == AtomicModelName.WiredTable or (
+            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9
+        )
+        wireless_html = _trim_medium_table_html(table_task["table_res"].get("html", ""))
+        wired_cells: list[dict[str, object]] = []
+        if use_wired_model:
+            try:
+                wireless_raw = table_task["table_res"].get("html", "") or ""
+                wired_html = local_model_context.wired_table_model.predict(
+                    table_task["wired_table_img"],
+                    table_task["ocr_result"],
+                    wireless_raw,
+                    atomic_token_indices=table_task["atomic_token_indices"],
+                )
+                wired_cells = list(
+                    getattr(local_model_context.wired_table_model, "bioparser_cells", []) or []
+                )
+                if wired_html is not None:
+                    table_task["table_res"]["html"] = wired_html
+            except Exception as exc:
+                logger.warning(
+                    "Hybrid VLM wired table recognition failed: page_idx=%s, error=%s",
+                    table_task.get("page_idx"),
+                    exc,
+                )
+        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
+        wireless_records = bioparser_tables._bioparser_task_wireless_cells(table_task)
+        _, records = bioparser_tables._bioparser_adopt_medium_geometry(
+            wireless_html=wireless_html,
+            html_code=html_code,
+            wired_cells=wired_cells,
+            wireless_records=wireless_records,
+        )
+        # The vision HTML stays the table. Structure boxes only say where a cell sits.
+        # Models ran on the upright crop; boxes are crop-space like basic medium tables.
+        table_task["angle"] = 0
+        structure_cells = bioparser_tables._bioparser_match_vlm_cells(table_task, records)
+        if structure_cells:
+            content = block.get("content")
+            if isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") == "table_body":
+                        item["bioparser_table_cells"] = structure_cells
+            else:
+                block["bioparser_table_cells"] = structure_cells
+
+
+def _remove_flash_ocr_table_inner_blocks(\n''',
+        marker="def _collect_vlm_table_geometry_tasks(",
+    ),
+    Hook(
+        _WINDOW,
+        """    with stage_timer("pdf.image_assets"):
+        _attach_visual_block_images(
+            window_model_list,
+            images_list,
+            page_start_index=window.start,
+        )
+    return window_model_list
+""",
+        """    with stage_timer("pdf.image_assets"):
+        _attach_visual_block_images(
+            window_model_list,
+            images_list,
+            page_start_index=window.start,
+        )
+    if effort in {"high", "xhigh"}:
+        from .tables import _apply_vlm_table_cell_geometry
+
+        _apply_vlm_table_cell_geometry(local_model_context, window_model_list, np_images)
+    return window_model_list
+""",
     ),
 )
 
@@ -191,6 +363,7 @@ HOOKS = (
     + SLANET_HOOKS
     + WIRED_HOOKS
     + GLYPH_EXTENSION_HOOKS
+    + VLM_GEOMETRY_HOOKS
 )
 
 FEATURE = Feature(
@@ -207,6 +380,7 @@ FEATURE = Feature(
             _TABLES,
             _SLANET,
             _RECOVER,
+            _WINDOW,
         ),
         "Apply glyph_edges before table_cells": (_GLYPHS,),
     },

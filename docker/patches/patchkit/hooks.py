@@ -23,6 +23,9 @@ class Hook(NamedTuple):
     path: str
     old: str
     new: str
+    # Text that proves the hook is already in. Use it when ``new`` has since changed, so a
+    # reapplied hook does not stack a second copy.
+    marker: str = ""
 
 
 class Feature(NamedTuple):
@@ -54,7 +57,7 @@ def apply_hook(site_packages: Path, hook: Hook) -> None:
     if not path.is_file():
         raise SystemExit(f"patch does not match {path}. The file is missing.")
     text = path.read_text(encoding="utf-8")
-    if hook.new in text:
+    if hook.new in text or (hook.marker and hook.marker in text):
         return
     if hook.old not in text:
         raise SystemExit(

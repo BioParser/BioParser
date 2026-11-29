@@ -166,11 +166,38 @@ def _cell_bbox(raw: object) -> BoundingBox | None:
     return bbox_from_unit((x0, y0, x1, y1))
 
 
-def _cell_lines(text: str, raw: object) -> list[TextLine]:
+def _lines_plausible_for_cell(lines: list[TextLine], bbox: BoundingBox | None) -> bool:
+    if bbox is None:
+        return True
+    width = bbox.x1 - bbox.x0
+    height = bbox.y1 - bbox.y0
+    if width <= 0 or height <= 0:
+        return False
+    margin_x = width * 0.08
+    margin_y = height * 0.25
+    for line in lines:
+        xs0 = [value for value in line.x0 if value is not None]
+        xs1 = [value for value in line.x1 if value is not None]
+        if not xs0 or not xs1:
+            continue
+        span = max(xs1) - min(xs0)
+        if span > width * 1.15:
+            return False
+        if line.y0 < bbox.y0 - margin_y or line.y1 > bbox.y1 + margin_y:
+            return False
+        if min(xs0) < bbox.x0 - margin_x or max(xs1) > bbox.x1 + margin_x:
+            return False
+    return True
+
+
+def _cell_lines(text: str, raw: object, bbox: BoundingBox | None) -> list[TextLine]:
     try:
-        return text_lines_for_block(text, raw)
+        lines = text_lines_for_block(text, raw)
     except (TypeError, ValueError):
         return []
+    if not _lines_plausible_for_cell(lines, bbox):
+        return []
+    return lines
 
 
 def cells_with_geometry(
@@ -184,11 +211,12 @@ def cells_with_geometry(
             updated.append(cell)
             continue
         try:
+            measured_bbox = _cell_bbox(raw.get("bbox"))
             updated.append(
                 cell.model_copy(
                     update={
-                        "bbox": _cell_bbox(raw.get("bbox")),
-                        "lines": _cell_lines(cell.text, raw.get("lines")),
+                        "bbox": measured_bbox,
+                        "lines": _cell_lines(cell.text, raw.get("lines"), measured_bbox),
                     }
                 )
             )
