@@ -15,6 +15,7 @@ from dramatiq.middleware.time_limit import TimeLimit
 from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs, failed_task, fake_mineru
 
 from bioparser.artifact_paths import parse_result_path, pdf_path
+from bioparser.db import jobs as job_queries
 from bioparser.db.engine import DatabaseError, DatabaseUnavailableError
 from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
 from bioparser.jobs.queue.dramatiq import DramatiqJobConsumer, DramatiqJobSubmitter
@@ -362,6 +363,8 @@ def test_postgres_unreachable_defers_without_claiming() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "queued"
     assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for is None
+    assert "job_state.record_waiting" not in jobs.events
     assert parser.paths == []
 
 
@@ -404,6 +407,8 @@ def test_postgres_unreachable_on_claim_defers_without_claiming() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "queued"
     assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for is None
+    assert "job_state.record_waiting" not in jobs.events
     assert parser.paths == []
 
 
@@ -443,6 +448,249 @@ def test_mineru_down_defers_before_claim(monkeypatch: pytest.MonkeyPatch) -> Non
     assert jobs.state.status == "queued"
     assert jobs.state.claims("parsing") == 0
     assert parser.paths == []
+
+
+def _defer_with_mineru_down(jobs: StubJobs) -> None:
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    with pytest.raises(JobDeferred, match="mineru-api is not answering"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+
+@pytest.mark.parametrize("status", ["queued", "parsing"])
+def test_a_mineru_deferral_records_the_wait(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru", status=status))
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.status == status
+    assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for == "parser"
+    assert jobs.state.waiting_since == jobs.now
+
+
+def test_a_second_mineru_deferral_keeps_the_start_of_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+    first = jobs.now
+    jobs.now = first.replace(hour=9, minute=19)
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.waiting_for == "parser"
+    assert jobs.state.waiting_since == first
+
+
+def test_a_claim_ends_the_wait() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(_queued().with_changes(waiting_for="parser", waiting_since=since))
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "parsed"
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+
+
+def test_an_expired_wait_fails_the_job_and_ends_the_wait() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
+    )
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+
+
+def test_the_wait_is_not_recorded_on_a_job_that_moved_on() -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+
+    async def moved_on_then_down(state: JobState) -> None:
+        # Another delivery parsed the job between the load and this check.
+        jobs.states[str(state.job_id)] = state.with_changes(
+            status="parsed", parse_result_ref=RESULT_PATH, parsing_claims=1
+        )
+        raise JobDeferred("mineru-api is not answering")
+
+    handler = ParseJobHandler(
+        database_url="postgresql://unused",
+        storage=_storage(),
+        parser_factory=lambda _name: RecordingParser(_artifact()),
+        max_claims=DEFAULT_PARSE_MAX_RETRIES + 1,
+        before_claim=moved_on_then_down,
+    )
+    with pytest.raises(JobDeferred):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert "job_state.record_waiting" in jobs.events
+    assert jobs.state is not None
+    assert jobs.state.status == "parsed"
+    assert jobs.state.waiting_for is None
+
+
+def test_the_deferral_stands_when_the_wait_cannot_be_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    jobs.waiting_error = DatabaseUnavailableError("Postgres query failed: OperationalError")
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.status == "queued"
+    assert jobs.state.waiting_for is None
+
+
+def _handler_with_check(
+    jobs: StubJobs, check: Callable[[JobState], Awaitable[None]]
+) -> ParseJobHandler:
+    return ParseJobHandler(
+        database_url="postgresql://unused",
+        storage=_storage(),
+        parser_factory=lambda _name: RecordingParser(_artifact()),
+        max_claims=DEFAULT_PARSE_MAX_RETRIES + 1,
+        before_claim=check,
+    )
+
+
+async def _check_raises(_state: JobState) -> None:
+    raise RuntimeError("the MinerU check broke")
+
+
+@pytest.mark.parametrize("status", ["queued", "parsing"])
+def test_a_retry_before_the_claim_ends_the_wait(status: str) -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(
+            parser="mineru", status=status, waiting_for="parser", waiting_since=since
+        )
+    )
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError, match="the MinerU check broke"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == status
+    assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+
+
+def _cancel_once_started(handler: ParseJobHandler, started: asyncio.Event) -> asyncio.Task[None]:
+    """Cancel the delivery the way the queue's time limit does, once it is stuck."""
+
+    async def run() -> asyncio.Task[None]:
+        task = asyncio.create_task(handler.handle(_message()))
+        await started.wait()
+        task.cancel()
+        await task
+        return task
+
+    task = asyncio.run(run())
+    asyncio.run(handler.aclose())
+    return task
+
+
+def test_a_check_cancelled_at_the_time_limit_is_one_timeout_and_ends_the_wait() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
+    )
+    started = asyncio.Event()
+
+    async def hanging(_state: JobState) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    task = _cancel_once_started(_handler_with_check(jobs, hanging), started)
+
+    assert task.cancelling() == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "queued"
+    assert jobs.state.claims("parsing") == 0
+    # The failure write clears the wait. It is not a retry, so there is no separate clear.
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+    assert "job_state.clear_waiting" not in jobs.events
+
+
+@pytest.mark.parametrize("query", ["get", "claim"])
+def test_a_load_or_claim_cancelled_at_the_time_limit_is_one_timeout(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    jobs = StubJobs(_queued())
+    started = asyncio.Event()
+
+    async def hanging(*_args: object, **_kwargs: object) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_queries, query, hanging)
+    task = _cancel_once_started(_handler(jobs, _storage(), RecordingParser(_artifact())), started)
+
+    assert task.cancelling() == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "queued"
+
+
+def test_the_deferral_after_a_retry_starts_a_new_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+    later = jobs.now.replace(hour=9, minute=19)
+    jobs.now = later
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.waiting_for == "parser"
+    assert jobs.state.waiting_since == later
+
+
+def test_a_retry_with_no_wait_writes_nothing() -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert "job_state.clear_waiting" not in jobs.events
+
+
+def test_the_retry_error_stands_when_the_wait_cannot_be_cleared() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
+    )
+    jobs.clear_waiting_error = DatabaseUnavailableError("Postgres query failed: OperationalError")
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError, match="the MinerU check broke"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert "job_state.clear_waiting" in jobs.events
+    assert jobs.state is not None
+    assert jobs.state.waiting_since == since
 
 
 def test_unavailable_parser_fails_without_retry() -> None:
