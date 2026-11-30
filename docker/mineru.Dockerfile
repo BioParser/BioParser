@@ -39,7 +39,7 @@ FROM build AS cpu-build
 # The mineru and docvortex pins are checked against MINERU_VERSION and DOCVORTEX_VERSION.
 # mineru takes any docvortex 0.6.x, the library that builds its middle.json: pinned so a new
 # build gives the output the fixtures were made with.
-COPY docker/patches/lib /tmp/patches/lib
+COPY docker/patches/patchkit /tmp/patches/patchkit
 COPY docker/patches/mineru /tmp/patches/mineru
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
@@ -55,7 +55,7 @@ FROM build AS gpu-build
 
 # full = torch and vLLM. vLLM pins its torch, so no torch index is chosen here: the PyPI
 # wheels (vLLM 0.30, torch 2.13) are CUDA 13 builds and need an NVIDIA driver for CUDA 13.
-COPY docker/patches/lib /tmp/patches/lib
+COPY docker/patches/patchkit /tmp/patches/patchkit
 COPY docker/patches/mineru /tmp/patches/mineru
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
