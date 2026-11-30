@@ -1617,15 +1617,130 @@ def _bioparser_tagged_cells(
     return saved
 
 
+def _bioparser_upright_size(origin: Sequence[float], angle: int) -> tuple[float, float]:
+    """Width and height of the crop after it is turned upright for OCR."""
+    width = float(origin[2]) - float(origin[0])
+    height = float(origin[3]) - float(origin[1])
+    if angle in {90, 270}:
+        return height, width
+    return width, height
+
+
+def _bioparser_place_upright_cells(
+    cells: list[dict[str, object]],
+    angle: int,
+    origin: Sequence[float],
+    page_size: Sequence[float],
+) -> list[dict[str, object]]:
+    """Turn upright-crop boxes back onto the page.
+
+    The matcher reads the crop after it was rotated upright. A sideways table is tall
+    on the page and wide in that crop. Painting the wide coordinates into the tall box
+    piles every cell at the top and clamps the rest on the right edge.
+    """
+    if angle == 0:
+        return cells
+    upright_width, upright_height = _bioparser_upright_size(origin, angle)
+    placed: list[dict[str, object]] = []
+    for cell in cells:
+        raw = cell.get("bbox")
+        if not isinstance(raw, list) or len(raw) != 4:
+            continue
+        local = [
+            float(raw[0]) * upright_width,
+            float(raw[1]) * upright_height,
+            float(raw[2]) * upright_width,
+            float(raw[3]) * upright_height,
+        ]
+        page = _bioparser_page_box(local, origin, page_size, angle)
+        if page is None:
+            continue
+        lines: list[dict[str, object]] = []
+        for line in cell.get("lines") or []:  # type: ignore[union-attr]
+            if not isinstance(line, dict):
+                continue
+            top = float(line["y0"]) * upright_height
+            bottom = float(line["y1"]) * upright_height
+            glyphs = line.get("glyphs")
+            if not isinstance(glyphs, list):
+                continue
+            if angle in {90, 270}:
+                for glyph in glyphs:
+                    if not isinstance(glyph, dict):
+                        continue
+                    turned = _bioparser_page_box(
+                        [
+                            float(glyph["x0"]) * upright_width,
+                            top,
+                            float(glyph["x1"]) * upright_width,
+                            bottom,
+                        ],
+                        origin,
+                        page_size,
+                        angle,
+                    )
+                    if turned is None:
+                        continue
+                    lines.append(
+                        {
+                            "y0": turned[1],
+                            "y1": turned[3],
+                            "glyphs": [{"t": glyph.get("t", ""), "x0": turned[0], "x1": turned[2]}],
+                        }
+                    )
+                continue
+            turned_glyphs: list[dict[str, object]] = []
+            band: list[float] | None = None
+            for glyph in glyphs:
+                if not isinstance(glyph, dict):
+                    continue
+                turned = _bioparser_page_box(
+                    [
+                        float(glyph["x0"]) * upright_width,
+                        top,
+                        float(glyph["x1"]) * upright_width,
+                        bottom,
+                    ],
+                    origin,
+                    page_size,
+                    angle,
+                )
+                if turned is None:
+                    continue
+                band = turned
+                turned_glyphs.append({"t": glyph.get("t", ""), "x0": turned[0], "x1": turned[2]})
+            if band is not None and turned_glyphs:
+                lines.append({"y0": band[1], "y1": band[3], "glyphs": turned_glyphs})
+        placed.append({"row": cell["row"], "col": cell["col"], "bbox": page, "lines": lines})
+    return placed
+
+
 def _bioparser_attach_vlm_cells(table_task: Any) -> None:
     """Find each cell of a VLM table on its crop and store the result on the block.
 
-    The vision HTML stays the table. The OCR ran on the upright crop, so boxes are
-    crop-space like basic tables.
+    The OCR ran on the upright crop. The matcher reads that upright image. A turned
+    table is mapped back onto the page afterwards.
     """
     block = table_task["table_block"]
+    try:
+        angle = int(table_task.get("angle") or 0) % 360
+    except (TypeError, ValueError):
+        angle = 0
+    origin = table_task.get("table_bbox")
+    page_size = table_task.get("page_size")
+    if angle in {90, 180, 270} and isinstance(origin, (list, tuple)) and len(origin) == 4:
+        upright_width, upright_height = _bioparser_upright_size(origin, angle)
+        table_task["table_bbox"] = [0.0, 0.0, upright_width, upright_height]
+        table_task["page_size"] = [upright_width, upright_height]
     table_task["angle"] = 0
     cells = _bioparser_match_vlm_cells(table_task)
+    if (
+        cells
+        and angle in {90, 180, 270}
+        and isinstance(origin, (list, tuple))
+        and isinstance(page_size, (list, tuple))
+    ):
+        cells = _bioparser_place_upright_cells(cells, angle, origin, page_size)
     if not cells:
         return
     content = block.get("content")

@@ -462,6 +462,19 @@ def test_vlm_match_keeps_a_caret_the_ocr_also_printed() -> None:
     assert _cell_text(saved[(0, 0)]) == "R^\u00b2(lm)"
 
 
+def test_vlm_cells_turn_a_sideways_table_back_onto_the_page() -> None:
+    # The crop is 40 wide and 100 tall. OCR saw it on its side, 100 wide and 40 tall.
+    html = "<table><tr><td>Age</td></tr></table>"
+    task = _vlm_task(html, [_token(10, 5, 30, 15, "Age")])
+    task["table_bbox"] = [100, 200, 140, 300]
+    task["page_size"] = [1000, 1000]
+    task["angle"] = 90
+    task["table_block"] = {"content": [{"type": "table_body", "content": html}]}
+    _PATCH._bioparser_attach_vlm_cells(task)
+    cells = task["table_block"]["content"][0]["bioparser_table_cells"]
+    assert cells[0]["bbox"] == pytest.approx([0.125, 0.210, 0.135, 0.230])
+
+
 def test_vlm_match_reads_a_digit_one_the_recognizer_took_for_a_letter_l() -> None:
     html = "<table><tr><td>i1m3</td><td>11</td></tr></table>"
     tokens = [_token(2, 2, 30, 8, "ilm3"), _token(52, 2, 70, 8, "ll")]
