@@ -169,23 +169,13 @@ def test_vlm_table_html_reads_nested_table_body() -> None:
     assert _PATCH._bioparser_vlm_table_html({"type": "table", "content": "<table/>"}) == "<table/>"
 
 
-def test_glyph_blocks_keep_a_table_that_has_cells_and_no_lines() -> None:
-    found = _PATCH._bioparser_glyph_blocks(
-        [
-            {
-                "index": 1,
-                "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a", "x0": 0.1, "x1": 0.2}]}],
-            },
-            {"index": 2, "bioparser_table_cells": [{"row": 0, "col": 0}]},
-            {"index": False},
-            {"index": 3},
-        ]
-    )
-    assert found[0]["index"] == 1
-    assert found[0]["lines"][0]["y0"] == 0.1
-    assert "cells" not in found[0]
-    assert found[1] == {"index": 2, "cells": [{"row": 0, "col": 0}]}
-    assert len(found) == 2
+def test_cells_on_block_keeps_a_real_cell_list() -> None:
+    assert _PATCH._cells_on_block({"bioparser_table_cells": [{"row": 0, "col": 0}]}) == {
+        "cells": [{"row": 0, "col": 0}]
+    }
+    assert _PATCH._cells_on_block({"lines": [{"bbox": [0, 0.1, 1, 0.2]}]}) is None
+    assert _PATCH._cells_on_block({"bioparser_table_cells": []}) is None
+    assert _PATCH._cells_on_block("nope") is None
 
 
 def test_tables_extension_merges_late_page_cells() -> None:

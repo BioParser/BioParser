@@ -242,67 +242,6 @@ MINERU_TABLE_HOOKS = (
     ),
 )
 
-# -- 4. Finished document: table cells beside glyph lines in extensions --------------
-
-GLYPH_EXTENSION_HOOKS = (
-    Hook(
-        _GLYPHS,
-        """def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
-    \"\"\"Blocks of a flat page that have glyph lines, keyed by the index each one just got.\"\"\"
-    found: list[dict[str, object]] = []
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        index = block.get("index")
-        # Tagged text keeps its measured lines apart from the public one-box line.
-        lines = block.get("_lines") or block.get("lines") or _pending_lines_for_block(block)
-        if not isinstance(index, int) or isinstance(index, bool):
-            continue
-        if not isinstance(lines, list) or not lines:
-            continue
-        kept: list[dict[str, object]] = []
-        for line in lines:
-            if not isinstance(line, dict):
-                continue
-            bbox = line.get("bbox")
-            glyphs = line.get("glyphs")
-            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                continue
-            if not isinstance(glyphs, list):
-                continue
-            kept.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
-        if kept:
-            found.append({"index": index, "lines": kept})
-    return found""",
-        """def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
-    \"\"\"Blocks of a flat page that have glyph lines, keyed by the index each one just got.\"\"\"
-    return bioparser_tables._bioparser_glyph_blocks(blocks)
-""",
-    ),
-    Hook(
-        _GLYPHS,
-        """def attach_lines(middle_json: Any) -> Any:
-    \"\"\"Store the captured lines on the finished document and return it.\"\"\"
-    captured = _captured.get()
-    _captured.set(None)  # Nothing from this document may reach the next one.
-    _pending_native.clear()
-    _native_page.set(None)
-    if isinstance(captured, dict) and captured.get("pages"):
-        middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}
-    return middle_json""",
-        """def attach_lines(middle_json: Any) -> Any:
-    \"\"\"Store the captured lines on the finished document and return it.\"\"\"
-    captured = _captured.get()
-    _captured.set(None)  # Nothing from this document may reach the next one.
-    if isinstance(captured, dict) and captured.get("pages"):
-        tables = bioparser_tables._bioparser_tables_extension(captured, middle_json)
-        middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}
-        if tables:
-            middle_json.extensions = {**middle_json.extensions, "bioparser_tables": tables}
-    return middle_json""",
-    ),
-)
-
 VLM_GEOMETRY_HOOKS = (
     Hook(
         _TABLES,
@@ -593,7 +532,6 @@ HOOKS = (
     + ANALYZER_HOOKS
     + PAGES_HOOKS
     + MINERU_TABLE_HOOKS
-    + GLYPH_EXTENSION_HOOKS
     + VLM_GEOMETRY_HOOKS
     + OCR_LIMIT_HOOKS
 )

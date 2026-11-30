@@ -27,12 +27,7 @@ _GLYPH = _GLYPH_PATCH.FEATURE
 _TABLE = _TABLE_PATCH.FEATURE
 _RUNTIME = _TABLE.modules[0]
 
-_WHEEL_ANCHORS: tuple[tuple[str, str], ...] = tuple(
-    (hook.path, hook.old) for hook in _TABLE.hooks if hook.path != _TABLE_PATCH._GLYPHS
-)
-_GLYPH_ANCHORS: tuple[tuple[str, str], ...] = tuple(
-    (hook.path, hook.old) for hook in _TABLE.hooks if hook.path == _TABLE_PATCH._GLYPHS
-)
+_WHEEL_ANCHORS: tuple[tuple[str, str], ...] = tuple((hook.path, hook.old) for hook in _TABLE.hooks)
 
 
 def _wheel_bytes(project: str, version: str) -> bytes:
@@ -92,7 +87,8 @@ def _assert_table_patch(site: Path) -> None:
     )
     assert '"bioparser_table_cells",' in _text(site, _TABLE_PATCH._PAGES)
     assert "bioparser_tables._bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
-    assert "bioparser_tables._bioparser_tables_extension" in glyphs.read_text(encoding="utf-8")
+    assert "register_document_extension" in runtime.read_text(encoding="utf-8")
+    assert "bioparser_tables" not in glyphs.read_text(encoding="utf-8")
     assert "def _apply_vlm_table_cell_geometry" in _text(site, _TABLE_PATCH._TABLES)
     assert 'block.get("bioparser_table_cells")' in _text(site, "bioparser_tables.py")
 
@@ -119,13 +115,17 @@ def test_published_sources_contain_wheel_anchors(published_sources: Path) -> Non
         assert anchor in (published_sources / relative).read_text(encoding="utf-8")
 
 
-def test_glyph_runtime_has_glyph_extension_anchors(tmp_path: Path, published_sources: Path) -> None:
+def test_table_patch_leaves_the_glyph_runtime_in_place(
+    tmp_path: Path, published_sources: Path
+) -> None:
     site = _install(tmp_path, published_sources)
     _apply_glyph(site)
     glyphs = site / _TABLE_PATCH._GLYPHS
-    text = glyphs.read_text(encoding="utf-8")
-    for _relative, anchor in _GLYPH_ANCHORS:
-        assert anchor in text
+    before = glyphs.read_text(encoding="utf-8")
+    assert "def register_block_extra" in before
+    assert "def register_document_extension" in before
+    _apply_table(site)
+    assert glyphs.read_text(encoding="utf-8") == before
 
 
 def test_table_patch_follows_glyph_and_rewrites_once(
@@ -157,16 +157,9 @@ def test_table_patch_refuses_a_moved_wheel_anchor(tmp_path: Path, published_sour
         _apply_table(site)
 
 
-def test_table_patch_refuses_a_moved_glyph_anchor(tmp_path: Path, published_sources: Path) -> None:
+def test_table_patch_requires_the_glyph_runtime(tmp_path: Path, published_sources: Path) -> None:
     site = _install(tmp_path, published_sources)
     _apply_glyph(site)
-    glyphs = site / _TABLE_PATCH._GLYPHS
-    needle = next(old for _path, old in _GLYPH_ANCHORS if "attach_lines" in old)
-    text = glyphs.read_text(encoding="utf-8")
-    assert needle in text
-    glyphs.write_text(
-        text.replace(needle, needle.replace("bioparser_lines", "bioparser_lines_moved"), 1),
-        encoding="utf-8",
-    )
-    with pytest.raises(SystemExit, match="does not match"):
+    (site / _TABLE_PATCH._GLYPHS).unlink()
+    with pytest.raises(SystemExit, match="glyph_edges"):
         _apply_table(site)

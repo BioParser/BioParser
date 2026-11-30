@@ -226,43 +226,6 @@ _bioparser_native_cells: ContextVar[tuple[str, list[dict[str, object]]] | None] 
 )
 
 
-def _bioparser_glyph_blocks(blocks: Any) -> list[dict[str, object]]:
-    """Glyph lines and table cells for one flat page, keyed by each block's index."""
-    found: list[dict[str, object]] = []
-    if not isinstance(blocks, list):
-        return found
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        index = block.get("index")
-        if isinstance(index, bool) or not isinstance(index, int):
-            continue
-        kept: list[dict[str, object]] = []
-        lines = block.get("_lines") or block.get("lines")
-        if isinstance(lines, list):
-            for line in lines:
-                if not isinstance(line, dict):
-                    continue
-                bbox = line.get("bbox")
-                glyphs = line.get("glyphs")
-                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                    continue
-                if not isinstance(glyphs, list):
-                    continue
-                kept.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
-        cells = block.get("bioparser_table_cells")
-        cell_items = cells if isinstance(cells, list) and cells else None
-        if not kept and cell_items is None:
-            continue
-        item: dict[str, object] = {"index": index}
-        if kept:
-            item["lines"] = kept
-        if cell_items is not None:
-            item["cells"] = cell_items
-        found.append(item)
-    return found
-
-
 def _bioparser_vlm_table_html(block: Any) -> str | None:
     """Grid string for a vision table block (string body or nested ``table_body``)."""
     if not isinstance(block, dict):
@@ -616,3 +579,34 @@ def _bioparser_split_tables(harvested: dict[str, object]) -> dict[str, object] |
     if not table_pages:
         return None
     return {"version": 1, "pages": table_pages}
+
+
+def _cells_on_block(block: Any) -> dict[str, object] | None:
+    """Cell list for one flat block, under the key the table extension harvests."""
+    if not isinstance(block, dict):
+        return None
+    cells = block.get("bioparser_table_cells")
+    if isinstance(cells, list) and cells:
+        return {"cells": cells}
+    return None
+
+
+def _tables_on_document(captured: Any, middle_json: Any) -> dict[str, object] | None:
+    """``extensions.bioparser_tables`` for this document, or nothing when it has no cells."""
+    tables = _bioparser_tables_extension(captured, middle_json)
+    if not tables:
+        return None
+    return {"bioparser_tables": tables}
+
+
+def _register_with_glyphs() -> None:
+    """Register into the glyph runtime. A glyph-only install has nothing to register with."""
+    try:
+        from bioparser_glyphs import register_block_extra, register_document_extension
+    except ImportError:
+        return
+    register_block_extra(_cells_on_block)
+    register_document_extension(_tables_on_document)
+
+
+_register_with_glyphs()

@@ -20,7 +20,8 @@ The data flow, in the order the pinned packages run:
    retyping. ``start_capture``, ``note_flat``,
    ``note_finished_page``, ``remap_open_page`` and ``set_page_idx`` record those
    lines while a page is built. ``attach_lines`` stores the result as
-   ``extensions.bioparser_lines``.
+   ``extensions.bioparser_lines``. Another patch can register a block extra and a
+   document extension. It does not edit this file.
 
 ``extensions.bioparser_lines`` is version 1. ``pages`` is a list of ``{"page_idx", "blocks"}``.
 A block is ``{"index", "lines"}`` and a line is ``{"y0", "y1", "glyphs"}``. A glyph is
@@ -554,6 +555,11 @@ def tagged_lines(chars: object, page_size: object) -> list[dict[str, object]]:
 
 _captured: ContextVar[dict[str, Any] | None] = ContextVar("bioparser_lines", default=None)
 _native_page: ContextVar[int | None] = ContextVar("bioparser_native_page", default=None)
+# Another patch adds fields to a captured block, or an extension on the finished document.
+BlockExtra = Callable[[dict[str, Any]], dict[str, object] | None]
+DocumentExtra = Callable[[Any, Any], dict[str, object] | None]
+_block_extras: list[BlockExtra] = []
+_document_extensions: list[DocumentExtra] = []
 # Measured native lines live on the captured document. The sync parse runs analysis
 # and DocVortex in one thread, so the note and the lookup see the same document.
 # The async high and xhigh path does not note native lines.
@@ -701,6 +707,34 @@ def _merge_blocks(into: list[dict[str, object]], found: list[dict[str, object]])
         into[position] = block
 
 
+def register_block_extra(contributor: BlockExtra) -> None:
+    """Remember a function that adds fields to one captured block. Once per function."""
+    if contributor not in _block_extras:
+        _block_extras.append(contributor)
+
+
+def register_document_extension(contributor: DocumentExtra) -> None:
+    """Remember a function that adds an extension when the lines are stored. Once per function."""
+    if contributor not in _document_extensions:
+        _document_extensions.append(contributor)
+
+
+@isolated(nothing)
+def _invoke_block_extra(contributor: BlockExtra, block: dict[str, Any]) -> dict[str, object] | None:
+    added = contributor(block)
+    if isinstance(added, dict) and added:
+        return added
+    return None
+
+
+@isolated(nothing)
+def _apply_document_extension(middle_json: Any, contributor: DocumentExtra, captured: Any) -> None:
+    extra = contributor(captured, middle_json)
+    if not isinstance(extra, dict) or not extra:
+        return
+    middle_json.extensions = {**middle_json.extensions, **extra}
+
+
 def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
     """Blocks of a flat page that have glyph lines, keyed by the index each one just got."""
     found: list[dict[str, object]] = []
@@ -712,21 +746,30 @@ def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
         lines = block.get("_lines") or block.get("lines") or _pending_lines_for_block(block)
         if not isinstance(index, int) or isinstance(index, bool):
             continue
-        if not isinstance(lines, list) or not lines:
-            continue
         kept: list[dict[str, object]] = []
-        for line in lines:
-            if not isinstance(line, dict):
-                continue
-            bbox = line.get("bbox")
-            glyphs = line.get("glyphs")
-            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                continue
-            if not isinstance(glyphs, list):
-                continue
-            kept.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
+        if isinstance(lines, list):
+            for line in lines:
+                if not isinstance(line, dict):
+                    continue
+                bbox = line.get("bbox")
+                glyphs = line.get("glyphs")
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                    continue
+                if not isinstance(glyphs, list):
+                    continue
+                kept.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
+        extras: dict[str, object] = {}
+        for contributor in tuple(_block_extras):
+            added = _invoke_block_extra(contributor, block)
+            if isinstance(added, dict):
+                extras.update(added)
+        if not kept and not extras:
+            continue
+        item: dict[str, object] = {"index": index}
         if kept:
-            found.append({"index": index, "lines": kept})
+            item["lines"] = kept
+        item.update(extras)
+        found.append(item)
     return found
 
 
@@ -797,6 +840,8 @@ def attach_lines(middle_json: Any) -> Any:
         if isinstance(captured, dict) and captured.get("pages"):
             published = _published_lines(captured)
             middle_json.extensions = {**middle_json.extensions, "bioparser_lines": published}
+            for contributor in tuple(_document_extensions):
+                _apply_document_extension(middle_json, contributor, captured)
             errors = take_errors()
             if errors:
                 published["errors"] = errors
