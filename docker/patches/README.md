@@ -30,10 +30,6 @@ The patch adds character boxes. These hooks also change what MinerU runs. Each o
 
 **Standard and advanced OCR.** MinerU runs the recognizer only at medium effort. The patch runs it for every OCR effort, so standard and advanced recognize each detected line too. When the vision model already wrote the block, that text stays. The recognizer's own string is what the character columns were measured against, and the two are aligned where they differ. The extra pass should be small next to the vision model. The parity run will measure it.
 
-### A patch failure
-
-A hook entry point that raises is logged once under its function name and returns a neutral value. The parse continues. `scaled_column_count` returns the column count it was given, so the recognizer still returns its text. `attach_lines` clears its saved state before it returns the document.
-
 ### What table_cells changes on purpose
 
 The patch adds cell boxes. These hooks also change what MinerU runs. Each one is deliberate.
@@ -43,3 +39,7 @@ The patch adds cell boxes. These hooks also change what MinerU runs. Each one is
 **Native tables.** MinerU skips a table that already has HTML. The patch still OCRs that crop and reads the cell boxes from it. The structure models do not run, and the HTML stays. The extra cost is that OCR.
 
 **Standard and advanced.** The vision model returns the table as HTML and no cell boxes. A second pass OCRs the crop and reads each cell from it. The vision HTML stays, and no structure model runs on that pass. The parity run will measure the pass.
+
+### A patch failure
+
+A hook entry point in either patch that raises is logged once under its function name and returns a neutral value. The parse continues. A glyph failure still returns the recognizer text, and `attach_lines` clears its saved state before it returns the document. A table failure returns no cells, and the table keeps the HTML MinerU already wrote.
