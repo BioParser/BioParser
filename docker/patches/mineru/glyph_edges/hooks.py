@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from lib.hooks import Feature, Hook
+from patchkit.hooks import Feature, Hook
 from versions import DOCVORTEX_VERSION, MINERU_VERSION
 
 _ANALYSIS = "mineru/backend/analysis/pdf"

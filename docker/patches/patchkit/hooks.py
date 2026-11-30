@@ -37,6 +37,18 @@ class Feature(NamedTuple):
     required: dict[str, tuple[str, ...]]
 
 
+def install_support(site_packages: Path) -> None:
+    """Copy the runtime support package into site-packages.
+
+    Feature modules import ``patchkit.guard``. The hook table stays out of the image.
+    """
+    source = Path(__file__).resolve().parent
+    target = site_packages / "patchkit"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("__init__.py", "guard.py"):
+        shutil.copyfile(source / name, target / name)
+
+
 def apply_hook(site_packages: Path, hook: Hook) -> None:
     path = site_packages / hook.path
     if not path.is_file():
@@ -77,6 +89,7 @@ def apply_feature(site_packages: Path, feature: Feature) -> None:
                 raise SystemExit(
                     f"patch {feature.name} does not match {site_packages / relative}. {reason}."
                 )
+    install_support(site_packages)
     shutil.copyfile(feature.source / f"{feature.module}.py", site_packages / f"{feature.module}.py")
     for hook in feature.hooks:
         apply_hook(site_packages, hook)

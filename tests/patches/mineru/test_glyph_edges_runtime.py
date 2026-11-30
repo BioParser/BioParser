@@ -1,11 +1,16 @@
 """The runtime half of the glyph patch, which the MinerU image installs next to MinerU."""
 
 import importlib.util
+import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+_PATCHES = Path(__file__).resolve().parents[3] / "docker" / "patches"
+sys.path.insert(0, str(_PATCHES))
 
 _SPEC = importlib.util.spec_from_file_location(
     "bioparser_glyphs",
@@ -23,6 +28,66 @@ _SPEC.loader.exec_module(glyphs)
 
 def _unit(box: Any) -> list[float]:
     return [value / 100 for value in box]
+
+
+def test_keep_span_glyphs_keeps_the_parse_when_a_character_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from patchkit import guard
+
+    guard._reported.clear()
+
+    def boom(_char: object) -> None:
+        raise RuntimeError("bad character")
+
+    monkeypatch.setattr(glyphs, "char_box", boom)
+    span = SimpleNamespace(content="a", metadata={"chars": [{"char": "a", "bbox": [0, 0, 1, 1]}]})
+    with caplog.at_level(logging.ERROR, logger="bioparser.patchkit"):
+        glyphs.keep_span_glyphs(span)
+        glyphs.keep_span_glyphs(span)
+    assert span.content == "a"
+    assert "bioparser_glyphs" not in span.metadata
+    assert len(caplog.records) == 1
+
+
+def test_scaled_column_count_returns_the_given_count_when_scaling_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(_value: float) -> float:
+        raise RuntimeError("bad ceil")
+
+    monkeypatch.setattr(glyphs.math, "ceil", boom)
+    assert glyphs.scaled_column_count(80, 1.0, 2.0) == 80.0
+
+
+def test_attach_lines_clears_state_when_storing_fails() -> None:
+    class _Document:
+        def __init__(self) -> None:
+            self._extensions: dict[str, object] = {}
+
+        @property
+        def extensions(self) -> dict[str, object]:
+            return self._extensions
+
+        @extensions.setter
+        def extensions(self, _value: object) -> None:
+            raise RuntimeError("store failed")
+
+    glyphs._pending_native[1] = {}
+    glyphs._native_page.set(4)
+    glyphs.start_capture()
+    glyphs.note_flat(
+        [
+            {
+                "index": 0,
+                "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a"}]}],
+            }
+        ]
+    )
+    glyphs.attach_lines(_Document())
+    assert glyphs._captured.get() is None
+    assert glyphs._pending_native == {}
+    assert glyphs._native_page.get() is None
 
 
 def test_char_box_rejects_unusable_characters() -> None:

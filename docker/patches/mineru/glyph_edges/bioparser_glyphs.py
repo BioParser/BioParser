@@ -2,7 +2,8 @@
 
 ``apply_patches.py`` installs this file into site-packages and inserts one-line
 calls to it in MinerU and DocVortex. Everything with logic lives here, so it is plain
-typed Python that the normal tests import. The module uses only the standard library.
+typed Python that the normal tests import. Hook entry points go through
+``patchkit.guard.isolated``, so a bug here cannot break the parse.
 
 The data flow, in the order the pinned packages run:
 
@@ -34,6 +35,8 @@ from contextvars import ContextVar
 from itertools import pairwise
 from typing import Any
 
+from patchkit.guard import empty, isolated, nothing
+
 Box = tuple[float, float, float, float]
 Glyph = dict[str, object]
 
@@ -60,6 +63,7 @@ def char_box(char: object) -> tuple[str, Box] | None:
     return text, (raw[0], raw[1], raw[2], raw[3])
 
 
+@isolated(nothing)
 def keep_span_glyphs(span: Any) -> None:
     """Copy the character boxes off a MinerU span before ``chars`` is deleted."""
     metadata = span.metadata
@@ -75,6 +79,7 @@ def keep_span_glyphs(span: Any) -> None:
         metadata["bioparser_glyphs"] = glyphs
 
 
+@isolated(nothing)
 def attach_rebuilt_span_chars(spans: object, chars: object, assignments: object) -> None:
     """Put character boxes on spans whose text Rust already rebuilt.
 
@@ -102,6 +107,7 @@ def attach_rebuilt_span_chars(spans: object, chars: object, assignments: object)
             stored.append(char)
 
 
+@isolated(empty)
 def char_edges(chars: object, to_unit: Normalizer) -> list[Glyph]:
     """Horizontal edges of a DocVortex line's characters. The next step clears ``chars``."""
     glyphs: list[Glyph] = []
@@ -115,6 +121,7 @@ def char_edges(chars: object, to_unit: Normalizer) -> list[Glyph]:
     return glyphs
 
 
+@isolated(empty)
 def line_glyphs(spans: Sequence[Any], to_unit: Normalizer, equation_type: object) -> list[Glyph]:
     """The glyphs of one MinerU line.
 
@@ -163,6 +170,7 @@ def _unit_bbox_from_points(
     return [x0 / width, y0 / height, x1 / width, y1 / height]
 
 
+@isolated(nothing)
 def ensure_member_glyphs(members: object, page_size: tuple[float, float]) -> None:
     """Give each native ``_text_lines`` member glyph edges before ``output_lines`` pairs them."""
     if not isinstance(members, list):
@@ -216,6 +224,7 @@ def output_lines(items: list[dict[str, Any]], members: object) -> list[dict[str,
     return items
 
 
+@isolated(empty)
 def private_glyph_lines(
     public_lines: object,
     members: object,
@@ -250,6 +259,7 @@ def private_glyph_lines(
 # -- OCR ---------------------------------------------------------------------------------
 
 
+@isolated(nothing)
 def sidecar_glyphs(
     raw_chars: object, to_page_box: Callable[[object], Sequence[float] | None]
 ) -> list[Glyph] | None:
@@ -274,6 +284,14 @@ _REC_MIN_WIDTH = 16
 _REC_MAX_WIDTH = 2560
 
 
+def _unscaled_column_count(column_count: object, *_args: object, **_kwargs: object) -> float:
+    """The count the recognizer already had, when scaling itself fails."""
+    if isinstance(column_count, bool) or not isinstance(column_count, (int, float)):
+        return 0.0
+    return float(column_count)
+
+
+@isolated(_unscaled_column_count)
 def scaled_column_count(
     column_count: float,
     wh_ratio: float,
@@ -304,6 +322,7 @@ def scaled_column_count(
     return count * content / canvas
 
 
+@isolated(empty)
 def column_centers(token_ids: Sequence[Any], kept: Sequence[int]) -> list[float]:
     """Center column of each kept character in a CTC id row.
 
@@ -321,6 +340,7 @@ def column_centers(token_ids: Sequence[Any], kept: Sequence[int]) -> list[float]
     return centers
 
 
+@isolated(nothing)
 def ocr_chars(
     text: str,
     info: object,
@@ -417,6 +437,7 @@ def _group_visual_lines(boxes: list[tuple[str, Box]]) -> list[list[tuple[str, Bo
     return groups
 
 
+@isolated(empty)
 def tagged_lines(chars: object, page_size: object) -> list[dict[str, object]]:
     """One normalized line per visual run, with each character's own horizontal edges.
 
@@ -481,11 +502,13 @@ def _bbox_key(bbox: object) -> tuple[float, float, float, float] | None:
         return None
 
 
+@isolated(nothing)
 def set_native_page(page_index: int | None) -> None:
     """The native page whose measured lines ``_glyph_blocks`` may look up by bbox."""
     _native_page.set(page_index)
 
 
+@isolated(nothing)
 def note_native_page_blocks(page_index: int, blocks: list[dict[str, Any]]) -> None:
     """Remember measured ``lines`` from native output while the block still carries them."""
     stored: dict[tuple[float, float, float, float], list[dict[str, object]]] = {}
@@ -513,6 +536,7 @@ def _pending_lines_for_block(block: dict[str, Any]) -> list[dict[str, object]] |
     return lines if isinstance(lines, list) else None
 
 
+@isolated(nothing)
 def start_capture() -> None:
     """Begin a document. Called when DocVortex starts to build its pages."""
     _captured.set({"version": 1, "pages": []})
@@ -615,6 +639,7 @@ def _open_page() -> dict[str, Any] | None:
     return None
 
 
+@isolated(nothing)
 def note_flat(blocks: list[dict[str, Any]]) -> None:
     """Record glyph lines while the page is still a flat list."""
     found = _glyph_blocks(blocks)
@@ -630,11 +655,13 @@ def note_flat(blocks: list[dict[str, Any]]) -> None:
         _merge_blocks(on_page, found)
 
 
+@isolated(nothing)
 def note_finished_page(blocks: list[dict[str, Any]]) -> None:
     """Capture final page blocks, including visual children that only keep ``_lines``."""
     note_flat(_flatten_block_tree(blocks))
 
 
+@isolated(nothing)
 def remap_open_page(positions: list[int]) -> None:
     """Tagged pages renumber the flat list after the snapshot. Follow that renumber."""
     open_page = _open_page()
@@ -648,6 +675,7 @@ def remap_open_page(positions: list[int]) -> None:
             block["index"] = positions[index]
 
 
+@isolated(nothing)
 def set_page_idx(page_idx: int) -> None:
     """Name the open page. DocVortex knows the page number only after the blocks."""
     open_page = _open_page()
@@ -655,12 +683,20 @@ def set_page_idx(page_idx: int) -> None:
         open_page["page_idx"] = page_idx
 
 
+def _same_document(middle_json: Any, *_args: object, **_kwargs: object) -> Any:
+    return middle_json
+
+
+@isolated(_same_document)
 def attach_lines(middle_json: Any) -> Any:
     """Store the captured lines on the finished document and return it."""
-    captured = _captured.get()
-    _captured.set(None)  # Nothing from this document may reach the next one.
-    _pending_native.clear()
-    _native_page.set(None)
-    if isinstance(captured, dict) and captured.get("pages"):
-        middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}
-    return middle_json
+    try:
+        captured = _captured.get()
+        if isinstance(captured, dict) and captured.get("pages"):
+            middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}
+        return middle_json
+    finally:
+        # Nothing from this document may reach the next one, even when storing fails.
+        _captured.set(None)
+        _pending_native.clear()
+        _native_page.set(None)

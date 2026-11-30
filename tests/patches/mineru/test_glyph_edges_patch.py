@@ -17,7 +17,7 @@ _PATCHES = Path(__file__).resolve().parents[3] / "docker" / "patches"
 sys.path[:0] = [str(_PATCHES / "mineru"), str(_PATCHES)]
 
 import glyph_edges.hooks as _PATCH
-from lib.hooks import apply_feature
+from patchkit.hooks import apply_feature
 
 pytestmark = pytest.mark.network
 
@@ -48,6 +48,7 @@ def _files() -> list[str]:
 
 def _assert_rewritten(site: Path) -> None:
     assert (site / f"{_RUNTIME}.py").is_file()
+    assert (site / "patchkit" / "guard.py").is_file()
     for relative in _files():
         text = _text(site, relative)
         compile(text, relative, "exec")
