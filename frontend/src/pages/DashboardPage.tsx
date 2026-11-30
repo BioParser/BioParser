@@ -205,7 +205,9 @@ export function DashboardPage() {
                         <td>
                           {/* The error code is on the job's page, with what it means. So
                               are the service a waiting job waits for and since when. */}
-                          <span className={`job-status status-badge status-${job.status}`}>
+                          <span
+                            className={`job-status status-badge status-${waitingFor(job) ? "waiting" : job.status}`}
+                          >
                             {jobStatusLabel(job)}
                           </span>
                         </td>

@@ -28,7 +28,7 @@ function job(id: string, status: JobStatus = "done"): JobList[number] {
 
 function waitingJob(
   id: string,
-  status: "queued" | "parsed",
+  status: "queued" | "parsing" | "parsed",
   waiting: "parser" | "extractor",
 ): JobList[number] {
   return {
@@ -165,6 +165,7 @@ describe("Dashboard", () => {
 
   it.each([
     ["queued", "parser"],
+    ["parsing", "parser"],
     ["parsed", "extractor"],
   ] as const)("shows a %s job waiting for the %s as Waiting", async (status, waiting) => {
     jobs = [waitingJob("one", status, waiting), job("two", status)];
@@ -172,11 +173,13 @@ describe("Dashboard", () => {
     await screen.findByRole("link", { name: "one.pdf" });
     const rows = screen.getAllByRole("row");
     expect(rows[1].querySelector(".job-status")?.textContent).toBe("Waiting");
-    expect(rows[1].querySelector(".job-status")?.className).toContain(`status-${status}`);
+    // One badge style for every waiting job. The Progress column shows the stage.
+    expect(rows[1].querySelector(".job-status")?.className).toContain("status-waiting");
+    expect(rows[1].querySelector(".job-status")?.className).not.toContain(`status-${status}`);
     // The service and the time are on the job's page.
     expect(rows[1].textContent).not.toContain("MinerU");
     expect(rows[2].querySelector(".job-status")?.textContent).toBe(
-      status === "queued" ? "Queued" : "Parsed",
+      { queued: "Queued", parsing: "Parsing", parsed: "Parsed" }[status],
     );
   });
 

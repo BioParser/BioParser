@@ -52,8 +52,9 @@ class StageJobHandler[T: JobMessage]:
 
     A status outside `owned` is left unchanged. A `PermanentJobFailure`
     from `run` is recorded as a safe error. Cancellation by the queue time
-    limit is recorded as `timeout` and is not retried. Any other exception
-    is retried.
+    limit, anywhere from the load to the end of `run`, is recorded as
+    `timeout` and is not retried. That failure also clears a recorded wait.
+    Any other exception is retried.
     `before_claim` may raise `JobDeferred` before the claim. The queue sends the
     message again later without using a retry, and gives up at a deadline. That
     deferral records that the job is waiting for `waiting_for`, the stage's
@@ -61,7 +62,8 @@ class StageJobHandler[T: JobMessage]:
     Any other result drops that outage's clock, so a retry of this message
     starts a new hour if it has to defer. Any other error from `before_claim`
     clears the recorded wait for the same reason, so the next deferral starts a
-    new `waiting_since` with that hour. A claim clears it on every other path.
+    new `waiting_since` with that hour. A claim or a failure clears it on every
+    other path.
     `on_failed` then marks the job failed when its status allows it.
     """
 
@@ -134,6 +136,24 @@ class StageJobHandler[T: JobMessage]:
 
     async def _handle(self, job_id: UUID) -> None:
         try:
+            try:
+                await self._load_claim_and_run(job_id)
+            except asyncio.CancelledError as exc:
+                # The queue's time limit cancelled this attempt. The same attempt
+                # would run out of time again, so it is not retried. Clear the
+                # request so a later await on this task is not still cancelled.
+                LOGGER.error("stage was cancelled at the time limit")
+                task = asyncio.current_task()
+                if task is not None:
+                    task.uncancel()
+                raise PermanentJobFailure("timeout") from exc
+        except PermanentJobFailure as exc:
+            # mark_failed also clears a recorded wait.
+            LOGGER.error(f"stage failed. Marking the job failed ({exc.code})")
+            await self._mark_failed(job_id, exc.code)
+
+    async def _load_claim_and_run(self, job_id: UUID) -> None:
+        try:
             async with database.transaction() as connection:
                 state = await job_queries.get(connection, job_id)
             if state is None:
@@ -156,29 +176,15 @@ class StageJobHandler[T: JobMessage]:
             except JobDeferred:
                 await self._record_waiting(state.job_id)
                 raise
-            except (Exception, asyncio.CancelledError):
+            except Exception:
                 # The queue retries this message and drops its outage clock, so the
-                # wait is over too. A cancel is the queue's time limit.
+                # wait is over too.
                 if state.waiting_for is not None:
                     await self._clear_waiting(state.job_id)
                 raise
         if not await self._mark_running(state):
             return
-        try:
-            try:
-                await self.run(state)
-            except asyncio.CancelledError as exc:
-                # The queue's time limit cancelled this attempt. The same attempt
-                # would run out of time again, so it is not retried. Clear the
-                # request so a later await on this task is not still cancelled.
-                LOGGER.error("stage was cancelled at the time limit")
-                task = asyncio.current_task()
-                if task is not None:
-                    task.uncancel()
-                raise PermanentJobFailure("timeout") from exc
-        except PermanentJobFailure as exc:
-            LOGGER.error(f"stage failed. Marking the job failed ({exc.code})")
-            await self._mark_failed(job_id, exc.code)
+        await self.run(state)
 
     async def _mark_running(self, state: JobState) -> bool:
         claim = self._claim_status

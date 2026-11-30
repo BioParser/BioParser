@@ -15,6 +15,7 @@ from dramatiq.middleware.time_limit import TimeLimit
 from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs, failed_task, fake_mineru
 
 from bioparser.artifact_paths import parse_result_path, pdf_path
+from bioparser.db import jobs as job_queries
 from bioparser.db.engine import DatabaseError, DatabaseUnavailableError
 from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
 from bioparser.jobs.queue.dramatiq import DramatiqJobConsumer, DramatiqJobSubmitter
@@ -588,23 +589,65 @@ def test_a_retry_before_the_claim_ends_the_wait(status: str) -> None:
     assert jobs.state.waiting_since is None
 
 
-def test_a_cancelled_check_ends_the_wait() -> None:
+def _cancel_once_started(handler: ParseJobHandler, started: asyncio.Event) -> asyncio.Task[None]:
+    """Cancel the delivery the way the queue's time limit does, once it is stuck."""
+
+    async def run() -> asyncio.Task[None]:
+        task = asyncio.create_task(handler.handle(_message()))
+        await started.wait()
+        task.cancel()
+        await task
+        return task
+
+    task = asyncio.run(run())
+    asyncio.run(handler.aclose())
+    return task
+
+
+def test_a_check_cancelled_at_the_time_limit_is_one_timeout_and_ends_the_wait() -> None:
     since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
     jobs = StubJobs(
         _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
     )
+    started = asyncio.Event()
 
-    async def cancelled(_state: JobState) -> None:
-        # The queue's time limit cancels a check that hangs.
-        raise asyncio.CancelledError
+    async def hanging(_state: JobState) -> None:
+        started.set()
+        await asyncio.Event().wait()
 
-    handler = _handler_with_check(jobs, cancelled)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(handler.handle(_message()))
-    asyncio.run(handler.aclose())
+    task = _cancel_once_started(_handler_with_check(jobs, hanging), started)
 
+    assert task.cancelling() == 0
     assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "queued"
+    assert jobs.state.claims("parsing") == 0
+    # The failure write clears the wait. It is not a retry, so there is no separate clear.
     assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+    assert "job_state.clear_waiting" not in jobs.events
+
+
+@pytest.mark.parametrize("query", ["get", "claim"])
+def test_a_load_or_claim_cancelled_at_the_time_limit_is_one_timeout(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    jobs = StubJobs(_queued())
+    started = asyncio.Event()
+
+    async def hanging(*_args: object, **_kwargs: object) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_queries, query, hanging)
+    task = _cancel_once_started(_handler(jobs, _storage(), RecordingParser(_artifact())), started)
+
+    assert task.cancelling() == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "queued"
 
 
 def test_the_deferral_after_a_retry_starts_a_new_wait(monkeypatch: pytest.MonkeyPatch) -> None:
