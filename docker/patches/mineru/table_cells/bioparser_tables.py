@@ -7,6 +7,8 @@ logic lives here and tests import it directly.
 from __future__ import annotations
 
 import html
+import itertools
+import unicodedata
 from collections.abc import Sequence
 from contextvars import ContextVar
 from difflib import SequenceMatcher
@@ -574,13 +576,79 @@ class _VlmCellTexts(_VlmHtmlGridMeta):
             self._buffer.append(data)
 
 
+# The recognizer and the vision model draw the same mark with different code points.
+# Compatibility forms (superscript and subscript digits, the micro sign, fullwidth
+# letters) fold through NFKC below. These are the twins NFKC leaves alone.
+_TWINS = str.maketrans(
+    {
+        "\u2010": "-",  # hyphens and minus signs
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2212": "-",
+        "\u2018": "'",  # quotes and primes
+        "\u2019": "'",
+        "\u02bc": "'",
+        "\u2032": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2033": '"',
+        "\u00ba": "\u00b0",  # degree sign and its look-alikes
+        "\u02da": "\u00b0",
+        "\u2215": "/",  # division and fraction slashes
+        "\u2044": "/",
+    }
+)
+
+
 def _bioparser_norm_char(char: str) -> str:
+    # An accented i is the same letter. The base stays one character, so the OCR
+    # indexes still line up. A bare capital I is left for the rule below.
+    decomposed = unicodedata.normalize("NFD", char)
+    if len(decomposed) > 1 and decomposed[0] in {"i", "I"}:
+        char = "i"
+    # The recognizer often reads a capital I, and sometimes a digit 1, as a lowercase l.
+    if char in {"I", "|", "1"}:
+        return "l"
     lowered = char.lower()
-    return lowered if len(lowered) == 1 else char
+    if len(lowered) != 1:
+        return char
+    folded = unicodedata.normalize("NFKC", lowered.translate(_TWINS))
+    # The match compares text by index, so a character must stay one character.
+    return folded if len(folded) == 1 else lowered
 
 
 def _bioparser_norm_text(text: str) -> str:
     return "".join(_bioparser_norm_char(char) for char in text if not char.isspace())
+
+
+def _bioparser_plain_marks(text: str) -> str:
+    """The vision text with superscript and subscript marks taken out.
+
+    The crop prints ``\\_`` as an underscore and ``\\Delta`` as Δ. A caret, a bare
+    underscore, a brace, and a backslash are the model's marks, not ink. The written
+    text is tried first, because the OCR sometimes prints the caret too.
+    """
+    text = text.replace("\\_", "\ue000").replace("\\Delta", "\u0394")
+    kept: list[str] = []
+    for char in text:
+        if char in "^_{}\\":
+            continue
+        if char == "\ue000":
+            char = "_"
+        if not char.isspace():
+            kept.append(_bioparser_norm_char(char))
+    return "".join(kept)
+
+
+def _bioparser_targets(text: str) -> list[str]:
+    raw = _bioparser_norm_text(text)
+    plain = _bioparser_plain_marks(text)
+    targets = [raw] if raw else []
+    if plain and plain not in targets:
+        targets.append(plain)
+    return targets
 
 
 def _bioparser_token_key(text: str, rect: Sequence[float]) -> tuple[Any, ...]:
@@ -651,9 +719,8 @@ def _bioparser_ocr_chars(ocr_result: Any, token_chars: Any = None) -> list[dict[
         if not isinstance(exact, list) or len(exact) != len(text):
             exact = None
         step = (rect[2] - rect[0]) / len(text)
-        for at, char in enumerate(text):
-            if char.isspace():
-                continue
+        visible = [(at, char) for at, char in enumerate(text) if not char.isspace()]
+        for token_i, (at, char) in enumerate(visible):
             left, right = (
                 (exact[at][1], exact[at][2])
                 if exact is not None
@@ -664,6 +731,8 @@ def _bioparser_ocr_chars(ocr_result: Any, token_chars: Any = None) -> list[dict[
                     "norm": _bioparser_norm_char(char),
                     "char": char,
                     "token": token_index,
+                    "token_i": token_i,
+                    "token_n": len(visible),
                     "x0": left,
                     "x1": right,
                     "y0": rect[1],
@@ -673,56 +742,229 @@ def _bioparser_ocr_chars(ocr_result: Any, token_chars: Any = None) -> list[dict[
     return chars
 
 
-def _bioparser_expand_rect(rect: Sequence[float], fraction: float) -> list[float]:
+def _bioparser_expand_rect(
+    rect: Sequence[float], x_fraction: float, y_fraction: float | None = None
+) -> list[float]:
+    if y_fraction is None:
+        y_fraction = x_fraction
     width = float(rect[2]) - float(rect[0])
     height = float(rect[3]) - float(rect[1])
     return [
-        float(rect[0]) - width * fraction,
-        float(rect[1]) - height * fraction,
-        float(rect[2]) + width * fraction,
-        float(rect[3]) + height * fraction,
+        float(rect[0]) - width * x_fraction,
+        float(rect[1]) - height * y_fraction,
+        float(rect[2]) + width * x_fraction,
+        float(rect[3]) + height * y_fraction,
     ]
+
+
+def _bioparser_axis_edges(
+    extents: dict[int, tuple[float, float]], count: int, length: float
+) -> list[float] | None:
+    """``count + 1`` ascending edges along one axis, fitted to the ink of known lines.
+
+    ``extents`` maps a row or column index to the ink interval of cells known to sit
+    there. Edges between two known lines run through the middle of the gap. Lines with
+    no known cell share the gap equally. Indices whose order disagrees with the grid are
+    dropped. Too few known lines gives ``None``.
+    """
+    if count < 1 or length <= 0:
+        return None
+    centers = {index: (lo + hi) / 2 for index, (lo, hi) in extents.items() if 0 <= index < count}
+    order = sorted(centers)
+    best: dict[int, list[int]] = {}
+    for index in order:
+        chain = [index]
+        for earlier in order:
+            if earlier >= index:
+                break
+            if centers[earlier] < centers[index] and len(best[earlier]) + 1 > len(chain):
+                chain = best[earlier] + [index]
+        best[index] = chain
+    chain = max(best.values(), key=len, default=[])
+    if len(chain) < max(2, -(-count // 2)):
+        return None
+    edges = [0.0] * (count + 1)
+    edges[count] = length
+    first = chain[0]
+    for k in range(1, first + 1):
+        edges[k] = extents[first][0] * k / first
+    for a, b in itertools.pairwise(chain):
+        high, low = extents[a][1], extents[b][0]
+        if high >= low:
+            high = low = (centers[a] + centers[b]) / 2
+        for k in range(a + 1, b + 1):
+            edges[k] = high + (low - high) * (k - a - 0.5) / (b - a)
+    last = chain[-1]
+    for k in range(last + 1, count):
+        edges[k] = extents[last][1] + (length - extents[last][1]) * (k - last - 1) / (
+            count - last - 1
+        )
+    for k in range(1, count + 1):
+        edges[k] = min(length, max(edges[k], edges[k - 1]))
+    return edges
+
+
+def _bioparser_snap_to_gutters(
+    edges: list[float],
+    extents: dict[int, tuple[float, float]],
+    chars: Sequence[dict[str, Any]] | None,
+) -> list[float]:
+    """Move each inner column edge into the white gutter between two known columns.
+
+    Edges come from the ink of the cells known in each column. A header that is centered
+    over left-aligned text hides where the column really starts, and the midpoint then
+    lands inside the next column's text. The OCR boxes show where no text is. For an edge
+    between columns ``k - 1`` and ``k``, the search window runs from the right end of the
+    known ink in ``k - 1`` to the left end of the known ink in ``k``. The widest stretch of
+    that window that no OCR line covers becomes the edge. A line that covers the whole
+    window, such as a spanning header, is ignored. With no gutter the edge stays. An edge
+    beside a column with no known cell is left on the fitted split, because that column's
+    own text fills the gap and the white sliver beside it is not the boundary.
+    """
+    if not chars or len(edges) < 3:
+        return edges
+    boxes: dict[int, list[float]] = {}
+    for char in chars:
+        box = boxes.setdefault(char["token"], [char["x0"], char["x1"]])
+        box[0] = min(box[0], char["x0"])
+        box[1] = max(box[1], char["x1"])
+    snapped = list(edges)
+    for k in range(1, len(edges) - 1):
+        # Only an edge between two known columns. An unknown column's own text fills
+        # the gap, and the widest white sliver beside it is not the column boundary.
+        if k - 1 not in extents or k not in extents:
+            continue
+        low = extents[k - 1][1]
+        high = extents[k][0]
+        if high <= low:
+            continue
+        spans = sorted(
+            (max(left, low), min(right, high))
+            for left, right in boxes.values()
+            if right > low and left < high and not (left <= low and right >= high)
+        )
+        # A header or two wider than its column may reach into an otherwise empty gap.
+        # That is not a column's text, so the gap is not moved to either side of it.
+        if len(spans) <= max(2, len(boxes) // 20):
+            continue
+        best: tuple[float, float] | None = None
+        cursor = low
+        for left, right in spans + [(high, high)]:
+            if left - cursor > (best[1] - best[0] if best else 0.0):
+                best = (cursor, left)
+            cursor = max(cursor, right)
+        if best is not None and best[1] - best[0] >= 1.0:
+            snapped[k] = (best[0] + best[1]) / 2
+    for k in range(1, len(snapped)):
+        snapped[k] = max(snapped[k], snapped[k - 1])
+    return snapped
+
+
+def _bioparser_anchor_boxes(
+    meta: _VlmCellTexts, chars: Sequence[dict[str, Any]], table_width: float = 0.0
+) -> dict[tuple[int, int], list[float]]:
+    """Ink boxes of cells whose text is unique in both the vision HTML and the OCR.
+
+    With one candidate there is nothing to choose, so these boxes are reliable
+    landmarks for fitting the row and column bands. A first pass reads the whole crop.
+    A cell that wraps over several lines is never one run there, because the columns
+    beside it sit between its lines. Once the columns are fitted, a second pass reads
+    one column at a time and finds those cells too.
+    """
+    counts: dict[str, int] = {}
+    for key in meta.order:
+        text = _bioparser_norm_text(meta.texts.get(key, ""))
+        counts[text] = counts.get(text, 0) + 1
+    found: dict[tuple[int, int], list[float]] = {}
+    for key in meta.order:
+        text = _bioparser_norm_text(meta.texts.get(key, ""))
+        if not text or counts[text] != 1:
+            continue
+        spans = _bioparser_find_spans(text, chars, fuzzy=False)
+        if len(spans) == 1:
+            found[key] = _bioparser_union(chars[spans[0][0] : spans[0][1]])
+
+    columns: dict[int, tuple[float, float]] = {}
+    for (row, column), box in found.items():
+        if meta.spans.get((row, column), (1, 1))[1] == 1:
+            lo, hi = columns.get(column, (box[0], box[2]))
+            columns[column] = (min(lo, box[0]), max(hi, box[2]))
+    x_edges = _bioparser_axis_edges(columns, meta.ncols, table_width)
+    if x_edges is None:
+        return found
+    x_edges = _bioparser_snap_to_gutters(x_edges, columns, chars)
+    for key in meta.order:
+        text = _bioparser_norm_text(meta.texts.get(key, ""))
+        if key in found or not text or counts[text] != 1 or meta.spans.get(key, (1, 1))[1] != 1:
+            continue
+        low, high = x_edges[key[1]], x_edges[key[1] + 1]
+        column_chars = [char for char in chars if low <= (char["x0"] + char["x1"]) / 2 <= high]
+        spans = _bioparser_find_spans(text, column_chars, fuzzy=False)
+        if len(spans) == 1:
+            found[key] = _bioparser_union(column_chars[spans[0][0] : spans[0][1]])
+    return found
+
+
+def _bioparser_fitted_edges(
+    meta: _VlmHtmlGridMeta,
+    anchors: dict[tuple[int, int], list[float]],
+    table_width: float,
+    table_height: float,
+    chars: Sequence[dict[str, Any]] | None = None,
+) -> tuple[list[float], list[float], bool]:
+    """Column and row edges in crop space, and whether either was fitted to anchors."""
+    columns: dict[int, tuple[float, float]] = {}
+    rows: dict[int, tuple[float, float]] = {}
+    for (row, column), box in anchors.items():
+        rowspan, colspan = meta.spans.get((row, column), (1, 1))
+        if colspan == 1:
+            lo, hi = columns.get(column, (box[0], box[2]))
+            columns[column] = (min(lo, box[0]), max(hi, box[2]))
+        if rowspan == 1:
+            lo, hi = rows.get(row, (box[1], box[3]))
+            rows[row] = (min(lo, box[1]), max(hi, box[3]))
+    x_edges = _bioparser_axis_edges(columns, meta.ncols, table_width)
+    if x_edges is not None:
+        x_edges = _bioparser_snap_to_gutters(x_edges, columns, chars)
+    y_edges = _bioparser_axis_edges(rows, meta.nrows, table_height)
+    fitted = x_edges is not None or y_edges is not None
+    if x_edges is None:
+        x_edges = [table_width * i / meta.ncols for i in range(meta.ncols + 1)]
+    if y_edges is None:
+        y_edges = [table_height * i / meta.nrows for i in range(meta.nrows + 1)]
+    return x_edges, y_edges, fitted
 
 
 def _bioparser_cell_bands(
     meta: _VlmHtmlGridMeta,
-    records: Any,
     table_width: float,
     table_height: float,
+    anchors: dict[tuple[int, int], list[float]] | None = None,
+    chars: Sequence[dict[str, Any]] | None = None,
 ) -> dict[tuple[int, int], tuple[list[float], str]]:
-    """A crop-space search band per VLM anchor, and whether a measured box set it.
+    """A crop-space search band per VLM anchor, and where it came from.
 
-    The structure model's ``(row, col)`` boxes are used only when its grid agrees with
-    the vision grid. Otherwise every anchor gets a rough band from equal row and column
-    shares.
+    The bands come from row and column edges fitted to the cells whose text is unique
+    (``fit``), or from equal shares (``slot``) when too few of those were found.
     """
     slots = _vlm_equal_crop_slots(meta, table_width, table_height)
-    measured: dict[tuple[int, int], list[float]] = {}
-    for record in records if isinstance(records, list) else []:
-        if not isinstance(record, dict):
-            continue
-        row, column, box = record.get("row"), record.get("col"), record.get("bbox")
-        if (
-            isinstance(row, bool)
-            or isinstance(column, bool)
-            or not isinstance(row, int)
-            or not isinstance(column, int)
-            or not isinstance(box, Sequence)
-            or len(box) < 4
-        ):
-            continue
-        try:
-            measured.setdefault((row, column), [float(value) for value in box[:4]])
-        except (TypeError, ValueError):
-            continue
-    agree = sum(1 for key in meta.keys if key in measured)
-    confident = (
-        bool(meta.keys) and agree / len(meta.keys) >= 0.8 and len(measured) <= len(meta.keys) * 1.25
-    )
+    fit: dict[tuple[int, int], list[float]] = {}
+    if anchors and meta.nrows and meta.ncols and table_width > 0 and table_height > 0:
+        x_edges, y_edges, fitted = _bioparser_fitted_edges(
+            meta, anchors, table_width, table_height, chars
+        )
+        if fitted:
+            for (row, column), (rowspan, colspan) in meta.spans.items():
+                fit[(row, column)] = [
+                    x_edges[column],
+                    y_edges[row],
+                    x_edges[min(column + colspan, meta.ncols)],
+                    y_edges[min(row + rowspan, meta.nrows)],
+                ]
     bands: dict[tuple[int, int], tuple[list[float], str]] = {}
     for key, slot in slots.items():
-        if confident and key in measured:
-            bands[key] = (measured[key], "structure")
+        if key in fit:
+            bands[key] = (fit[key], "fit")
         else:
             bands[key] = (slot, "slot")
     return bands
@@ -742,36 +984,169 @@ def _bioparser_span_distance(members: Sequence[dict[str, Any]], x: float, y: flo
     return abs((box[0] + box[2]) / 2 - x) + abs((box[1] + box[3]) / 2 - y)
 
 
+# A fuzzy match may skip one misread character. It still has to cover almost the
+# whole cell, in one place. Digits borrowed from other cells do not add up.
+_FUZZY_GAP = 1
+_FUZZY_MIN = 0.9
+# The vision model sometimes puts a letter on the wrong side of a column line, so
+# "Country S" and "tart frequency" read "Country" and "Start frequency" on the crop.
+# A long cell may therefore lose up to this many characters at an end, and may start
+# or stop that far inside an OCR token. A short value never may.
+_SPILL_SLACK = 2
+_SPILL_MIN_LENGTH = 8
+
+
+def _bioparser_covers_tokens(
+    pool: Sequence[dict[str, Any]], start: int, end: int, slack: int = 0
+) -> bool:
+    """Whether the range starts and ends on OCR-token boundaries.
+
+    A short value must not be cut out of the middle of a longer one. ``slack`` lets a
+    long cell stop that many characters short of a token boundary.
+    """
+    if start < 0 or end > len(pool) or start >= end:
+        return False
+    first, last = pool[start], pool[end - 1]
+    token_n = last.get("token_n")
+    first_i, last_i = first.get("token_i"), last.get("token_i")
+    return (
+        isinstance(first_i, int)
+        and isinstance(last_i, int)
+        and isinstance(token_n, int)
+        and first_i <= slack
+        and token_n - 1 - last_i <= slack
+    )
+
+
 def _bioparser_find_spans(
     target: str, pool: Sequence[dict[str, Any]], *, fuzzy: bool
 ) -> list[tuple[int, int]]:
-    """Index ranges of ``pool`` that read as ``target``. Fuzzy gives one best range."""
+    """Index ranges of ``pool`` that read as ``target``.
+
+    An exact match returns one range per occurrence. A fuzzy match returns a range
+    only when one local stretch covers at least nine tenths of the cell. Each range
+    runs from the start of an OCR token to the end of one.
+    """
     stream = "".join(char["norm"] for char in pool)
     found: list[tuple[int, int]] = []
     at = stream.find(target)
     while at >= 0 and len(found) < 64:
         found.append((at, at + len(target)))
         at = stream.find(target, at + 1)
-    if found or not fuzzy or len(target) < 3 or not stream:
-        return found
-    blocks = [
-        block
-        for block in SequenceMatcher(None, target, stream, autojunk=False).get_matching_blocks()
-        if block.size
-    ]
-    if not blocks or sum(block.size for block in blocks) / len(target) < 0.7:
-        return []
-    return [(blocks[0].b, blocks[-1].b + blocks[-1].size)]
+    if not found and fuzzy and len(target) >= 3 and stream:
+        blocks = [
+            block
+            for block in SequenceMatcher(None, target, stream, autojunk=False).get_matching_blocks()
+            if block.size
+        ]
+        index = 0
+        while index < len(blocks):
+            start = blocks[index].b
+            end = blocks[index].b + blocks[index].size
+            covered = blocks[index].size
+            while index + 1 < len(blocks) and blocks[index + 1].b - end <= _FUZZY_GAP:
+                index += 1
+                end = blocks[index].b + blocks[index].size
+                covered += blocks[index].size
+            missing = len(target) - covered
+            if covered / len(target) >= _FUZZY_MIN or (
+                len(target) >= _SPILL_MIN_LENGTH and missing <= _SPILL_SLACK
+            ):
+                found.append((start, end))
+            index += 1
+    slack = _SPILL_SLACK if len(target) >= _SPILL_MIN_LENGTH else 0
+    return [span for span in found if _bioparser_covers_tokens(pool, span[0], span[1], slack)]
 
 
-def _bioparser_match_vlm_cells(table_task: Any, records: Any) -> list[dict[str, object]]:
+def _bioparser_align_columns(
+    meta: _VlmCellTexts,
+    chars: Sequence[dict[str, Any]],
+    bands: dict[tuple[int, int], tuple[list[float], str]],
+    token_center: dict[int, tuple[float, float]],
+    used: set[int],
+    done: set[tuple[int, int]],
+    missing: Sequence[tuple[int, int]],
+) -> dict[tuple[int, int], list[tuple[int, dict[str, Any]]]]:
+    """Place cells by lining up a column's cell texts with the column's OCR text.
+
+    A table whose values mostly repeat has few unique cells to fit rows from, so a band
+    can sit on the wrong row. The cells of one column read from top to bottom in the same
+    order as that column's OCR lines. A diff of the two strings keeps that order and lets
+    a repeated value take its own turn, and a cell with no ink in the OCR only leaves a
+    gap. A cell takes the diff's range for it only when that range covers nine tenths of
+    the cell in one local stretch of whole OCR tokens, and none of it is used yet.
+    """
+    found: dict[tuple[int, int], list[tuple[int, dict[str, Any]]]] = {}
+    columns = sorted({key[1] for key in missing if meta.spans.get(key, (1, 1))[1] == 1})
+    for column in columns:
+        cells = sorted(
+            key for key in meta.order if key[1] == column and meta.spans.get(key, (1, 1))[1] == 1
+        )
+        edges = [bands[key][0] for key in cells if key in bands]
+        if not edges:
+            continue
+        low = min(edge[0] for edge in edges)
+        high = max(edge[2] for edge in edges)
+        stream_chars = [
+            (index, char)
+            for index, char in enumerate(chars)
+            if low <= token_center[char["token"]][0] <= high
+        ]
+        stream = "".join(char["norm"] for _, char in stream_chars)
+        target = ""
+        starts: dict[tuple[int, int], tuple[int, int]] = {}
+        for key in cells:
+            text = _bioparser_norm_text(meta.texts.get(key, ""))
+            starts[key] = (len(target), len(target) + len(text))
+            target += text
+        if not target or not stream:
+            continue
+        mapped: dict[int, int] = {}
+        for block in SequenceMatcher(None, target, stream, autojunk=False).get_matching_blocks():
+            for offset in range(block.size):
+                mapped[block.a + offset] = block.b + offset
+        pool = [char for _, char in stream_chars]
+        for key in missing:
+            if key not in starts or key in found:
+                continue
+            begin, end = starts[key]
+            if end - begin < 1:
+                continue
+            hits = [mapped[at] for at in range(begin, end) if at in mapped]
+            if not hits or len(hits) / (end - begin) < _FUZZY_MIN:
+                continue
+            first, last = hits[0], hits[-1] + 1
+            if last - first > (end - begin) + _FUZZY_GAP + _SPILL_SLACK:
+                continue
+            slack = _SPILL_SLACK if end - begin >= _SPILL_MIN_LENGTH else 0
+            if not _bioparser_covers_tokens(pool, first, last, slack):
+                continue
+            chosen = stream_chars[first:last]
+            if any(index in used for index, _ in chosen):
+                continue
+            found[key] = chosen
+    # One character belongs to one cell. A tie goes to the cell that comes first.
+    taken: set[int] = set()
+    for key in sorted(found):
+        indices = {index for index, _ in found[key]}
+        if indices & taken:
+            del found[key]
+        else:
+            taken |= indices
+    return found
+
+
+def _bioparser_match_vlm_cells(table_task: Any) -> list[dict[str, object]]:
     """Glyph lines for vision-model cells, found by reading each cell's text off the crop.
 
     The vision HTML is the text. The OCR characters of the crop are the ink. For every
     anchor, in document order, the characters whose centers fall in its search band are
-    searched for the cell's text. Exact text wins, a close match is the fallback, and a
-    text that is unique in the whole table may sit outside its band. Characters are used
+    searched for the cell's text. Exact text wins. A fallback may differ by one
+    character when it still covers nine tenths of the cell. A text that is unique in
+    the whole table may sit outside its band. Characters are used
     once, so repeated values take the next free place. A cell with no match gets nothing.
+    The cell's box is the union of its lines. Row and column bands are fitted to the
+    cells whose text is unique, and only place the search.
     """
     if not isinstance(table_task, dict):
         return []
@@ -801,58 +1176,31 @@ def _bioparser_match_vlm_cells(table_task: Any, records: Any) -> list[dict[str, 
     )
     if not chars or not parser.order:
         return []
-    bands = _bioparser_cell_bands(parser, records, table_width, table_height)
+    anchors = _bioparser_anchor_boxes(parser, chars, table_width)
+    bands = _bioparser_cell_bands(parser, table_width, table_height, anchors, chars)
+    text_counts: dict[str, int] = {}
+    for other in parser.order:
+        norm = _bioparser_norm_text(parser.texts.get(other, ""))
+        text_counts[norm] = text_counts.get(norm, 0) + 1
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for char in chars:
+        grouped.setdefault(char["token"], []).append(char)
+    token_center = {
+        token: (
+            sum((item["x0"] + item["x1"]) / 2 for item in items) / len(items),
+            sum((item["y0"] + item["y1"]) / 2 for item in items) / len(items),
+        )
+        for token, items in grouped.items()
+    }
     used: set[int] = set()
     saved: list[dict[str, object]] = []
-    for key in parser.order:
-        target = _bioparser_norm_text(parser.texts.get(key, ""))
-        band = bands.get(key)
-        if not target or band is None:
-            continue
-        rect, source = band
-        # Try the band first, then a wider one. A wide band can swallow a neighbour's ink.
-        pool: list[tuple[int, dict[str, Any]]] = []
-        spans: list[tuple[int, int]] = []
-        for grow in (0.1, 0.5) if source == "structure" else (0.0, 0.5):
-            wide = _bioparser_expand_rect(rect, grow)
-            pool = [
-                (index, char)
-                for index, char in enumerate(chars)
-                if index not in used
-                and wide[0] <= (char["x0"] + char["x1"]) / 2 <= wide[2]
-                and wide[1] <= (char["y0"] + char["y1"]) / 2 <= wide[3]
-            ]
-            spans = _bioparser_find_spans(target, [char for _, char in pool], fuzzy=grow > 0.1)
-            if spans:
-                break
-        chosen: list[tuple[int, dict[str, Any]]] = []
-        if spans:
-            center_x = (rect[0] + rect[2]) / 2
-            center_y = (rect[1] + rect[3]) / 2
+    done: set[tuple[int, int]] = set()
 
-            best = min(
-                spans,
-                key=lambda span, pool=pool: _bioparser_span_distance(
-                    [char for _, char in pool[span[0] : span[1]]], center_x, center_y
-                ),
-            )
-            chosen = pool[best[0] : best[1]]
-        else:
-            rest = [(index, char) for index, char in enumerate(chars) if index not in used]
-            everywhere = _bioparser_find_spans(target, [char for _, char in rest], fuzzy=False)
-            if len(everywhere) == 1:
-                chosen = rest[everywhere[0][0] : everywhere[0][1]]
-        if not chosen:
-            continue
-        used.update(index for index, _ in chosen)
+    def emit(key: tuple[int, int], chosen: list[tuple[int, dict[str, Any]]]) -> None:
         members = [char for _, char in chosen]
-        span_rect = _bioparser_union(members)
-        measured_box = (
-            source == "structure" and _bioparser_rect_overlap_fraction(span_rect, rect) >= 0.95
-        )
-        unit = _bioparser_crop_box(rect if measured_box else span_rect, origin, page_size)
+        unit = _bioparser_crop_box(_bioparser_union(members), origin, page_size)
         if unit is None:
-            continue
+            return
         lines: list[dict[str, object]] = []
         current: list[dict[str, Any]] = []
         for char in members + [None]:  # type: ignore[list-item]
@@ -873,8 +1221,125 @@ def _bioparser_match_vlm_cells(table_task: Any, records: Any) -> list[dict[str, 
             if char is not None:
                 current.append(char)
         if not lines:
-            continue
+            return
+        used.update(index for index, _ in chosen)
+        done.add(key)
         saved.append({"row": key[0], "col": key[1], "bbox": unit, "lines": lines})
+
+    # Without fitted rows an equal slot says little about the row, so the order of the
+    # column decides first.
+    unfitted = [
+        key
+        for key in parser.order
+        if parser.texts.get(key) and key in bands and bands[key][1] != "fit"
+    ]
+    if unfitted:
+        for key, chosen in _bioparser_align_columns(
+            parser, chars, bands, token_center, used, done, unfitted
+        ).items():
+            emit(key, chosen)
+
+    for key in parser.order:
+        if key in done:
+            continue
+        targets = _bioparser_targets(parser.texts.get(key, ""))
+        target = targets[0] if targets else ""
+        band = bands.get(key)
+        if not target or band is None:
+            continue
+        rect, source = band
+        # The first pass is the band. The second reaches a little into the next
+        # column and further up and down, still exact. Fuzzy is only that same
+        # pass, for one misread character.
+        pool: list[tuple[int, dict[str, Any]]] = []
+        spans: list[tuple[int, int]] = []
+        passes = (
+            ((0.05, 0.05, False), (0.25, 0.5, False), (0.25, 0.5, True))
+            if source == "fit"
+            else ((0.0, 0.0, False), (0.25, 0.5, False), (0.25, 0.5, True))
+        )
+        for x_grow, y_grow, fuzzy in passes:
+            wide = _bioparser_expand_rect(rect, x_grow, y_grow)
+            pool = [
+                (index, char)
+                for index, char in enumerate(chars)
+                if index not in used
+                and wide[0] <= token_center[char["token"]][0] <= wide[2]
+                and wide[1] <= token_center[char["token"]][1] <= wide[3]
+            ]
+            # Marks are not a misread, so the plain text is exact. Fuzzy stays on the
+            # written text, for one wrong character.
+            sought = [targets[0]] if fuzzy else targets
+            for sought_target in sought:
+                spans = _bioparser_find_spans(
+                    sought_target, [char for _, char in pool], fuzzy=fuzzy
+                )
+                if spans:
+                    break
+            if spans:
+                break
+        chosen: list[tuple[int, dict[str, Any]]] = []
+        if spans:
+            center_x = (rect[0] + rect[2]) / 2
+            center_y = (rect[1] + rect[3]) / 2
+
+            best = min(
+                spans,
+                key=lambda span, pool=pool: _bioparser_span_distance(
+                    [char for _, char in pool[span[0] : span[1]]], center_x, center_y
+                ),
+            )
+            chosen = pool[best[0] : best[1]]
+        elif text_counts.get(target) == 1 and rect[2] > rect[0]:
+            # A text that is unique in the table may sit on any row, but it stays in
+            # its own column. Only that column's words are read, top to bottom, so a
+            # wrapped header is not split by the columns beside it.
+            margin = 0.1 * (rect[2] - rect[0])
+            column = [
+                (index, char)
+                for index, char in enumerate(chars)
+                if index not in used
+                and rect[0] - margin <= token_center[char["token"]][0] <= rect[2] + margin
+            ]
+            found: list[tuple[int, int]] = []
+            for sought_target in targets:
+                found = _bioparser_find_spans(
+                    sought_target, [char for _, char in column], fuzzy=False
+                )
+                if found:
+                    break
+            if found:
+                center_x = (rect[0] + rect[2]) / 2
+                center_y = (rect[1] + rect[3]) / 2
+                best = min(
+                    found,
+                    key=lambda span, column=column: _bioparser_span_distance(
+                        [char for _, char in column[span[0] : span[1]]], center_x, center_y
+                    ),
+                )
+                chosen = column[best[0] : best[1]]
+        if not chosen and not spans:
+            rest = [(index, char) for index, char in enumerate(chars) if index not in used]
+            everywhere: list[tuple[int, int]] = []
+            for sought_target in targets:
+                everywhere = _bioparser_find_spans(
+                    sought_target, [char for _, char in rest], fuzzy=False
+                )
+                if everywhere:
+                    break
+            if len(everywhere) == 1:
+                chosen = rest[everywhere[0][0] : everywhere[0][1]]
+        if chosen:
+            emit(key, chosen)
+
+    # Cells the bands could not place, usually repeated values in a table with few
+    # unique cells, are read off a diff of each column against its cell texts.
+    missing = [key for key in parser.order if key not in done and parser.texts.get(key)]
+    if missing:
+        for key, chosen in _bioparser_align_columns(
+            parser, chars, bands, token_center, used, done, missing
+        ).items():
+            emit(key, chosen)
     return saved
 
 
@@ -938,26 +1403,6 @@ def _vlm_parse_span(raw: str | None) -> int:
     except ValueError:
         return 1
     return max(1, min(value, 1000))
-
-
-def _bioparser_adopt_medium_geometry(
-    *,
-    wireless_html: str,
-    html_code: str,
-    wired_cells: list[dict[str, object]],
-    wireless_records: list[dict[str, object]] | None,
-) -> tuple[str, list[dict[str, object]] | None]:
-    """Pick structure HTML + cell records the same way the hybrid medium pass does."""
-    if html_code and html_code == wireless_html and wireless_records:
-        return html_code, wireless_records
-    if html_code and wired_cells:
-        if wireless_records and len(wired_cells) < len(wireless_records):
-            # Wired HTML walk on a vision crop often records far fewer polygons than SLANet.
-            return wireless_html, wireless_records
-        return html_code, wired_cells
-    if wireless_records:
-        return wireless_html or html_code, wireless_records
-    return html_code, None
 
 
 def _bioparser_task_wireless_cells(table_task: Any) -> list[dict[str, object]] | None:
@@ -1172,23 +1617,15 @@ def _bioparser_tagged_cells(
     return saved
 
 
-def _bioparser_attach_vlm_cells(
-    table_task: Any, wireless_html: str, wired_cells: Any, html_code: str
-) -> None:
+def _bioparser_attach_vlm_cells(table_task: Any) -> None:
     """Find each cell of a VLM table on its crop and store the result on the block.
 
-    The vision HTML stays the table. Structure boxes only say where a cell sits. The
-    models ran on the upright crop, so boxes are crop-space like basic tables.
+    The vision HTML stays the table. The OCR ran on the upright crop, so boxes are
+    crop-space like basic tables.
     """
     block = table_task["table_block"]
-    _, records = _bioparser_adopt_medium_geometry(
-        wireless_html=wireless_html,
-        html_code=html_code,
-        wired_cells=wired_cells,
-        wireless_records=_bioparser_task_wireless_cells(table_task),
-    )
     table_task["angle"] = 0
-    cells = _bioparser_match_vlm_cells(table_task, records)
+    cells = _bioparser_match_vlm_cells(table_task)
     if not cells:
         return
     content = block.get("content")

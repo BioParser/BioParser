@@ -23,6 +23,7 @@ _SLANET = "mineru/model/table/rec/slanet_plus/main.py"
 _RECOVER = "mineru/model/table/rec/unet_table/utils_table_recover.py"
 _WIRED = "mineru/model/table/rec/unet_table/main.py"
 _WINDOW = "mineru/backend/analysis/pdf/window.py"
+_HYBRID = "mineru/model/runtime/hybrid.py"
 _GLYPHS = "bioparser_glyphs.py"
 
 # -- 1. DocVortex native recovery: cells on the HTML and through PDFTableResult ------
@@ -541,52 +542,11 @@ def _apply_vlm_table_cell_geometry(
 
     _prepare_medium_table_ocr_results(local_model_context, table_tasks)
 
-    try:
-        local_model_context.table_cls_model.batch_predict(table_tasks)
-    except Exception as exc:
-        logger.warning(f"Hybrid VLM table classification failed: {exc}")
-
-    try:
-        local_model_context.wireless_table_model.batch_predict(table_tasks)
-    except Exception as exc:
-        logger.warning(f"Hybrid VLM wireless table recognition failed: {exc}")
-
+    # The matcher fits its own row and column bands from the OCR, so no structure
+    # model runs here.
     for table_task in table_tasks:
-        block = table_task.get("table_block")
-        if not isinstance(block, dict):
-            continue
-        cls_label = table_task["table_res"].get("cls_label")
-        try:
-            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            cls_score = 0.0
-        use_wired_model = cls_label == AtomicModelName.WiredTable or (
-            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9
-        )
-        wireless_html = _trim_medium_table_html(table_task["table_res"].get("html", ""))
-        wired_cells: list[dict[str, object]] = []
-        if use_wired_model:
-            try:
-                wireless_raw = table_task["table_res"].get("html", "") or ""
-                wired_html = local_model_context.wired_table_model.predict(
-                    table_task["wired_table_img"],
-                    table_task["ocr_result"],
-                    wireless_raw,
-                    atomic_token_indices=table_task["atomic_token_indices"],
-                )
-                wired_cells = list(
-                    getattr(local_model_context.wired_table_model, "bioparser_cells", []) or []
-                )
-                if wired_html is not None:
-                    table_task["table_res"]["html"] = wired_html
-            except Exception as exc:
-                logger.warning(
-                    "Hybrid VLM wired table recognition failed: page_idx=%s, error=%s",
-                    table_task.get("page_idx"),
-                    exc,
-                )
-        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
-        bioparser_tables._bioparser_attach_vlm_cells(table_task, wireless_html, wired_cells, html_code)
+        if isinstance(table_task.get("table_block"), dict):
+            bioparser_tables._bioparser_attach_vlm_cells(table_task)
 
 
 def _remove_flash_ocr_table_inner_blocks(
@@ -618,6 +578,187 @@ def _remove_flash_ocr_table_inner_blocks(
     ),
 )
 
+# The detector shrinks a crop until its long side is 960. A wide table of small digits
+# is then read from about half size. Table OCR keeps the crop up to the 4000px cap.
+# The limit is part of the model cache key, so body OCR and the orientation model stay
+# on 960.
+OCR_LIMIT_HOOKS = (
+    Hook(
+        _HYBRID,
+        """def ocr_model_init(
+    det_db_box_thresh: float = 0.5,
+    lang: str | None = None,
+    det_db_unclip_ratio: float = 1.5,
+    enable_merge_det_boxes: bool = True,
+    device: str | None = None,
+) -> \"PytorchPaddleOCR\":
+    \"\"\"按语言和检测阈值初始化本地 Paddle OCR 模型。\"\"\"
+
+    from ..ocr.pytorch_paddle import PytorchPaddleOCR
+
+    ocr_kwargs = {
+        \"device\": device,
+        \"lang\": normalize_ocr_model_lang(lang),
+        \"det_db_box_thresh\": det_db_box_thresh,
+        \"det_db_unclip_ratio\": det_db_unclip_ratio,
+        \"enable_merge_det_boxes\": enable_merge_det_boxes,
+    }
+    return PytorchPaddleOCR(**ocr_kwargs)
+""",
+        """def ocr_model_init(
+    det_db_box_thresh: float = 0.5,
+    lang: str | None = None,
+    det_db_unclip_ratio: float = 1.5,
+    enable_merge_det_boxes: bool = True,
+    device: str | None = None,
+    det_limit_side_len: float = 960,
+) -> \"PytorchPaddleOCR\":
+    \"\"\"按语言和检测阈值初始化本地 Paddle OCR 模型。\"\"\"
+
+    from ..ocr.pytorch_paddle import PytorchPaddleOCR
+
+    ocr_kwargs = {
+        \"device\": device,
+        \"lang\": normalize_ocr_model_lang(lang),
+        \"det_db_box_thresh\": det_db_box_thresh,
+        \"det_db_unclip_ratio\": det_db_unclip_ratio,
+        \"enable_merge_det_boxes\": enable_merge_det_boxes,
+        \"det_limit_side_len\": det_limit_side_len,
+    }
+    return PytorchPaddleOCR(**ocr_kwargs)
+""",
+    ),
+    Hook(
+        _HYBRID,
+        """        elif atom_model_name in [AtomicModelName.OCR]:
+            key = (
+                atom_model_name,
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                ocr_singleton_lang,
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+            )
+""",
+        """        elif atom_model_name in [AtomicModelName.OCR]:
+            key = (
+                atom_model_name,
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                ocr_singleton_lang,
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+                kwargs.get(\"det_limit_side_len\", 960),
+            )
+""",
+    ),
+    Hook(
+        _HYBRID,
+        """            atom_model = ocr_model_init(
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                kwargs.get(\"lang\"),
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+                device=kwargs.get(\"device\"),
+            )
+""",
+        """            atom_model = ocr_model_init(
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                kwargs.get(\"lang\"),
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+                device=kwargs.get(\"device\"),
+                det_limit_side_len=kwargs.get(\"det_limit_side_len\", 960),
+            )
+""",
+    ),
+    Hook(
+        _HYBRID,
+        """    def get_ocr_model(
+        self,
+        det_db_box_thresh: float = 0.5,
+        det_db_unclip_ratio: float = 1.5,
+        enable_merge_det_boxes: bool = True,
+    ) -> \"PytorchPaddleOCR\":
+        \"\"\"获取 OCR 原子模型，默认使用当前 Hybrid 本地上下文语言并复用 singleton 缓存。\"\"\"
+        return self._get_atom_model(
+            small_backend=self.small_backend,
+            device=self.device,
+            atom_model_name=AtomicModelName.OCR,
+            det_db_box_thresh=det_db_box_thresh,
+            lang=\"ch\",
+            det_db_unclip_ratio=det_db_unclip_ratio,
+            enable_merge_det_boxes=enable_merge_det_boxes,
+        )
+""",
+        """    def get_ocr_model(
+        self,
+        det_db_box_thresh: float = 0.5,
+        det_db_unclip_ratio: float = 1.5,
+        enable_merge_det_boxes: bool = True,
+        det_limit_side_len: float = 960,
+    ) -> \"PytorchPaddleOCR\":
+        \"\"\"获取 OCR 原子模型，默认使用当前 Hybrid 本地上下文语言并复用 singleton 缓存。\"\"\"
+        return self._get_atom_model(
+            small_backend=self.small_backend,
+            device=self.device,
+            atom_model_name=AtomicModelName.OCR,
+            det_db_box_thresh=det_db_box_thresh,
+            lang=\"ch\",
+            det_db_unclip_ratio=det_db_unclip_ratio,
+            enable_merge_det_boxes=enable_merge_det_boxes,
+            det_limit_side_len=det_limit_side_len,
+        )
+""",
+    ),
+    Hook(
+        _TABLES,
+        """    \"\"\"遮盖表内图片和公式后逐表执行 OCR，并合并内联对象 token。\"\"\"
+    from ....model.runtime.hybrid import run_ocr_inference
+
+    table_ocr_model = None
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+        )
+""",
+        """    \"\"\"遮盖表内图片和公式后逐表执行 OCR，并合并内联对象 token。\"\"\"
+    from ....model.runtime.hybrid import run_ocr_inference
+
+    table_ocr_model = None
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+            det_limit_side_len=4000,
+        )
+""",
+    ),
+    Hook(
+        _TABLES,
+        """    _remove_flash_ocr_table_inner_blocks(images_list, model_list)
+
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+        )
+""",
+        """    _remove_flash_ocr_table_inner_blocks(images_list, model_list)
+
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+            det_limit_side_len=4000,
+        )
+""",
+    ),
+)
+
 HOOKS = (
     MATERIAL_HOOKS
     + ANALYZER_HOOKS
@@ -627,6 +768,7 @@ HOOKS = (
     + WIRED_HOOKS
     + GLYPH_EXTENSION_HOOKS
     + VLM_GEOMETRY_HOOKS
+    + OCR_LIMIT_HOOKS
 )
 
 FEATURE = Feature(
@@ -644,6 +786,7 @@ FEATURE = Feature(
             _SLANET,
             _RECOVER,
             _WINDOW,
+            _HYBRID,
         ),
         "Apply glyph_edges before table_cells": (_GLYPHS,),
     },

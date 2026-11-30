@@ -252,7 +252,7 @@ def test_vlm_match_reads_each_cell_text_off_the_crop() -> None:
         _token(2, 22, 14, 28, "41"),
         _token(52, 22, 58, 28, "F"),
     ]
-    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), None))
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
     assert {key: _cell_text(item) for key, item in saved.items()} == {
         (0, 0): "Age",
         (0, 1): "Sex",
@@ -267,10 +267,38 @@ def test_vlm_match_reads_each_cell_text_off_the_crop() -> None:
 def test_vlm_match_repeated_values_each_take_their_own_ink() -> None:
     html = "<table><tr><td>0.5</td></tr><tr><td>0.5</td></tr></table>"
     tokens = [_token(2, 22, 20, 28, "0.5"), _token(2, 2, 20, 8, "0.5")]
-    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), None))
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
     assert saved[(0, 0)]["lines"][0]["y0"] < saved[(1, 0)]["lines"][0]["y0"]
     assert _cell_text(saved[(0, 0)]) == "0.5"
     assert _cell_text(saved[(1, 0)]) == "0.5"
+
+
+def test_vlm_match_leaves_the_column_that_sits_between_a_wrapped_header() -> None:
+    html = "<table><tr><td>Raksirang 4th September</td><td>Sandakpur</td></tr></table>"
+    tokens = [
+        _token(2, 2, 24, 8, "Raksirang"),
+        _token(60, 2, 84, 8, "Sandakpur"),
+        _token(2, 12, 40, 18, "4thSeptember"),
+    ]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert _cell_text(saved[(0, 0)]) == "Raksirang4thSeptember"
+    assert _cell_text(saved[(0, 1)]) == "Sandakpur"
+
+
+def test_vlm_match_does_not_build_a_value_out_of_other_cells() -> None:
+    html = "<table><tr><td>85</td><td>UAMI14850</td></tr><tr><td>14.1</td><td>14</td></tr></table>"
+    tokens = [
+        _token(2, 2, 12, 8, "85"),
+        _token(40, 2, 80, 8, "UAMI14850"),
+        _token(2, 14, 18, 20, "14.1"),
+        _token(40, 14, 52, 20, "14"),
+        _token(70, 14, 76, 20, "1"),
+    ]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert _cell_text(saved[(0, 0)]) == "85"
+    assert _cell_text(saved[(0, 1)]) == "UAMI14850"
+    assert _cell_text(saved[(1, 0)]) == "14.1"
+    assert _cell_text(saved[(1, 1)]) == "14"
 
 
 def test_vlm_match_keeps_a_multi_line_cell_together_beside_a_neighbour() -> None:
@@ -280,39 +308,217 @@ def test_vlm_match_keeps_a_multi_line_cell_together_beside_a_neighbour() -> None
         _token(52, 2, 70, 8, "Yes"),
         _token(2, 12, 14, 18, "age"),
     ]
-    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), None))
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
     assert _cell_text(saved[(0, 0)]) == "Meanage"
     assert len(saved[(0, 0)]["lines"]) == 2
     assert _cell_text(saved[(0, 1)]) == "Yes"
 
 
-def test_vlm_match_uses_the_structure_band_to_choose_between_repeats() -> None:
+def test_vlm_match_uses_equal_slots_to_choose_between_repeats() -> None:
     html = "<table><tr><td>7</td><td>7</td></tr></table>"
     tokens = [_token(2, 2, 8, 8, "7"), _token(52, 2, 58, 8, "7")]
-    records = [
-        {"row": 0, "col": 0, "bbox": [0, 0, 50, 40]},
-        {"row": 0, "col": 1, "bbox": [50, 0, 100, 40]},
-    ]
-    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), records))
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
     assert saved[(0, 0)]["lines"][0]["glyphs"][0]["x0"] == pytest.approx(0.02)
     assert saved[(0, 1)]["lines"][0]["glyphs"][0]["x0"] == pytest.approx(0.52)
-    assert saved[(0, 0)]["bbox"] == pytest.approx([0.0, 0.0, 0.5, 1.0])
-
-
-def test_vlm_match_ignores_a_structure_grid_that_disagrees() -> None:
-    html = "<table><tr><td>a</td><td>b</td></tr></table>"
-    tokens = [_token(2, 2, 8, 8, "a"), _token(52, 2, 58, 8, "b")]
-    records = [{"row": 5, "col": 5, "bbox": [0, 0, 100, 40]}]
-    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), records))
-    assert set(saved) == {(0, 0), (0, 1)}
-    # The box is the ink, not the unrelated structure box.
     assert saved[(0, 0)]["bbox"] == pytest.approx([0.02, 0.05, 0.08, 0.2])
+
+
+def test_vlm_match_aligns_repeated_values_in_order_without_anchors() -> None:
+    # Every value repeats, so no row can be fitted. Rows 1 to 3 sit far above equal slots.
+    html = "<table><tr><td>q</td></tr><tr><td>q</td></tr><tr><td>q</td></tr></table>"
+    tokens = [_token(2, 2, 8, 6, "q"), _token(2, 8, 8, 12, "q"), _token(2, 14, 8, 18, "q")]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 100, 60]
+    task["page_size"] = [100, 60]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    assert [saved[(row, 0)]["bbox"][1] for row in range(3)] == pytest.approx(
+        [2 / 60, 8 / 60, 14 / 60]
+    )
+
+
+def test_vlm_match_fits_uneven_rows_from_unique_cells() -> None:
+    # Equal rows would be 20 tall. The two 5.2 values sit 6 apart in the middle one.
+    html = (
+        "<table><tr><td>Name</td><td>M. cil UAMI 2738</td></tr>"
+        "<tr><td>x1</td><td>5.2</td></tr><tr><td>x2</td><td>5.2</td></tr></table>"
+    )
+    tokens = [
+        _token(52, 2, 70, 6, "M.cil"),
+        _token(2, 8, 20, 12, "Name"),
+        _token(52, 8, 70, 12, "UAMI"),
+        _token(52, 14, 70, 18, "2738"),
+        _token(2, 24, 10, 28, "x1"),
+        _token(52, 24, 60, 28, "5.2"),
+        _token(2, 30, 10, 34, "x2"),
+        _token(52, 30, 60, 34, "5.2"),
+    ]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 100, 60]
+    task["page_size"] = [100, 60]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    assert _cell_text(saved[(0, 1)]) == "M.cilUAMI2738"
+    assert len(saved[(0, 1)]["lines"]) == 3
+    assert saved[(1, 1)]["bbox"][1] == pytest.approx(24 / 60)
+    assert saved[(2, 1)]["bbox"][1] == pytest.approx(30 / 60)
+
+
+def test_vlm_match_finds_a_wrapped_unique_header_outside_a_wrong_band() -> None:
+    # Only the header column's words are read, so the neighbour between the lines is skipped.
+    html = "<table><tr><td>Name</td><td>M. cil UAMI</td></tr></table>"
+    tokens = [
+        _token(52, 2, 70, 6, "M.cil"),
+        _token(2, 8, 20, 12, "Name"),
+        _token(52, 8, 70, 12, "UAMI"),
+    ]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert _cell_text(saved[(0, 1)]) == "M.cilUAMI"
+    assert _cell_text(saved[(0, 0)]) == "Name"
+
+
+def test_vlm_match_reads_a_header_letter_the_vision_model_put_in_the_next_cell() -> None:
+    html = "<table><tr><td>Country S</td><td>tart frequency</td></tr></table>"
+    tokens = [_token(2, 2, 40, 8, "Country"), _token(52, 2, 96, 8, "Startfrequency")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert _cell_text(saved[(0, 0)]) == "Country"
+    assert _cell_text(saved[(0, 1)]) == "tartfrequency"
+
+
+def test_vlm_match_never_cuts_a_short_value_out_of_a_longer_token() -> None:
+    html = "<table><tr><td>tart</td><td>x</td></tr></table>"
+    tokens = [_token(2, 2, 30, 8, "Start"), _token(52, 2, 58, 8, "x")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert (0, 0) not in saved
+
+
+def test_vlm_match_reads_a_superscript_digit_as_the_plain_digit() -> None:
+    html = "<table><tr><td>M<sup>3</sup>-M<sup>3</sup></td><td>CM<sub>3</sub>L</td></tr></table>"
+    tokens = [_token(2, 2, 40, 8, "M³-M³"), _token(52, 2, 80, 8, "CM₃L")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0), (0, 1)}
+
+
+def test_vlm_match_reads_a_capital_i_the_recognizer_took_for_a_lowercase_l() -> None:
+    html = "<table><tr><td>AEI</td><td>HFI</td></tr></table>"
+    tokens = [_token(2, 2, 20, 8, "AEl"), _token(52, 2, 70, 8, "HFl")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0), (0, 1)}
+
+
+def test_vlm_match_fits_rows_from_wrapped_cells_so_repeated_lines_keep_their_row() -> None:
+    html = (
+        "<table><tr><td>Name</td><td>Guild</td></tr>"
+        "<tr><td>Alpha Beta Gamma</td><td>AEI AEI AEI</td></tr>"
+        "<tr><td>Delta</td><td>AEI</td></tr>"
+        "<tr><td>Eps Zeta</td><td>AEI AEI</td></tr></table>"
+    )
+    tokens = [
+        _token(2, 2, 20, 6, "Name"),
+        _token(52, 2, 70, 6, "Guild"),
+        _token(2, 12, 20, 16, "Alpha"),
+        _token(52, 12, 70, 16, "AEI"),
+        _token(2, 18, 20, 22, "Beta"),
+        _token(52, 18, 70, 22, "AEl"),
+        _token(2, 24, 20, 28, "Gamma"),
+        _token(52, 24, 70, 28, "AEI"),
+        _token(2, 34, 20, 38, "Delta"),
+        _token(52, 34, 70, 38, "AEI"),
+        _token(2, 44, 20, 48, "Eps"),
+        _token(52, 44, 70, 48, "AEI"),
+        _token(2, 50, 20, 54, "Zeta"),
+        _token(52, 50, 70, 54, "AEl"),
+    ]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 100, 100]
+    task["page_size"] = [100, 100]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    tops = {key: [line["y0"] for line in saved[key]["lines"]] for key in [(1, 1), (2, 1), (3, 1)]}
+    assert tops[(1, 1)] == pytest.approx([0.12, 0.18, 0.24])
+    assert tops[(2, 1)] == pytest.approx([0.34])
+    assert tops[(3, 1)] == pytest.approx([0.44, 0.50])
+
+
+def test_vlm_match_drops_latex_marks_the_crop_does_not_print() -> None:
+    html = (
+        "<table><tr><td>M^2-M^2</td><td>K_{mult}</td>"
+        "<td>\\DeltaAICc</td><td>mvOUM_{prey\\_properties}</td></tr></table>"
+    )
+    tokens = [
+        _token(2, 2, 30, 8, "M2-M2"),
+        _token(40, 2, 70, 8, "Kmult"),
+        _token(80, 2, 120, 8, "\u0394AICc"),
+        _token(130, 2, 220, 8, "mvOUMprey_properties"),
+    ]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 240, 40]
+    task["page_size"] = [240, 40]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    assert set(saved) == {(0, 0), (0, 1), (0, 2), (0, 3)}
+
+
+def test_vlm_match_keeps_a_caret_the_ocr_also_printed() -> None:
+    html = "<table><tr><td>R^2(lm)</td></tr></table>"
+    tokens = [_token(2, 2, 40, 8, "R^\u00b2 (lm)")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert _cell_text(saved[(0, 0)]) == "R^\u00b2(lm)"
+
+
+def test_vlm_match_reads_a_digit_one_the_recognizer_took_for_a_letter_l() -> None:
+    html = "<table><tr><td>i1m3</td><td>11</td></tr></table>"
+    tokens = [_token(2, 2, 30, 8, "ilm3"), _token(52, 2, 70, 8, "ll")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0), (0, 1)}
+
+
+def test_vlm_match_reads_an_accented_i_as_i() -> None:
+    html = "<table><tr><td>Tail</td><td>na\u00efve</td></tr></table>"
+    tokens = [_token(2, 2, 30, 8, "Ta\u00ecl"), _token(52, 2, 90, 8, "naive")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0), (0, 1)}
+
+
+def test_snap_leaves_an_unknown_column_on_the_fitted_edge() -> None:
+    # Column 1 has no anchor, and its digits fill the gap. The white sliver beside
+    # them is not a column boundary.
+    chars = [item for i in range(8) for item in _line_chars(i, 30, 50)]
+    edges = _PATCH._bioparser_snap_to_gutters([0, 20, 40, 80], {0: (0, 10), 2: (60, 80)}, chars)
+    assert edges[1:] == [20, 40, 80]
+
+
+def test_vlm_match_folds_unicode_twins() -> None:
+    html = "<table><tr><td>5 \u00b5g</td><td>it\u2019s 10\u00ba</td></tr></table>"
+    tokens = [_token(2, 2, 30, 8, "5 \u03bcg"), _token(52, 2, 90, 8, "it's 10\u00b0")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0), (0, 1)}
+
+
+def _line_chars(token: int, x0: float, x1: float) -> list[dict[str, Any]]:
+    return [{"token": token, "x0": x0, "x1": x1}]
+
+
+def test_snap_moves_an_edge_into_the_gutter_when_a_header_hides_the_column_start() -> None:
+    # Column 1's header sits at 60 to 90 but its body text starts at 30.
+    chars = [item for i in range(10) for item in _line_chars(i, 30 + i % 3, 60)]
+    chars += _line_chars(20, 0, 20) + _line_chars(21, 60, 90)
+    edges = _PATCH._bioparser_snap_to_gutters([0, 45, 100], {0: (0, 20), 1: (60, 90)}, chars)
+    assert 20 <= edges[1] <= 30
+
+
+def test_snap_leaves_an_edge_alone_when_only_a_header_reaches_into_the_gap() -> None:
+    chars = _line_chars(0, 0, 20) + _line_chars(1, 60, 90) + _line_chars(2, 30, 50)
+    edges = _PATCH._bioparser_snap_to_gutters([0, 40, 100], {0: (0, 20), 1: (60, 90)}, chars)
+    assert edges[1] == 40
+
+
+def test_axis_edges_fit_gaps_between_known_lines() -> None:
+    edges = _PATCH._bioparser_axis_edges({0: (10, 20), 2: (60, 70)}, 3, 100)
+    assert edges == pytest.approx([0, 30, 50, 100])
+    assert _PATCH._bioparser_axis_edges({0: (10, 20)}, 4, 100) is None
 
 
 def test_vlm_match_tolerates_a_misread_character_and_skips_missing_text() -> None:
     html = "<table><tr><td>Hemoglobin</td><td>absent</td></tr></table>"
     tokens = [_token(2, 2, 40, 8, "Hemoglobln")]
-    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), None))
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
     assert set(saved) == {(0, 0)}
     assert _cell_text(saved[(0, 0)]) == "Hemoglobln"
 
@@ -320,7 +526,7 @@ def test_vlm_match_tolerates_a_misread_character_and_skips_missing_text() -> Non
 def test_vlm_match_leaves_a_rotated_crop_alone() -> None:
     task = _vlm_task("<table><tr><td>a</td></tr></table>", [_token(2, 2, 8, 8, "a")])
     task["angle"] = 90
-    assert _PATCH._bioparser_match_vlm_cells(task, None) == []
+    assert _PATCH._bioparser_match_vlm_cells(task) == []
 
 
 def test_vlm_match_lines_map_onto_the_cell_text() -> None:
@@ -328,7 +534,7 @@ def test_vlm_match_lines_map_onto_the_cell_text() -> None:
 
     html = "<table><tr><td>Age</td><td>Sex</td></tr></table>"
     tokens = [_token(2, 2, 20, 8, "Age"), _token(52, 2, 70, 8, "Sex")]
-    saved = _PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens), None)
+    saved = _PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens))
     table = table_from_html(html)
     assert table is not None
     cells = cells_with_geometry(table.cells, {(i["row"], i["col"]): i for i in saved})
@@ -384,19 +590,6 @@ def test_note_table_chars_keeps_recognizer_columns_per_line() -> None:
         assert other == {}
     finally:
         sys.path.remove(str(glyphs))
-
-
-def test_adopt_medium_prefers_slanet_when_wired_cells_sparse() -> None:
-    wireless = [{"row": i, "col": 0, "bbox": [0, i, 1, i + 1]} for i in range(10)]
-    wired = [{"row": i, "col": 0, "bbox": [0, 0, 100, 1]} for i in range(3)]
-    html, records = _PATCH._bioparser_adopt_medium_geometry(
-        wireless_html="<table/>",
-        html_code="<table-wired/>",
-        wired_cells=wired,
-        wireless_records=wireless,
-    )
-    assert html == "<table/>"
-    assert records is wireless
 
 
 def test_wireless_cells_on_task_root() -> None:

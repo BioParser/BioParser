@@ -570,7 +570,7 @@
             el.className = classes.join(" ");
             el.style.gridColumn = `${col + 1} / span ${cs}`;
             el.style.gridRow = `${row + 1} / span ${rs}`;
-            const boxNote = cell.bbox ? " · measured" : " · no bbox";
+            const boxNote = cell.bbox ? " · bbox" : " · no bbox";
             el.title = `row ${cell.row}, column ${cell.column}${boxNote}`;
             el.textContent = cell.text ?? "";
             el.addEventListener("click", (event) => {
