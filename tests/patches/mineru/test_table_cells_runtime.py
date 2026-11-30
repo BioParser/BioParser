@@ -3,6 +3,7 @@
 import importlib.util
 import logging
 import sys
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,6 +27,9 @@ _PATCH = importlib.util.module_from_spec(_SPEC)
 sys.modules["bioparser_tables"] = _PATCH
 _SPEC.loader.exec_module(_PATCH)
 _MATCH = sys.modules["bioparser_table_match"]
+
+import table_cells.hooks as table_hooks
+from patchkit.guard import clear_errors, take_errors
 
 
 def _forward(
@@ -768,3 +772,34 @@ def test_entry_points_return_no_cells_when_they_fail(
         "_bioparser_forget_native_cells",
     ):
         assert messages.count(f"patch function {name} failed") == 1
+
+
+def test_vlm_geometry_error_stays_in_the_patch(caplog: pytest.LogCaptureFixture) -> None:
+    def boom(*_args: object) -> None:
+        raise RuntimeError("crop")
+
+    window = next(
+        hook for hook in table_hooks.VLM_GEOMETRY_HOOKS if hook.path.endswith("window.py")
+    )
+    fragment = textwrap.dedent(window.new)
+    start = fragment.index("if effort")
+    fragment = fragment[start:].replace(
+        "from .tables import _apply_vlm_table_cell_geometry",
+        "_apply_vlm_table_cell_geometry = _boom",
+    )
+    namespace: dict[str, Any] = {
+        "_boom": boom,
+        "effort": "high",
+        "local_model_context": None,
+        "window_model_list": [],
+        "np_images": [],
+    }
+    exec("def _run():\n" + textwrap.indent(fragment, "    "), namespace)  # noqa: S102
+    clear_errors()
+    with caplog.at_level(logging.ERROR, logger="bioparser.patchkit"):
+        assert namespace["_run"]() == []
+    assert take_errors() == 1
+    assert any(
+        record.getMessage() == "patch function _apply_vlm_table_cell_geometry failed"
+        for record in caplog.records
+    )

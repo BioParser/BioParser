@@ -42,4 +42,4 @@ The patch adds cell boxes. These hooks also change what MinerU runs. Each one is
 
 ### A patch failure
 
-A hook entry point in either patch that raises is logged once under its function name and returns a neutral value. The parse continues. A glyph failure still returns the recognizer text, and `attach_lines` clears its saved state before it returns the document. A table failure returns no cells, and the table keeps the HTML MinerU already wrote.
+A hook entry point in either patch that raises is logged once under its function name and returns a neutral value. The parse continues. The document counts those failures on `bioparser_lines` as `errors`, including a failure from a stage MinerU runs on another thread. A glyph failure still returns the recognizer text, and `attach_lines` clears its saved state before it returns the document. A table failure returns no cells, and the table keeps the HTML MinerU already wrote. The vision cell pass is the same: a bad crop is logged and the parse moves on. The parity run treats a log line that says a patch function failed as a failure.

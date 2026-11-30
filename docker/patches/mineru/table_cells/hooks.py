@@ -340,9 +340,21 @@ def _remove_flash_ocr_table_inner_blocks(
             page_start_index=window.start,
         )
     if effort in {"high", "xhigh"}:
-        from .tables import _apply_vlm_table_cell_geometry
+        try:
+            from .tables import _apply_vlm_table_cell_geometry
 
-        _apply_vlm_table_cell_geometry(local_model_context, window_model_list, np_images)
+            _apply_vlm_table_cell_geometry(local_model_context, window_model_list, np_images)
+        except Exception:
+            import logging
+
+            from patchkit.guard import note_failure
+
+            # A bad crop or box must not fail the high or xhigh parse. The table
+            # keeps the vision HTML and gets no cell boxes.
+            note_failure()
+            logging.getLogger("bioparser.patchkit").exception(
+                "patch function _apply_vlm_table_cell_geometry failed"
+            )
     return window_model_list
 """,
     ),
