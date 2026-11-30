@@ -23,6 +23,7 @@ _NATIVE = f"{_ANALYSIS}/text/native.py"
 _CONTENT = f"{_ANALYSIS}/text/content.py"
 _OCR = f"{_ANALYSIS}/ocr.py"
 _WINDOW = f"{_ANALYSIS}/window.py"
+_OWNERSHIP = "mineru/model/runtime/ownership.py"
 _RECOGNIZER = "mineru/model/_internal/pytorchocr/infer/predict_rec.py"
 _DECODE = "mineru/model/_internal/pytorchocr/postprocess/rec_postprocess.py"
 _PADDLE = "mineru/model/ocr/pytorch_paddle.py"
@@ -762,8 +763,58 @@ WINDOW_HOOKS = (
     ),
 )
 
+# MinerU copies the context into each stage thread. The failure count has to be one
+# mutable object created here, before those threads start, or a later stage cannot see it.
+DOCUMENT_SCOPE_HOOKS = (
+    Hook(
+        _OWNERSHIP,
+        '''@contextmanager
+def runtime_document_scope() -> Iterator[None]:
+    """为整份文档保留应用模型，异步线程复制上下文时也沿用同一租约。"""
+    owner = runtime_owner.get()
+    if owner is None:
+        yield
+        return
+    owner.acquire_document()
+    lease = _RuntimeLease(owner)
+    token = _document_lease.set(lease)
+    try:
+        yield
+    finally:
+        lease.active = False
+        _document_lease.reset(token)
+        owner.release_document()
+''',
+        '''@contextmanager
+def runtime_document_scope() -> Iterator[None]:
+    """为整份文档保留应用模型，异步线程复制上下文时也沿用同一租约。"""
+    from patchkit.guard import close_document, open_document
+
+    errors = open_document()
+    owner = runtime_owner.get()
+    if owner is None:
+        try:
+            yield
+        finally:
+            close_document(errors)
+        return
+    owner.acquire_document()
+    lease = _RuntimeLease(owner)
+    token = _document_lease.set(lease)
+    try:
+        yield
+    finally:
+        lease.active = False
+        _document_lease.reset(token)
+        owner.release_document()
+        close_document(errors)
+''',
+    ),
+)
+
 HOOKS = (
-    NATIVE_HOOKS
+    DOCUMENT_SCOPE_HOOKS
+    + NATIVE_HOOKS
     + OCR_HOOKS
     + WINDOW_HOOKS
     + TABLE_CAPTION_ASM_HOOKS
@@ -778,7 +829,7 @@ FEATURE = Feature(
     source=Path(__file__).resolve().parent,
     hooks=HOOKS,
     required={
-        f"MinerU is not {MINERU_VERSION}": (_NATIVE, _CONTENT, _WINDOW),
+        f"MinerU is not {MINERU_VERSION}": (_NATIVE, _CONTENT, _WINDOW, _OWNERSHIP),
         f"DocVortex is not {DOCVORTEX_VERSION}": (
             _PAGES,
             _DOCUMENT,

@@ -1,8 +1,11 @@
 """The runtime half of the glyph patch, which the MinerU image installs next to MinerU."""
 
+import contextvars
+import copy
 import importlib.util
 import logging
 import math
+import pickle
 import sys
 import textwrap
 from pathlib import Path
@@ -77,7 +80,15 @@ def test_attach_lines_clears_state_when_storing_fails() -> None:
         def extensions(self, _value: object) -> None:
             raise RuntimeError("store failed")
 
-    glyphs._pending_native[1] = {}
+    glyphs.note_native_page_blocks(
+        1,
+        [
+            {
+                "bbox": [0.1, 0.2, 0.3, 0.4],
+                "lines": [{"glyphs": [{"t": "z"}]}],
+            }
+        ],
+    )
     glyphs._native_page.set(4)
     glyphs.start_capture()
     glyphs.note_flat(
@@ -90,8 +101,9 @@ def test_attach_lines_clears_state_when_storing_fails() -> None:
     )
     glyphs.attach_lines(_Document())
     assert glyphs._captured.get() is None
-    assert glyphs._pending_native == {}
     assert glyphs._native_page.get() is None
+    glyphs.set_native_page(1)
+    assert glyphs._pending_lines_for_block({"bbox": [0.1, 0.2, 0.3, 0.4]}) is None
 
 
 def test_char_box_rejects_unusable_characters() -> None:
@@ -296,11 +308,20 @@ def test_private_glyph_lines_use_members_when_the_block_has_no_public_lines() ->
 
 
 def test_glyph_blocks_match_native_lines_by_bbox() -> None:
-    glyphs._pending_native[3] = {
-        (0.063, 0.249, 0.875, 0.257): [
-            {"bbox": [0.063, 0.249, 0.875, 0.257], "glyphs": [{"t": "a", "x0": 0.07, "x1": 0.08}]}
-        ]
-    }
+    glyphs.note_native_page_blocks(
+        3,
+        [
+            {
+                "bbox": [0.063, 0.249, 0.875, 0.257],
+                "lines": [
+                    {
+                        "bbox": [0.063, 0.249, 0.875, 0.257],
+                        "glyphs": [{"t": "a", "x0": 0.07, "x1": 0.08}],
+                    }
+                ],
+            }
+        ],
+    )
     glyphs.set_native_page(3)
     glyphs.start_capture()
     glyphs.note_flat(
@@ -533,6 +554,62 @@ def test_onnx_recognizer_stores_a_word_box_and_still_returns_a_pair() -> None:
     assert (text, score) == ("ab", 0.91)
     assert len(word_box) == 2
     assert word_box.columns[1] == [1.0, 4.0]
+
+
+def test_recognition_copy_and_pickle_keep_columns() -> None:
+    # The image installs this file as a real module. Pickle looks it up by name.
+    sys.modules["bioparser_glyphs"] = glyphs
+    original = glyphs.Recognition("ab", 0.9, [2, [1.0, 4.0]])
+    try:
+        pickled = pickle.loads(pickle.dumps(original))
+    finally:
+        sys.modules.pop("bioparser_glyphs", None)
+    clones = (
+        copy.copy(original),
+        copy.deepcopy(original),
+        pickled,
+    )
+    for clone in clones:
+        assert clone == ("ab", 0.9)
+        assert clone.columns == [2, [1.0, 4.0]]
+    clones[1].columns[1][0] = 9.0
+    assert original.columns is not None
+    assert original.columns[1][0] == 1.0
+
+
+def test_pending_native_lines_stay_on_their_own_document() -> None:
+    """Two parses in one process must not clear each other's native lines."""
+
+    def remember(letter: str) -> None:
+        glyphs.note_native_page_blocks(
+            1,
+            [
+                {
+                    "bbox": [0.1, 0.2, 0.3, 0.4],
+                    "lines": [{"glyphs": [{"t": letter}]}],
+                }
+            ],
+        )
+
+    def letter_on_page() -> str | None:
+        glyphs.start_capture()
+        glyphs.set_native_page(1)
+        lines = glyphs._pending_lines_for_block({"bbox": [0.1, 0.2, 0.3, 0.4]})
+        if not isinstance(lines, list) or not lines:
+            return None
+        glyphs_on_line = lines[0].get("glyphs")
+        if not isinstance(glyphs_on_line, list) or not glyphs_on_line:
+            return None
+        text = glyphs_on_line[0].get("t")
+        return text if isinstance(text, str) else None
+
+    first = contextvars.Context()
+    second = contextvars.Context()
+    first.run(lambda: remember("a"))
+    second.run(lambda: remember("b"))
+    first.run(lambda: glyphs.attach_lines(SimpleNamespace(extensions={})))
+    assert second.run(letter_on_page) == "b"
+    second.run(lambda: glyphs.attach_lines(SimpleNamespace(extensions={})))
 
 
 def test_detection_ocr_reads_text_and_score_from_a_word_box() -> None:

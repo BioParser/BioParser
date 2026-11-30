@@ -25,7 +25,8 @@ The data flow, in the order the pinned packages run:
 ``extensions.bioparser_lines`` is version 1. ``pages`` is a list of ``{"page_idx", "blocks"}``.
 A block is ``{"index", "lines"}`` and a line is ``{"y0", "y1", "glyphs"}``. A glyph is
 ``{"t", "x0", "x1"}``. A formula span has ``"t": ""``, its own ``y0`` and ``y1``, and
-optional ``"latex"``. Coordinates are fractions of the page.
+optional ``"latex"``. Coordinates are fractions of the page. When a patch function
+fails during the parse, ``errors`` is how many times that happened.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from contextvars import ContextVar
 from itertools import pairwise
 from typing import Any, Self
 
-from patchkit.guard import empty, isolated, nothing
+from patchkit.guard import clear_errors, empty, isolated, nothing, take_errors
 
 Box = tuple[float, float, float, float]
 Glyph = dict[str, object]
@@ -306,6 +307,11 @@ class Recognition(tuple[Any, Any]):
         result.columns = columns
         return result
 
+    def __reduce__(self) -> tuple[type[Self], tuple[object, object, list[object] | None]]:
+        # copy and pickle rebuild a tuple with one argument. That misses ``score``
+        # and drops ``columns``. Hand back the three this class was built with.
+        return (self.__class__, (self[0], self[1], self.columns))
+
 
 def _plain_pair(text: object, score: object, _columns: object = None) -> tuple[object, object]:
     return (text, score)
@@ -548,8 +554,9 @@ def tagged_lines(chars: object, page_size: object) -> list[dict[str, object]]:
 
 _captured: ContextVar[dict[str, Any] | None] = ContextVar("bioparser_lines", default=None)
 _native_page: ContextVar[int | None] = ContextVar("bioparser_native_page", default=None)
-# Measured lines keyed by unit bbox, filled at native page finalize before ModelJson drops them.
-_pending_native: dict[int, dict[tuple[float, float, float, float], list[dict[str, object]]]] = {}
+# Measured native lines live on the captured document. The sync parse runs analysis
+# and DocVortex in one thread, so the note and the lookup see the same document.
+# The async high and xhigh path does not note native lines.
 
 
 def _bbox_key(bbox: object) -> tuple[float, float, float, float] | None:
@@ -567,6 +574,28 @@ def set_native_page(page_index: int | None) -> None:
     _native_page.set(page_index)
 
 
+def _document() -> dict[str, Any]:
+    """The capture for this parse. Native lines can arrive before DocVortex opens it."""
+    captured = _captured.get()
+    if isinstance(captured, dict):
+        return captured
+    captured = {"version": 1, "pages": []}
+    _captured.set(captured)
+    return captured
+
+
+def _pending_native() -> dict[
+    int, dict[tuple[float, float, float, float], list[dict[str, object]]]
+]:
+    document = _document()
+    pending = document.get("_pending_native")
+    if isinstance(pending, dict):
+        return pending
+    pending = {}
+    document["_pending_native"] = pending
+    return pending
+
+
 @isolated(nothing)
 def note_native_page_blocks(page_index: int, blocks: list[dict[str, Any]]) -> None:
     """Remember measured ``lines`` from native output while the block still carries them."""
@@ -581,24 +610,38 @@ def note_native_page_blocks(page_index: int, blocks: list[dict[str, Any]]) -> No
         if key is not None:
             stored[key] = lines
     if stored:
-        _pending_native[page_index] = stored
+        _pending_native()[page_index] = stored
 
 
 def _pending_lines_for_block(block: dict[str, Any]) -> list[dict[str, object]] | None:
     page_index = _native_page.get()
-    if page_index is None:
+    captured = _captured.get()
+    if page_index is None or not isinstance(captured, dict):
+        return None
+    pending = captured.get("_pending_native")
+    if not isinstance(pending, dict):
         return None
     key = _bbox_key(block.get("bbox"))
     if key is None:
         return None
-    lines = _pending_native.get(page_index, {}).get(key)
+    lines = pending.get(page_index, {}).get(key)
     return lines if isinstance(lines, list) else None
+
+
+def _published_lines(captured: dict[str, Any]) -> dict[str, Any]:
+    """The extension a caller stores. Native lookup state stays off it."""
+    return {key: value for key, value in captured.items() if key != "_pending_native"}
 
 
 @isolated(nothing)
 def start_capture() -> None:
     """Begin a document. Called when DocVortex starts to build its pages."""
-    _captured.set({"version": 1, "pages": []})
+    current = _captured.get()
+    pending = current.get("_pending_native") if isinstance(current, dict) else None
+    fresh: dict[str, Any] = {"version": 1, "pages": []}
+    if isinstance(pending, dict) and pending:
+        fresh["_pending_native"] = pending
+    _captured.set(fresh)
 
 
 def _flatten_block_tree(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -752,10 +795,23 @@ def attach_lines(middle_json: Any) -> Any:
     try:
         captured = _captured.get()
         if isinstance(captured, dict) and captured.get("pages"):
-            middle_json.extensions = {**middle_json.extensions, "bioparser_lines": captured}
+            published = _published_lines(captured)
+            middle_json.extensions = {**middle_json.extensions, "bioparser_lines": published}
+            errors = take_errors()
+            if errors:
+                published["errors"] = errors
+                middle_json.extensions = {**middle_json.extensions, "bioparser_lines": published}
+        else:
+            errors = take_errors()
+            if errors:
+                # No lines, but a patch failed. The count is the only sign in the output.
+                middle_json.extensions = {
+                    **middle_json.extensions,
+                    "bioparser_lines": {"version": 1, "pages": [], "errors": errors},
+                }
         return middle_json
     finally:
         # Nothing from this document may reach the next one, even when storing fails.
+        clear_errors()
         _captured.set(None)
-        _pending_native.clear()
         _native_page.set(None)

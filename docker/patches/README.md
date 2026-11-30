@@ -31,4 +31,4 @@ The patch adds character boxes. These hooks also change what MinerU runs. Each o
 
 ### A patch failure
 
-A hook entry point that raises is logged once under its function name and returns a neutral value. The parse continues. `scaled_column_count` returns the column count it was given, so the recognizer still returns its text. `attach_lines` clears its saved state before it returns the document.
+A hook entry point that raises is logged once under its function name and returns a neutral value. The parse continues. The document counts those failures on `bioparser_lines` as `errors`, including a failure from a stage MinerU runs on another thread. `scaled_column_count` returns the column count it was given, so the recognizer still returns its text. `attach_lines` clears its saved state before it returns the document. The parity run treats a log line that says a patch function failed as a failure.
