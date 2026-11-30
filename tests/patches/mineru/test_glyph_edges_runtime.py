@@ -37,6 +37,27 @@ def test_char_box_rejects_unusable_characters() -> None:
         assert glyphs.char_box(bad) is None
 
 
+def test_attach_rebuilt_span_chars_adds_boxes_without_touching_text() -> None:
+    first = SimpleNamespace(content="ab", metadata={"chars": []})
+    second = SimpleNamespace(content="c", metadata={"chars": []})
+    chars = [{"char": "a"}, {"char": "b"}, {"char": "c"}]
+    glyphs.attach_rebuilt_span_chars([first, second], chars, [0, 0, 1])
+    assert first.metadata["chars"] == [{"char": "a"}, {"char": "b"}]
+    assert second.metadata["chars"] == [{"char": "c"}]
+    assert first.content == "ab"
+
+
+def test_attach_rebuilt_span_chars_ignores_a_short_or_missing_assignment() -> None:
+    span = SimpleNamespace(content="ab", metadata={"chars": []})
+    chars = [{"char": "a"}, {"char": "b"}]
+    glyphs.attach_rebuilt_span_chars([span], chars, [0])
+    glyphs.attach_rebuilt_span_chars([span], chars, None)
+    assert span.metadata["chars"] == []
+    glyphs.attach_rebuilt_span_chars([span], chars, [True, 0])
+    assert span.metadata["chars"] == [{"char": "b"}]
+    assert span.content == "ab"
+
+
 def test_keep_span_glyphs_copies_valid_characters_only() -> None:
     span = SimpleNamespace(
         metadata={"chars": [{"char": "a", "bbox": [0, 0, 1, 1]}, {"char": "", "bbox": []}, 7]}

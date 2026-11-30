@@ -63,7 +63,8 @@ def _assert_rewritten(site: Path) -> None:
     second_delete = native.index('del span.metadata["chars"]', first_delete + 1)
     assert native.index("keep_span_glyphs(span)") < first_delete
     assert native.index("keep_span_glyphs(span)", first_delete) < second_delete
-    assert "if native_contents is None else []" not in native
+    assert "if native_contents is None else []" in native
+    assert "attach_rebuilt_span_chars" in native
     assert _text(site, _PATCH._MERGING).count("merged.bioparser_glyphs") == 3
     content = _text(site, _PATCH._CONTENT)
     assert "BlockType.PAGE_FOOTNOTE}" in content

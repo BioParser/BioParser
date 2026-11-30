@@ -75,6 +75,33 @@ def keep_span_glyphs(span: Any) -> None:
         metadata["bioparser_glyphs"] = glyphs
 
 
+def attach_rebuilt_span_chars(spans: object, chars: object, assignments: object) -> None:
+    """Put character boxes on spans whose text Rust already rebuilt.
+
+    The public text stays that rebuilt string. A missing or short assignment
+    adds nothing, so the Python matcher never runs for these spans.
+    """
+    if (
+        not isinstance(spans, list)
+        or not isinstance(chars, list)
+        or not isinstance(assignments, list)
+    ):
+        return
+    if len(assignments) != len(chars):
+        return
+    for char, span_index in zip(chars, assignments, strict=True):
+        if not isinstance(span_index, int) or isinstance(span_index, bool):
+            continue
+        if not 0 <= span_index < len(spans):
+            continue
+        metadata = getattr(spans[span_index], "metadata", None)
+        if not isinstance(metadata, dict):
+            continue
+        stored = metadata.get("chars")
+        if isinstance(stored, list):
+            stored.append(char)
+
+
 def char_edges(chars: object, to_unit: Normalizer) -> list[Glyph]:
     """Horizontal edges of a DocVortex line's characters. The next step clears ``chars``."""
     glyphs: list[Glyph] = []

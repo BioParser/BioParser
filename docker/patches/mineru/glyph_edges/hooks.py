@@ -73,12 +73,21 @@ NATIVE_HOOKS = (
             del span.metadata["chars"]
 """,
     ),
-    # The assigner skipped spans when MinerU rebuilt the text without character boxes.
+    # Rust already rebuilt the span text, so MinerU skips character assignment and
+    # the spans have no boxes. Attach the same assignment for highlights only.
+    # The original line stays, so a missing assignment still does not fall through
+    # to the Python matcher.
     Hook(
         _NATIVE,
         """    assigned_span_indices = _owned_span_assignments(_native_text, spans, median_span_height) if native_contents is None else []
 """,
-        """    assigned_span_indices = _owned_span_assignments(_native_text, spans, median_span_height)
+        """    assigned_span_indices = _owned_span_assignments(_native_text, spans, median_span_height) if native_contents is None else []
+    if native_contents is not None:
+        bioparser_glyphs.attach_rebuilt_span_chars(
+            spans,
+            all_chars,
+            _owned_span_assignments(_native_text, spans, median_span_height),
+        )
 """,
     ),
     # The line builder runs after the delete. It reads the saved glyphs off each span.
