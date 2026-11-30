@@ -22,7 +22,11 @@ _RUNTIME = (
 )
 _SPEC = importlib.util.spec_from_file_location("bioparser_tables", _RUNTIME)
 assert _SPEC is not None and _SPEC.loader is not None
-sys.path[:0] = [str(_RUNTIME.parent), str(_RUNTIME.parents[2])]
+sys.path[:0] = [
+    str(_RUNTIME.parent),
+    str(_RUNTIME.parents[1]),
+    str(_RUNTIME.parents[2]),
+]
 _PATCH = importlib.util.module_from_spec(_SPEC)
 sys.modules["bioparser_tables"] = _PATCH
 _SPEC.loader.exec_module(_PATCH)
