@@ -452,82 +452,51 @@ def _hook_source(marker: str) -> str:
     return textwrap.dedent(found[0])
 
 
-def test_word_box_callers_do_not_unpack_a_pair() -> None:
-    """A 3-tuple cannot be unpacked into text and score. Callers index the first two items."""
-    pair = (
-        textwrap.dedent(
-            """
-        text, score = rec_result
-        text, score = rec_res[i]
-        text, score = rec_item
-        _text, score = rec_result
-        ocr_text, ocr_score = ocr_res
-        ocr_text, ocr_score = ocr_result
-        ocr_text, _ = ocr_result
-        ocr_text, ocr_score = ocr_result_list[index]
-        """
-        )
-        .strip()
-        .splitlines()
+def test_recognition_unpacks_as_text_and_score() -> None:
+    item = glyphs.recognition("Hi", 0.9, [4.0, [1.0, 2.0]])
+    text, score = item
+    assert (text, score) == ("Hi", 0.9)
+    assert len(item) == 2
+    assert item.columns == [4.0, [1.0, 2.0]]
+    assert isinstance(item, tuple)
+
+
+def test_recognizer_repairs_a_nan_score_without_dropping_columns() -> None:
+    rec_res = [
+        glyphs.recognition("a", float("nan"), [8.0, [1.5]]),
+        glyphs.recognition("b", 0.4, [3.0, [0.2]]),
+    ]
+    exec(  # noqa: S102
+        _hook_source("replace_score"),
+        {"math": math, "bioparser_glyphs": glyphs, "rec_res": rec_res},
     )
-    for hook in glyph_hooks.OCR_HOOKS:
-        for line in hook.new.splitlines():
-            assert line.strip() not in pair, hook.path
+    repaired: Any
+    kept: Any
+    repaired, kept = rec_res
+    assert (repaired[0], repaired[1]) == ("a", 0.0)
+    assert repaired.columns == [8.0, [1.5]]
+    assert (kept[0], kept[1]) == ("b", 0.4)
+    assert kept.columns == [3.0, [0.2]]
 
 
-def test_recognizer_keeps_the_word_box_when_the_score_is_nan() -> None:
-    rec_res = [("a", float("nan"), [8.0, [1.5]]), ("b", 0.4, [3.0, [0.2]])]
-    exec(_hook_source("*item[2:]"), {"math": math, "rec_res": rec_res})  # noqa: S102
-    assert rec_res[0] == ("a", 0.0, [8.0, [1.5]])
-    assert rec_res[1] == ("b", 0.4, [3.0, [0.2]])
-
-
-def test_table_cell_ocr_reads_text_and_score_from_a_word_box() -> None:
-    row = (0, [0, 0, 1, 1], ("cell", 0.8, [4.0, [1.0]]))
-    namespace: dict[str, Any] = {"img_crop_info_list": [row]}
-    exec(_hook_source("处理ocr结果"), namespace)  # noqa: S102
-    assert namespace["ocr_text"] == "cell"
-    assert namespace["ocr_score"] == 0.8
-
-
-def test_table_orientation_reads_text_and_score_from_a_word_box() -> None:
-    source = "found = []\nfor rec_item in items:\n" + textwrap.indent(
-        _hook_source("rec_item[0], rec_item[1]"), "    "
-    )
-    source += (
-        "    text = str(text)\n"
-        "    if not text.strip():\n"
-        "        continue\n"
-        "    found.append((text, float(score)))\n"
-    )
-    namespace: dict[str, Any] = {"items": [(), ("", 0.2), ("Hi", 0.9, [2.0, [0.1]])]}
-    exec(source, namespace)  # noqa: S102
-    assert namespace["found"] == [("Hi", 0.9)]
-
-
-def test_formula_ocr_reads_the_text_from_a_word_box() -> None:
+def test_column_scaling_updates_the_attached_columns() -> None:
+    item = glyphs.recognition("a", 0.5, [100.0, [1.0]])
     namespace: dict[str, Any] = {
-        "ocr_result": ("x^2", 0.3, [1.0, []]),
-        "_normalize_medium_content": lambda text: text,
+        "return_word_box": True,
+        "text": [item],
+        "kwargs": {
+            "wh_ratio_list": [1.0],
+            "max_wh_ratio": 2.0,
+            "rec_image_shape": None,
+            "limited_min_width": None,
+            "limited_max_width": None,
+        },
+        "bioparser_glyphs": glyphs,
     }
-    exec(_hook_source("ocr_text = ocr_result[0]"), namespace)  # noqa: S102
-    assert namespace["normalized_text"] == "x^2"
-
-
-def test_paddle_ocr_keeps_a_word_box_that_passes_the_score() -> None:
-    kept = ("kept", 0.9, [6.0, [1.0]])
-    source = _hook_source("if score >= self.drop_score:") + (
-        "        filter_boxes.append(box)\n        filter_rec_res.append(rec_result)\n"
-    )
-    namespace: dict[str, Any] = {
-        "self": SimpleNamespace(drop_score=0.5),
-        "dt_boxes": [[0, 0, 1, 1], [1, 1, 2, 2]],
-        "rec_res": [kept, ("drop", 0.1, [1.0, []])],
-        "filter_boxes": [],
-        "filter_rec_res": [],
-    }
-    exec(source, namespace)  # noqa: S102
-    assert namespace["filter_rec_res"] == [kept]
+    exec(_hook_source("scale_recognition_columns"), namespace)  # noqa: S102
+    assert item.columns is not None
+    assert item.columns[0] != 100.0
+    assert item.columns[1] == [1.0]
 
 
 def test_onnx_recognizer_stores_a_word_box_and_still_returns_a_pair() -> None:
@@ -559,23 +528,22 @@ def test_onnx_recognizer_stores_a_word_box_and_still_returns_a_pair() -> None:
     pair = stored(False)
     assert pair == ("ab", 0.91)
     word_box = stored(True)
-    assert isinstance(word_box, tuple)
-    assert word_box[0] == "ab"
-    assert word_box[1] == 0.91
-    assert isinstance(word_box[2], list)
-    assert word_box[2][1] == [1.0, 4.0]
+    assert isinstance(word_box, glyphs.Recognition)
+    text, score = word_box
+    assert (text, score) == ("ab", 0.91)
+    assert len(word_box) == 2
+    assert word_box.columns[1] == [1.0, 4.0]
 
 
 def test_detection_ocr_reads_text_and_score_from_a_word_box() -> None:
     block: dict[str, Any] = {"bbox": [0.0, 0.0, 100.0, 20.0]}
     namespace: dict[str, Any] = {
         "need_ocr_list": [(None, block)],
-        "ocr_result_list": [("Hi", 0.876, [10.0, [1.0, 5.0]])],
+        "ocr_result_list": [glyphs.recognition("Hi", 0.876, [10.0, [1.0, 5.0]])],
         "bioparser_glyphs": glyphs,
-        "TEXT_REC_ROTATE_RATIO": 1.5,
         "items_to_remove": [],
     }
-    exec(_hook_source("ocr_result[0], ocr_result[1]"), namespace)  # noqa: S102
+    exec(_hook_source('getattr(ocr_result, "columns"'), namespace)  # noqa: S102
     assert block["text"] == "Hi"
     assert block["score"] == 0.876
     assert block["bioparser_chars"][0]["char"] == "H"

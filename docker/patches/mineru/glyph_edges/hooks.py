@@ -22,14 +22,11 @@ _ANALYSIS = "mineru/backend/analysis/pdf"
 _NATIVE = f"{_ANALYSIS}/text/native.py"
 _CONTENT = f"{_ANALYSIS}/text/content.py"
 _OCR = f"{_ANALYSIS}/ocr.py"
-_FORMULAS = f"{_ANALYSIS}/formulas.py"
 _WINDOW = f"{_ANALYSIS}/window.py"
 _RECOGNIZER = "mineru/model/_internal/pytorchocr/infer/predict_rec.py"
 _DECODE = "mineru/model/_internal/pytorchocr/postprocess/rec_postprocess.py"
 _PADDLE = "mineru/model/ocr/pytorch_paddle.py"
 _ONNX = "mineru/model/ocr/pp_ocr_v6_onnx.py"
-_UNET = "mineru/model/table/rec/unet_table/main.py"
-_TABLE_ORI = "mineru/model/table/cls/mineru_table_ori_cls.py"
 
 _PAGES = "docvortex/postprocess/pages.py"
 _DOCUMENT = "docvortex/postprocess/document.py"
@@ -150,8 +147,8 @@ NATIVE_HOOKS = (
 # -- 2. OCR: keep the recognizer's columns and place each character along the box --------
 #
 # Flash OCR has no character list from the detector, but the recognizer already has a
-# column for each character. The recognizer returns ``(text, score, [columns, centers])``
-# once ``return_word_box`` is on, so the callers that unpack two values take two items.
+# column for each character. The result stays a ``(text, score)`` tuple. The columns
+# hang on ``columns``, so the callers that unpack the pair stay as MinerU wrote them.
 
 OCR_HOOKS = (
     # Recognizer: return the column count and centers next to text and score.
@@ -185,7 +182,9 @@ OCR_HOOKS = (
                 # 如果没有提供概率或最终结果为空，则默认置信度为1.0
                 mean_conf = 1.0
             if return_word_box:
-                result_list.append((text, mean_conf, [column_count, centers]))
+                result_list.append(
+                    bioparser_glyphs.recognition(text, mean_conf, [column_count, centers])
+                )
             else:
                 result_list.append((text, mean_conf))
 """,
@@ -201,8 +200,8 @@ OCR_HOOKS = (
 """,
         """        if return_word_box:
             for rec_idx, rec in enumerate(text):
-                rec[2][0] = bioparser_glyphs.scaled_column_count(
-                    rec[2][0],
+                bioparser_glyphs.scale_recognition_columns(
+                    rec,
                     kwargs["wh_ratio_list"][rec_idx],
                     kwargs["max_wh_ratio"],
                     kwargs.get("rec_image_shape"),
@@ -249,10 +248,9 @@ OCR_HOOKS = (
                 rec_res[i] = (text, 0.0)
 """,
         """        for i in range(len(rec_res)):
-            item = rec_res[i]
-            score = item[1]
+            text, score = rec_res[i]
             if isinstance(score, float) and math.isnan(score):
-                rec_res[i] = (item[0], 0.0, *item[2:])
+                rec_res[i] = bioparser_glyphs.replace_score(rec_res[i], 0.0)
 """,
     ),
     Hook(
@@ -284,17 +282,6 @@ OCR_HOOKS = (
 """,
     ),
     Hook(
-        _PADDLE,
-        """        for box, rec_result in zip(dt_boxes, rec_res):
-            text, score = rec_result
-            if score >= self.drop_score:
-""",
-        """        for box, rec_result in zip(dt_boxes, rec_res):
-            score = rec_result[1]
-            if score >= self.drop_score:
-""",
-    ),
-    Hook(
         _ONNX,
         """        rec_res, _elapse = self.text_recognizer(img_crop_list)
 
@@ -306,7 +293,7 @@ OCR_HOOKS = (
 
         filter_boxes, filter_rec_res = [], []
         for box, rec_result in zip(dt_boxes, rec_res):
-            score = rec_result[1]
+            _text, score = rec_result
 """,
     ),
     # The ONNX recognizer decodes in its own class.
@@ -373,7 +360,9 @@ OCR_HOOKS = (
                             max_wh_ratio,
                             (self.img_c, self.img_h, self.img_w),
                         )
-                        rec_res[idx] = (text, conf, [column_count, centers])
+                        rec_res[idx] = bioparser_glyphs.recognition(
+                            text, conf, [column_count, centers]
+                        )
                     else:
                         text, conf = decoded
                         rec_res[idx] = (text, conf)
@@ -397,39 +386,8 @@ OCR_HOOKS = (
                     )
 """,
     ),
-    # Callers that unpacked ``(text, score)`` now read the first two items.
-    Hook(
-        _FORMULAS,
-        """        ocr_text, _ = ocr_result
-        normalized_text = _normalize_medium_content(ocr_text)
-""",
-        """        ocr_text = ocr_result[0]
-        normalized_text = _normalize_medium_content(ocr_text)
-""",
-    ),
-    Hook(
-        _UNET,
-        """            for i, box, ocr_res in img_crop_info_list:
-                # 处理ocr结果
-                ocr_text, ocr_score = ocr_res
-""",
-        """            for i, box, ocr_res in img_crop_info_list:
-                # 处理ocr结果
-                ocr_text, ocr_score = ocr_res[0], ocr_res[1]
-""",
-    ),
-    Hook(
-        _TABLE_ORI,
-        """            if not rec_item or len(rec_item) < 2:
-                continue
-            text, score = rec_item
-""",
-        """            if not rec_item or len(rec_item) < 2:
-                continue
-            text, score = rec_item[0], rec_item[1]
-""",
-    ),
     # Recognized text in a span: place the characters on the span's own box.
+    # The unpack stays. The columns ride on the result.
     Hook(
         _CONTENT,
         """    for span, ocr_res in zip(need_ocr_spans, ocr_res_list):
@@ -440,27 +398,19 @@ OCR_HOOKS = (
             _clear_post_ocr_fallback(span)
 """,
         """    for span, ocr_res in zip(need_ocr_spans, ocr_res_list):
-        ocr_text, ocr_score = ocr_res[0], ocr_res[1]
+        ocr_text, ocr_score = ocr_res
         if ocr_score > OcrConfidence.min_confidence:
             span.content = ocr_text
             span.score = float(f"{ocr_score:.3f}")
-            info = ocr_res[2] if len(ocr_res) > 2 else None
-            from .....model.ocr.image import TEXT_REC_ROTATE_RATIO
-
-            chars = bioparser_glyphs.ocr_chars(ocr_text, info, span.bbox, TEXT_REC_ROTATE_RATIO)
+            chars = bioparser_glyphs.ocr_chars(
+                ocr_text, getattr(ocr_res, "columns", None), span.bbox
+            )
             if chars is not None:
                 span.metadata["bioparser_glyphs"] = chars
             _clear_post_ocr_fallback(span)
 """,
     ),
     # Recognized text on a detection box: place the characters, pass them on as a sidecar.
-    Hook(
-        _OCR,
-        """from ....model.ocr.image import mask_formula_regions_for_ocr_det, rgb_to_bgr
-""",
-        """from ....model.ocr.image import TEXT_REC_ROTATE_RATIO, mask_formula_regions_for_ocr_det, rgb_to_bgr
-""",
-    ),
     Hook(
         _OCR,
         """    items_to_remove = []
@@ -472,12 +422,11 @@ OCR_HOOKS = (
         """    items_to_remove = []
     for index, (page_ocr_res_list, need_ocr_res) in enumerate(need_ocr_list):
         ocr_result = ocr_result_list[index]
-        ocr_text, ocr_score = ocr_result[0], ocr_result[1]
+        ocr_text, ocr_score = ocr_result
         need_ocr_res["text"] = ocr_text
         need_ocr_res["score"] = float(f"{ocr_score:.3f}")
-        info = ocr_result[2] if len(ocr_result) > 2 else None
         chars = bioparser_glyphs.ocr_chars(
-            ocr_text, info, need_ocr_res.get("bbox"), TEXT_REC_ROTATE_RATIO
+            ocr_text, getattr(ocr_result, "columns", None), need_ocr_res.get("bbox")
         )
         if chars is not None:
             need_ocr_res["bioparser_chars"] = chars

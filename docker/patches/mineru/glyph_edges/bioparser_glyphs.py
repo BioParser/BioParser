@@ -9,9 +9,10 @@ The data flow, in the order the pinned packages run:
 
 1. Native PDF text. ``keep_span_glyphs`` copies each character box onto the span
    before MinerU deletes ``chars``. ``char_edges`` does the same on a DocVortex line.
-2. OCR. The recognizer returns a column count and one column per character.
-   ``column_centers`` turns the columns into per-character centers, and ``ocr_chars``
-   places them along the detection box.
+2. OCR. ``recognition`` is a tuple of ``(text, score)`` with the column count and
+   the per-character centers on ``columns``. Callers that unpack the pair never see
+   them. ``column_centers`` turns the columns into per-character centers, and
+   ``ocr_chars`` places them along the detection box.
 3. Tagged PDF text. ``tagged_lines`` groups tagged characters into visual lines.
 4. Lines per block. ``line_glyphs`` and ``output_lines`` put glyph edges next to each
    line box. Those edges live on the private ``_lines`` field, so public ``lines``
@@ -33,7 +34,7 @@ import math
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from itertools import pairwise
-from typing import Any
+from typing import Any, Self
 
 from patchkit.guard import empty, isolated, nothing
 
@@ -289,6 +290,64 @@ def _unscaled_column_count(column_count: object, *_args: object, **_kwargs: obje
     if isinstance(column_count, bool) or not isinstance(column_count, (int, float)):
         return 0.0
     return float(column_count)
+
+
+class Recognition(tuple[Any, Any]):
+    """Recognizer output that unpacks as ``(text, score)``.
+
+    ``columns`` is ``[column_count, centers]``. A caller that only unpacks the pair
+    keeps the text and the score MinerU already used.
+    """
+
+    columns: list[object] | None
+
+    def __new__(cls, text: object, score: object, columns: list[object] | None = None) -> Self:
+        result = super().__new__(cls, (text, score))
+        result.columns = columns
+        return result
+
+
+def _plain_pair(text: object, score: object, _columns: object = None) -> tuple[object, object]:
+    return (text, score)
+
+
+@isolated(_plain_pair)
+def recognition(text: object, score: object, columns: list[object] | None = None) -> Recognition:
+    """The recognizer result, with character columns attached when MinerU measured any."""
+    return Recognition(text, score, columns)
+
+
+def _same_item(item: object, _score: object) -> object:
+    return item
+
+
+@isolated(_same_item)
+def replace_score(item: object, score: float) -> tuple[Any, Any]:
+    """The same result with a new score. Columns stay on it."""
+    if not isinstance(item, tuple) or len(item) < 1:
+        return (item, score)
+    columns = getattr(item, "columns", None)
+    if isinstance(columns, list):
+        return Recognition(item[0], score, columns)
+    return (item[0], score)
+
+
+@isolated(nothing)
+def scale_recognition_columns(
+    item: object,
+    wh_ratio: float,
+    max_wh_ratio: float,
+    image_shape: Sequence[float] | None = None,
+    min_width: int | None = None,
+    max_width: int | None = None,
+) -> None:
+    """Remove the recognizer's right padding from a result that carries columns."""
+    columns = getattr(item, "columns", None)
+    if not isinstance(columns, list) or not columns:
+        return
+    columns[0] = scaled_column_count(
+        float(columns[0]), wh_ratio, max_wh_ratio, image_shape, min_width, max_width
+    )
 
 
 @isolated(_unscaled_column_count)
