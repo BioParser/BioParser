@@ -32,4 +32,14 @@ The patch adds character boxes. These hooks also change what MinerU runs. Each o
 
 ### A patch failure
 
-A hook entry point that raises is logged once under its function name and returns a neutral value. The parse continues. The document counts those failures on `bioparser_lines` as `errors`, including a failure from a stage MinerU runs on another thread. `scaled_column_count` returns the column count it was given, so the recognizer still returns its text. `attach_lines` clears its saved state before it returns the document. The parity run treats a log line that says a patch function failed as a failure.
+A hook entry point that raises is logged once under its function name and returns a neutral value. The parse continues. `scaled_column_count` returns the column count it was given, so the recognizer still returns its text. `attach_lines` clears its saved state before it returns the document.
+
+### What table_cells changes on purpose
+
+The patch adds cell boxes. These hooks also change what MinerU runs. Each one is deliberate.
+
+**Table OCR resolution.** MinerU shrinks a table crop until its long side is 960. The patch leaves table OCR crops as large as 4000, so a wide table of small digits is read from a larger image. That is what made dense tables agree more closely with the vision model. Body text OCR and the orientation model stay at 960. Table HTML can differ. The parity run will list those differences on their own, and it will measure the extra OCR. It has not been run yet.
+
+**Native tables.** MinerU skips a table that already has HTML. The patch still OCRs that crop and reads the cell boxes from it. The structure models do not run, and the HTML stays. The extra cost is that OCR.
+
+**Standard and advanced.** The vision model returns the table as HTML and no cell boxes. A second pass OCRs the crop and reads each cell from it. The vision HTML stays, and no structure model runs on that pass. The parity run will measure the pass.
