@@ -19,13 +19,13 @@ sys.path[:0] = [str(_PATCHES / "mineru"), str(_PATCHES)]
 
 import glyph_edges.hooks as _GLYPH_PATCH
 import table_cells.hooks as _TABLE_PATCH
-from patchkit.hooks import apply_feature
+from patchkit.hooks import Feature, apply_feature
 
 pytestmark = pytest.mark.network
 
 _GLYPH = _GLYPH_PATCH.FEATURE
 _TABLE = _TABLE_PATCH.FEATURE
-_RUNTIME = _TABLE.module
+_RUNTIME = _TABLE.modules[0]
 
 _WHEEL_ANCHORS: tuple[tuple[str, str], ...] = tuple(
     (hook.path, hook.old) for hook in _TABLE.hooks if hook.path != _TABLE_PATCH._GLYPHS
@@ -61,7 +61,7 @@ def _install(tmp_path: Path, sources: Path) -> Path:
     return site
 
 
-def _files(feature=_TABLE) -> list[str]:
+def _files(feature: Feature = _TABLE) -> list[str]:
     return list(dict.fromkeys(hook.path for hook in feature.hooks))
 
 
@@ -77,6 +77,7 @@ def _assert_table_patch(site: Path) -> None:
     runtime = site / f"{_RUNTIME}.py"
     glyphs = site / _TABLE_PATCH._GLYPHS
     assert runtime.is_file()
+    assert (site / "bioparser_table_match.py").is_file()
     assert glyphs.is_file()
     for relative in _files():
         text = _text(site, relative)

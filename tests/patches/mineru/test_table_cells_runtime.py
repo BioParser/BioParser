@@ -1,6 +1,7 @@
 """The table cell runtime the MinerU image patch installs, run on plain data."""
 
 import importlib.util
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,8 +20,11 @@ _RUNTIME = (
 )
 _SPEC = importlib.util.spec_from_file_location("bioparser_tables", _RUNTIME)
 assert _SPEC is not None and _SPEC.loader is not None
+sys.path.insert(0, str(_RUNTIME.parent))
 _PATCH = importlib.util.module_from_spec(_SPEC)
+sys.modules["bioparser_tables"] = _PATCH
 _SPEC.loader.exec_module(_PATCH)
+_MATCH = sys.modules["bioparser_table_match"]
 
 
 def _forward(
@@ -594,7 +598,7 @@ def test_snap_leaves_an_unknown_column_on_the_fitted_edge() -> None:
     # Column 1 has no anchor, and its digits fill the gap. The white sliver beside
     # them is not a column boundary.
     chars = [item for i in range(8) for item in _line_chars(i, 30, 50)]
-    edges = _PATCH._bioparser_snap_to_gutters([0, 20, 40, 80], {0: (0, 10), 2: (60, 80)}, chars)
+    edges = _MATCH._bioparser_snap_to_gutters([0, 20, 40, 80], {0: (0, 10), 2: (60, 80)}, chars)
     assert edges[1:] == [20, 40, 80]
 
 
@@ -613,20 +617,20 @@ def test_snap_moves_an_edge_into_the_gutter_when_a_header_hides_the_column_start
     # Column 1's header sits at 60 to 90 but its body text starts at 30.
     chars = [item for i in range(10) for item in _line_chars(i, 30 + i % 3, 60)]
     chars += _line_chars(20, 0, 20) + _line_chars(21, 60, 90)
-    edges = _PATCH._bioparser_snap_to_gutters([0, 45, 100], {0: (0, 20), 1: (60, 90)}, chars)
+    edges = _MATCH._bioparser_snap_to_gutters([0, 45, 100], {0: (0, 20), 1: (60, 90)}, chars)
     assert 20 <= edges[1] <= 30
 
 
 def test_snap_leaves_an_edge_alone_when_only_a_header_reaches_into_the_gap() -> None:
     chars = _line_chars(0, 0, 20) + _line_chars(1, 60, 90) + _line_chars(2, 30, 50)
-    edges = _PATCH._bioparser_snap_to_gutters([0, 40, 100], {0: (0, 20), 1: (60, 90)}, chars)
+    edges = _MATCH._bioparser_snap_to_gutters([0, 40, 100], {0: (0, 20), 1: (60, 90)}, chars)
     assert edges[1] == 40
 
 
 def test_axis_edges_fit_gaps_between_known_lines() -> None:
-    edges = _PATCH._bioparser_axis_edges({0: (10, 20), 2: (60, 70)}, 3, 100)
+    edges = _MATCH._bioparser_axis_edges({0: (10, 20), 2: (60, 70)}, 3, 100)
     assert edges == pytest.approx([0, 30, 50, 100])
-    assert _PATCH._bioparser_axis_edges({0: (10, 20)}, 4, 100) is None
+    assert _MATCH._bioparser_axis_edges({0: (10, 20)}, 4, 100) is None
 
 
 def test_vlm_match_tolerates_a_misread_character_and_skips_missing_text() -> None:
@@ -672,16 +676,16 @@ def test_the_vlm_hook_is_marked_so_it_never_stacks() -> None:
 def test_ocr_chars_use_the_recognizer_edges_when_the_line_has_them() -> None:
     quad = [[0, 0], [30, 0], [30, 10], [0, 10]]
     text = "1.5"
-    key = _PATCH._bioparser_token_key(text, [0, 0, 30, 10])
+    key = _MATCH._bioparser_token_key(text, [0, 0, 30, 10])
     # The dot is narrow. Equal slices would give every character 10 wide.
     exact = {key: [("1", 0.0, 12.0), (".", 12.0, 16.0), ("5", 16.0, 30.0)]}
-    chars = _PATCH._bioparser_ocr_chars([(quad, text, 0.9)], exact)
+    chars = _MATCH._bioparser_ocr_chars([(quad, text, 0.9)], exact)
     assert [(c["char"], c["x0"], c["x1"]) for c in chars] == [
         ("1", 0.0, 12.0),
         (".", 12.0, 16.0),
         ("5", 16.0, 30.0),
     ]
-    equal = _PATCH._bioparser_ocr_chars([(quad, text, 0.9)], None)
+    equal = _MATCH._bioparser_ocr_chars([(quad, text, 0.9)], None)
     assert [(c["x0"], c["x1"]) for c in equal] == [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
 
 
@@ -694,13 +698,13 @@ def test_note_table_chars_keeps_recognizer_columns_per_line() -> None:
         task: dict[str, Any] = {}
         quad = [[0, 0], [30, 0], [30, 10], [0, 10]]
         info = [30, [2.0, 13.0, 22.0]]
-        _PATCH._bioparser_note_table_chars(task, "1.5", "1.5", ("1.5", 0.9, info), quad)
-        stored = task["bioparser_token_chars"][_PATCH._bioparser_token_key("1.5", [0, 0, 30, 10])]
+        _MATCH._bioparser_note_table_chars(task, "1.5", "1.5", ("1.5", 0.9, info), quad)
+        stored = task["bioparser_token_chars"][_MATCH._bioparser_token_key("1.5", [0, 0, 30, 10])]
         assert [char for char, _, _ in stored] == ["1", ".", "5"]
         assert stored[1][2] - stored[1][1] < stored[0][2] - stored[0][1] + 20
         other: dict[str, Any] = {}
-        _PATCH._bioparser_note_table_chars(other, "1.5", "1.5", ("1.5", 0.9), quad)
-        _PATCH._bioparser_note_table_chars(other, "x", "1.5", ("1.5", 0.9, info), quad)
+        _MATCH._bioparser_note_table_chars(other, "1.5", "1.5", ("1.5", 0.9), quad)
+        _MATCH._bioparser_note_table_chars(other, "x", "1.5", ("1.5", 0.9, info), quad)
         assert other == {}
     finally:
         sys.path.remove(str(glyphs))

@@ -1,8 +1,8 @@
 """Apply source hooks to installed Python packages.
 
-A patch is a ``Feature``: a runtime module plus the hooks that call it. A hook swaps one
-exact piece of installed source for a few lines. The runtime module holds the logic, so
-it is plain Python that tests import. This file knows no package and no feature.
+A patch is a ``Feature``: runtime modules plus the hooks that call the first. A hook swaps
+one exact piece of installed source for a few lines. The runtime modules hold the logic,
+so they are plain Python that tests import. This file knows no package and no feature.
 
 Applying a feature twice does nothing. A hook whose source has moved stops the script, so
 a new release never gets half a patch.
@@ -29,11 +29,11 @@ class Hook(NamedTuple):
 
 
 class Feature(NamedTuple):
-    """One patch: a runtime module copied into site-packages, and the hooks that call it."""
+    """One patch: runtime modules copied into site-packages, and the hooks that call them."""
 
     name: str
-    # The runtime module's name. Its source is ``source / f"{module}.py"``.
-    module: str
+    # Runtime module names, copied from ``source / f"{name}.py"``. Hooks import the first.
+    modules: tuple[str, ...]
     source: Path
     hooks: tuple[Hook, ...]
     # A reason to a list of files that must exist, so a wrong version fails clearly.
@@ -93,11 +93,12 @@ def apply_feature(site_packages: Path, feature: Feature) -> None:
                     f"patch {feature.name} does not match {site_packages / relative}. {reason}."
                 )
     install_support(site_packages)
-    shutil.copyfile(feature.source / f"{feature.module}.py", site_packages / f"{feature.module}.py")
+    for name in feature.modules:
+        shutil.copyfile(feature.source / f"{name}.py", site_packages / f"{name}.py")
     for hook in feature.hooks:
         apply_hook(site_packages, hook)
     for relative in dict.fromkeys(hook.path for hook in feature.hooks):
-        ensure_import(site_packages / relative, feature.module)
+        ensure_import(site_packages / relative, feature.modules[0])
 
 
 def apply_features(site_packages: Path, features: Iterable[Feature]) -> None:

@@ -773,7 +773,7 @@ HOOKS = (
 
 FEATURE = Feature(
     name="table_cells",
-    module="bioparser_tables",
+    modules=("bioparser_tables", "bioparser_table_match"),
     source=Path(__file__).resolve().parent,
     hooks=HOOKS,
     required={
