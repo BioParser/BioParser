@@ -233,6 +233,8 @@ MINERU_TABLE_HOOKS = (
         matched = bioparser_tables._bioparser_structure_cells(table_task)
         if matched:
             table_task["table_block"]["bioparser_table_cells"] = matched
+    # OCR and the native cell match already ran. The rest is the structure models
+    # and the write of their HTML. A page of only native tables keeps its HTML.
     if not table_tasks:
         return
 

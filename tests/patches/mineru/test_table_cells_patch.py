@@ -4,13 +4,17 @@ The files come from the wheels named by ``MINERU_VERSION`` and ``DOCVORTEX_VERSI
 Hooks on ``bioparser_glyphs.py`` anchor on the glyph runtime, not the published wheels.
 """
 
+import ast
 import io
 import json
+import logging
 import shutil
 import sys
 import urllib.request
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -155,6 +159,116 @@ def test_table_patch_refuses_a_moved_wheel_anchor(tmp_path: Path, published_sour
     material.write_text(text.replace(needle, "    return content, result\n", 1), encoding="utf-8")
     with pytest.raises(SystemExit, match="does not match"):
         _apply_table(site)
+
+
+def _patched_medium_recognition(site: Path) -> Any:
+    """The patched MinerU function, with its helpers left for the test to supply."""
+    text = (site / "mineru/backend/analysis/pdf/tables.py").read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    node = next(
+        item
+        for item in tree.body
+        if isinstance(item, ast.FunctionDef) and item.name == "_apply_medium_table_recognition"
+    )
+    source = ast.get_source_segment(text, node)
+    assert source is not None
+    namespace: dict[str, Any] = {"Any": object, "logger": logging.getLogger("test-native-tables")}
+    exec(compile("from __future__ import annotations\n" + source, "tables.py", "exec"), namespace)  # noqa: S102
+    return namespace["_apply_medium_table_recognition"]
+
+
+def _table_task(label: str, *, native: bool, html: str) -> dict[str, Any]:
+    return {
+        "label": label,
+        "native": native,
+        "table_block": {"content": html},
+        "table_res": {},
+    }
+
+
+def _run_medium_recognition(apply: Any, tasks: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
+    trace: list[tuple[str, list[str]]] = []
+
+    def collect(_model_list: object, _inline: object, _images: object) -> list[dict[str, Any]]:
+        return tasks
+
+    def prepare(_context: object, found: list[dict[str, Any]]) -> None:
+        trace.append(("ocr", [str(task["label"]) for task in found]))
+
+    def cells(task: dict[str, Any], _records: object = None) -> list[dict[str, int]]:
+        trace.append(("cells", [str(task["label"])]))
+        return [{"row": 0, "col": 0}]
+
+    class _Batch:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def batch_predict(self, found: list[dict[str, Any]]) -> None:
+            trace.append((self.name, [str(task["label"]) for task in found]))
+            if self.name == "cls":
+                for task in found:
+                    result = task["table_res"]
+                    assert isinstance(result, dict)
+                    result["html"] = "<div><table><tr><td>M</td></tr></table></div>"
+                    result["cls_label"] = "wireless"
+                    result["cls_score"] = 0.95
+
+    class _Wired:
+        def predict(self, *_args: object, **_kwargs: object) -> str:
+            trace.append(("wired", []))
+            return "<table><tr><td>W</td></tr></table>"
+
+    def trim(html: object) -> str:
+        if not isinstance(html, str):
+            return ""
+        start = html.lower().find("<table")
+        end = html.lower().rfind("</table>")
+        if start >= 0 and end >= start:
+            return html[start : end + len("</table>")]
+        return html
+
+    apply.__globals__["_collect_medium_table_tasks"] = collect
+    apply.__globals__["_prepare_medium_table_ocr_results"] = prepare
+    apply.__globals__["_trim_medium_table_html"] = trim
+    apply.__globals__["bioparser_tables"] = SimpleNamespace(_bioparser_structure_cells=cells)
+    apply.__globals__["AtomicModelName"] = SimpleNamespace(
+        WiredTable="wired", WirelessTable="wireless"
+    )
+    context = SimpleNamespace(
+        table_cls_model=_Batch("cls"),
+        wireless_table_model=_Batch("wireless"),
+        wired_table_model=_Wired(),
+    )
+    apply(context, [], [], [])
+    return trace
+
+
+def test_native_tables_skip_the_structure_models(tmp_path: Path, published_sources: Path) -> None:
+    site = _install(tmp_path, published_sources)
+    _apply_glyph(site)
+    _apply_table(site)
+    apply = _patched_medium_recognition(site)
+    native_html = "<table><tr><td>Native</td></tr></table>"
+    model_html = "<table><tr><td>Empty</td></tr></table>"
+    native = _table_task("native", native=True, html=native_html)
+    other = _table_task("model", native=False, html=model_html)
+
+    assert _run_medium_recognition(apply, [native]) == [("ocr", ["native"]), ("cells", ["native"])]
+    assert native["table_block"]["content"] == native_html
+    assert native["table_block"]["bioparser_table_cells"] == [{"row": 0, "col": 0}]
+
+    native = _table_task("native", native=True, html=native_html)
+    other = _table_task("model", native=False, html=model_html)
+    assert _run_medium_recognition(apply, [native, other]) == [
+        ("ocr", ["native", "model"]),
+        ("cells", ["native"]),
+        ("cls", ["model"]),
+        ("wireless", ["model"]),
+        ("cells", ["model"]),
+    ]
+    assert native["table_block"]["content"] == native_html
+    assert other["table_block"]["content"] == "<table><tr><td>M</td></tr></table>"
+    assert other["table_block"]["bioparser_table_cells"] == [{"row": 0, "col": 0}]
 
 
 def test_table_patch_requires_the_glyph_runtime(tmp_path: Path, published_sources: Path) -> None:
