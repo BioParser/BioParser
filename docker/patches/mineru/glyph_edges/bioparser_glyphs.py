@@ -434,7 +434,7 @@ def note_native_page_blocks(page_index: int, blocks: list[dict[str, Any]]) -> No
             continue
         key = _bbox_key(block.get("bbox"))
         if key is not None:
-            stored[key] = lines  # type: ignore[assignment]
+            stored[key] = lines
     if stored:
         _pending_native[page_index] = stored
 

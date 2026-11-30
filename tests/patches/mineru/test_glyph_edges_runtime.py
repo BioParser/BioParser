@@ -188,7 +188,7 @@ def test_ensure_member_glyphs_fills_empty_default_glyph_list() -> None:
 
 
 def test_stash_visual_lines_keeps_glyphs_in_a_private_field() -> None:
-    block = {
+    block: dict[str, Any] = {
         "index": 1,
         "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "x"}]}],
     }
