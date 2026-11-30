@@ -21,6 +21,8 @@ from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from typing import Any
 
+from patchkit.guard import isolated, nothing
+
 
 def _bioparser_quad_rect(quad: Any) -> list[float] | None:
     try:
@@ -267,6 +269,7 @@ def _bioparser_token_key(text: str, rect: Sequence[float]) -> tuple[Any, ...]:
     return (text, *(round(float(value), 1) for value in rect))
 
 
+@isolated(nothing)
 def _bioparser_note_table_chars(
     table_task: Any, normalized_text: str, text: str, rec_result: Any, box: Any
 ) -> None:

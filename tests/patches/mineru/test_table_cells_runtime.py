@@ -1,6 +1,7 @@
 """The table cell runtime the MinerU image patch installs, run on plain data."""
 
 import importlib.util
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ _RUNTIME = (
 )
 _SPEC = importlib.util.spec_from_file_location("bioparser_tables", _RUNTIME)
 assert _SPEC is not None and _SPEC.loader is not None
-sys.path.insert(0, str(_RUNTIME.parent))
+sys.path[:0] = [str(_RUNTIME.parent), str(_RUNTIME.parents[2])]
 _PATCH = importlib.util.module_from_spec(_SPEC)
 sys.modules["bioparser_tables"] = _PATCH
 _SPEC.loader.exec_module(_PATCH)
@@ -719,3 +720,49 @@ def test_note_table_chars_keeps_recognizer_columns_per_line() -> None:
         assert other == {}
     finally:
         sys.path.remove(str(glyphs))
+
+
+def test_entry_points_return_no_cells_when_they_fail(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from patchkit import guard
+
+    guard._reported.clear()
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("cells")
+
+    monkeypatch.setattr(_PATCH, "_bioparser_cells_from_native", boom)
+    monkeypatch.setattr(_PATCH, "_bioparser_match_vlm_cells", boom)
+    monkeypatch.setattr(_MATCH, "_bioparser_quad_rect", boom)
+    html = "<table><tr><td>A</td></tr></table>"
+    block: dict[str, object] = {"content": html}
+    task = {"table_block": block, "angle": 0, "table_res": {"html": html}}
+    with caplog.at_level(logging.ERROR, logger="bioparser.patchkit"):
+        _PATCH._bioparser_remember_native_cells(html, object(), object())
+        _PATCH._bioparser_remember_native_cells(html, object(), object())
+        monkeypatch.setattr(_PATCH, "_bioparser_native_cells", SimpleNamespace(get=boom, set=boom))
+        assert _PATCH._bioparser_cells_matching(html) == []
+        assert _PATCH._bioparser_structure_cells(task) == []
+        _PATCH._bioparser_attach_vlm_cells(task)
+        assert (
+            _PATCH._bioparser_tagged_cells(
+                [(0, 0, 1, object())], [0], boom, boom, boom, (1, 1), set()
+            )
+            == []
+        )
+        _MATCH._bioparser_note_table_chars({}, "A", "A", ("A", 1.0), [0, 0, 1, 1])
+        _PATCH._bioparser_forget_native_cells()
+    assert block["content"] == html
+    assert "bioparser_table_cells" not in block
+    messages = [record.getMessage() for record in caplog.records]
+    for name in (
+        "_bioparser_remember_native_cells",
+        "_bioparser_cells_matching",
+        "_bioparser_structure_cells",
+        "_bioparser_attach_vlm_cells",
+        "_bioparser_tagged_cells",
+        "_bioparser_note_table_chars",
+        "_bioparser_forget_native_cells",
+    ):
+        assert messages.count(f"patch function {name} failed") == 1

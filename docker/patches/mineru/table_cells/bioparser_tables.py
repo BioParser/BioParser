@@ -17,7 +17,8 @@ The routes, in the order the pinned packages run:
 3. Standard and advanced. The vision HTML stays. A second pass OCRs the crop, and
    ``_bioparser_attach_vlm_cells`` calls the same matcher. No structure model runs.
 
-``_bioparser_tables_extension`` stores the cells beside the glyph lines.
+``_bioparser_tables_extension`` stores the cells beside the glyph lines. An entry point
+that raises is logged once and returns no cells. The HTML MinerU already wrote stays.
 ``extensions.bioparser_tables`` is version 1. ``pages`` is a list of
 ``{"page_idx", "blocks"}``. A block is ``{"index", "cells"}``. A cell is
 ``{"row", "col", "bbox", "lines"}``. A line is ``{"y0", "y1", "glyphs"}``. A glyph
@@ -35,6 +36,7 @@ from bioparser_table_match import (  # type: ignore[import-not-found]
     _bioparser_match_vlm_cells,
     _bioparser_note_table_chars,  # noqa: F401
 )
+from patchkit.guard import empty, isolated, nothing
 
 
 def _bioparser_page_box(
@@ -181,6 +183,7 @@ def _bioparser_basic_html(table_task: dict[str, Any]) -> str:
     return ""
 
 
+@isolated(empty)
 def _bioparser_structure_cells(table_task: Any, _records: Any = None) -> list[dict[str, object]]:
     """Cells of a table whose HTML is already written, read from the crop OCR.
 
@@ -333,15 +336,18 @@ def _bioparser_tables_extension(captured: Any, middle_json: Any) -> dict[str, ob
     return _bioparser_merge_tables_from_pages(harvested, pages)
 
 
+@isolated(nothing)
 def _bioparser_forget_native_cells() -> None:
     _bioparser_native_cells.set(None)
 
 
+@isolated(nothing)
 def _bioparser_remember_native_cells(content: str, result: Any, table_input: Any) -> None:
     """Keep the cells of a native recovery for the HTML it produced."""
     _bioparser_native_cells.set((content, _bioparser_cells_from_native(result, table_input)))
 
 
+@isolated(empty)
 def _bioparser_tagged_cells(
     cells: Sequence[tuple[int, int, int, Any]],
     selected_rows: Sequence[int],
@@ -505,6 +511,7 @@ def _bioparser_place_upright_cells(
     return placed
 
 
+@isolated(nothing)
 def _bioparser_attach_vlm_cells(table_task: Any) -> None:
     """Find each cell of a VLM table on its crop and store the result on the block.
 
@@ -542,6 +549,7 @@ def _bioparser_attach_vlm_cells(table_task: Any) -> None:
             item["bioparser_table_cells"] = cells
 
 
+@isolated(empty)
 def _bioparser_cells_matching(content: str) -> list[dict[str, object]]:
     """Cells stored for this HTML. A later projection of the same table does not reuse them."""
     stored = _bioparser_native_cells.get()
