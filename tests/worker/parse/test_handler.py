@@ -14,7 +14,12 @@ from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware.time_limit import TimeLimit
 from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs, failed_task, fake_mineru
 
-from bioparser.artifact_paths import parse_result_path, pdf_path
+from bioparser.artifact_paths import (
+    ARTIFACT_PATH_MAX_SEGMENT_LENGTH,
+    PARSE_RESULT_PATH_MAX_LENGTH,
+    parse_result_path,
+    pdf_path,
+)
 from bioparser.db import jobs as job_queries
 from bioparser.db.engine import DatabaseError, DatabaseUnavailableError
 from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
@@ -800,6 +805,9 @@ def test_a_cancelled_stage_clears_the_request_before_recording_timeout() -> None
     started = asyncio.Event()
 
     class _HangingParser:
+        def artifact_path_segments(self, job: JobState) -> list[str]:
+            return ["default", "1"]
+
         async def parse(self, path: Path) -> ParserArtifact:
             started.set()
             await asyncio.Event().wait()
@@ -1183,7 +1191,7 @@ def test_each_backend_gets_its_own_result_path() -> None:
 
 
 def test_too_long_parser_configuration_is_hashed_on_the_path() -> None:
-    segments = ["mineru", PARSER_VERSIONS["mineru"], "option=" + ("x" * 210)]
+    segments = ["mineru", PARSER_VERSIONS["mineru"], "a" * 100, "b" * 100]
     jobs = StubJobs(_queued().with_changes(parser="mineru"))
     storage = _storage()
     parser = RecordingParser(_artifact(), segments=segments)
@@ -1193,6 +1201,31 @@ def test_too_long_parser_configuration_is_hashed_on_the_path() -> None:
 
     assert jobs.state is not None
     assert jobs.state.parse_result_ref == parse_result_path(PDF_CHECKSUM, segments)
+    assert len(jobs.state.parse_result_ref) <= PARSE_RESULT_PATH_MAX_LENGTH
+
+
+@pytest.mark.parametrize(
+    "bad_segments",
+    [
+        ["mineru", PARSER_VERSIONS["mineru"], "x" * (ARTIFACT_PATH_MAX_SEGMENT_LENGTH + 1)],
+        ["mineru", PARSER_VERSIONS["mineru"], "bad segment", "a" * 100, "b" * 100],
+    ],
+)
+def test_overlong_or_illegal_parser_segment_with_long_siblings_is_internal_error(
+    bad_segments: list[str],
+) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    storage = _storage()
+    parser = RecordingParser(_artifact(), segments=bad_segments)
+    handler = _handler(jobs, storage, parser, factory=lambda _name: parser)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert parser.paths == []
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
 
 
 def test_short_illegal_parser_configuration_is_internal_error() -> None:

@@ -257,20 +257,24 @@ Convention:
   with the backend name and its version from `bioparser.parser_names.PARSER_VERSIONS` or
   `bioparser.extractor_names.EXTRACTOR_VERSIONS`, followed by any configuration or job-scoped
   segments (for example, `default/3` for the default parser, `mineru/5/standard` for MinerU's
-  `standard` tier, or `default/2/<job-id>` for the `default` extractor).
-- Because the `default` extractor includes `<job-id>`, each job stores its own result and runs
-  extraction again even when an earlier job already extracted that parse, while a retry of the
-  same job keeps its path and reuses any stored result for that job. Parsers do not include
-  `<job-id>`, so parses stay shared across jobs for the same PDF and parser settings. Bumping a
-  backend's version or changing its segments gives a new path so older results are not reused.
-- When any segment exceeds 200 characters or the combined path would exceed 512 characters,
-  the backend segments are replaced by a single sha256 hex digest segment of the JSON-encoded
-  segment list.
+  `standard` tier, `default/2/<job-id>` for `default`, or `mendel/1/<job-id>` for `mendel`).
+- Because the `default` and `mendel` extractors include `<job-id>`, each job stores its own
+  result and runs extraction again even when an earlier job already extracted that parse, while
+  a retry of the same job keeps its path and reuses any stored result for that job. Parsers do
+  not include `<job-id>`, so parses stay shared across jobs for the same PDF and parser settings.
+  Bumping a backend's version or changing its segments gives a new path so older results are not
+  reused.
+- Every backend and extractor segment must be a valid path segment (legal characters only, at most
+  200 characters, never `.` or `..`); invalid or over-length segments are rejected rather than
+  hashed.
+- Parser paths are capped at 256 characters (half of the 512-character full artifact path limit)
+  so extraction suffixes always have equal room under `/extracted/`. When valid segments combine
+  into a path exceeding 256 characters (parser) or 512 characters (extraction), those segments are
+  replaced by a single sha256 hex digest segment of the JSON-encoded segment list.
 - The extraction path starts from the job's `parse_result_ref`, so it keeps every segment
   of that parse, including a MinerU tier. The extractor worker runs the extractor named
   on the job and checks the artifact's recorded version against
   `bioparser.extractor_names.EXTRACTOR_VERSIONS` when the extraction runs. The job does not
-<<<<<<< HEAD
   store that version. New jobs name the extractor `default`, whose version is `2`.
   `mendel` is a second extractor, at version `1`. A version bump changes that job's
   path, so a retry does not reuse the result stored under the old version. The builders

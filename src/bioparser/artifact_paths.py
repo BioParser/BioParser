@@ -7,14 +7,15 @@ Convention (build paths with the functions below, never by string formatting):
 - ``pdf/<pdf-checksum>``: an uploaded PDF.
 - ``pdf/<pdf-checksum>/parsed/<backend-segments>``: the parser artifact made from that PDF.
   The segments are backend-defined (typically backend name, version, and any configuration
-  or job-scoped segments). When any segment exceeds ``ARTIFACT_PATH_MAX_SEGMENT_LENGTH`` or
-  the full path would exceed ``ARTIFACT_PATH_MAX_LENGTH``, the segments are replaced by a
-  single sha256 hex digest segment.
+  or job-scoped segments). Every segment must satisfy ``validate_path_segment``. When the
+  combined path would exceed ``PARSE_RESULT_PATH_MAX_LENGTH``, the segments are replaced by
+  a single sha256 hex digest segment.
 - ``<parse-result-path>/extracted/<extractor-segments>``: the extraction artifact made from
   that parser artifact. It keeps every segment of the parse path, followed by the
-  extractor-defined segments (the ``default`` extractor includes ``<job-id>`` so each job
-  stores its own extraction result; segments are hashed into one sha256 hex digest if too
-  long).
+  extractor-defined segments (each valid under ``validate_path_segment``; the ``default``
+  extractor includes ``<job-id>`` so each job stores its own extraction result; segments are
+  hashed into one sha256 hex digest if the combined path exceeds
+  ``ARTIFACT_PATH_MAX_LENGTH``).
 
 This module only defines what a well-formed path looks like and how to build one. It has no
 dependency on storage, so the job modules can use it without importing the storage package.
@@ -32,6 +33,9 @@ from pydantic import AfterValidator
 from bioparser.hashing import sha256_bytes
 
 ARTIFACT_PATH_MAX_LENGTH = 512
+
+# Parser paths take at most half the total budget so extraction paths always keep room under /extracted/.
+PARSE_RESULT_PATH_MAX_LENGTH = ARTIFACT_PATH_MAX_LENGTH // 2
 
 # 255-byte filename limit minus the longest suffix storage appends (".<32 hex>.data" = 38),
 # rounded down for margin.
@@ -121,31 +125,23 @@ def _hash_segments(segments: Sequence[str]) -> str:
     return sha256_bytes(encoded)
 
 
-def _append_segments(prefix: str, segments: Sequence[str]) -> str:
+def _append_segments(prefix: str, segments: Sequence[str], *, max_length: int) -> str:
     if isinstance(segments, str | bytes) or not isinstance(segments, Sequence):
         raise ArtifactPathError("Artifact path segments must be a sequence of strings")
     segment_list = list(segments)
     if not segment_list:
         raise ArtifactPathError("Artifact path requires at least one backend segment")
     for segment in segment_list:
-        if not isinstance(segment, str):
-            raise ArtifactPathError("Artifact path segment must be a string")
-        if not segment:
-            raise ArtifactPathError("Artifact path segment cannot be empty")
-        if segment in (".", ".."):
-            raise ArtifactPathTraversalError(
-                "Artifact path cannot contain '.' or '..' path segments"
-            )
+        validate_path_segment(segment)
 
     candidate = f"{prefix}/{'/'.join(segment_list)}"
-    too_long_segment = any(
-        len(segment) > ARTIFACT_PATH_MAX_SEGMENT_LENGTH for segment in segment_list
-    )
-    if too_long_segment or len(candidate) > ARTIFACT_PATH_MAX_LENGTH:
-        return validate_artifact_path(f"{prefix}/{_hash_segments(segment_list)}")
-
-    for segment in segment_list:
-        validate_path_segment(segment)
+    if len(candidate) > max_length:
+        hashed = f"{prefix}/{_hash_segments(segment_list)}"
+        if len(hashed) > max_length:
+            raise ArtifactPathError(
+                f"Artifact path exceeds maximum length of {max_length} characters"
+            )
+        return validate_artifact_path(hashed)
     return validate_artifact_path(candidate)
 
 
@@ -154,11 +150,13 @@ def parse_result_path(checksum: str, segments: Sequence[str]) -> str:
     ``pdf/<checksum>/parsed/<segments...>``.
 
     ``segments`` is defined by the parser backend (typically name, version, and any
-    configuration or job-scoped segments). When any segment exceeds
-    ``ARTIFACT_PATH_MAX_SEGMENT_LENGTH`` or the combined path would exceed
-    ``ARTIFACT_PATH_MAX_LENGTH``, the segments are stored as one sha256 hex digest segment.
+    configuration or job-scoped segments). Every segment must pass
+    ``validate_path_segment``. When valid segments make the combined path exceed
+    ``PARSE_RESULT_PATH_MAX_LENGTH``, the segments are stored as one sha256 hex digest segment.
     """
-    return _append_segments(f"{pdf_path(checksum)}/parsed", segments)
+    return _append_segments(
+        f"{pdf_path(checksum)}/parsed", segments, max_length=PARSE_RESULT_PATH_MAX_LENGTH
+    )
 
 
 def extract_result_path(parse_result_ref: str, segments: Sequence[str]) -> str:
@@ -166,9 +164,9 @@ def extract_result_path(parse_result_ref: str, segments: Sequence[str]) -> str:
     ``<parse_result_ref>/extracted/<segments...>``.
 
     The parse path is kept whole, so every segment on it is part of the extraction path too.
-    ``segments`` is defined by the extractor backend. When any segment exceeds
-    ``ARTIFACT_PATH_MAX_SEGMENT_LENGTH`` or the combined path would exceed
+    ``segments`` is defined by the extractor backend, and every segment must pass
+    ``validate_path_segment``. When valid segments make the combined path exceed
     ``ARTIFACT_PATH_MAX_LENGTH``, the segments are stored as one sha256 hex digest segment.
     """
     parsed = validate_artifact_path(parse_result_ref)
-    return _append_segments(f"{parsed}/extracted", segments)
+    return _append_segments(f"{parsed}/extracted", segments, max_length=ARTIFACT_PATH_MAX_LENGTH)

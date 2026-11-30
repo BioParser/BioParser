@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 from bioparser.artifact_paths import (
     ARTIFACT_PATH_MAX_LENGTH,
     ARTIFACT_PATH_MAX_SEGMENT_LENGTH,
+    PARSE_RESULT_PATH_MAX_LENGTH,
     ArtifactPath,
     ArtifactPathError,
     ArtifactPathTraversalError,
@@ -189,23 +190,36 @@ def _expected_segments_digest(segments: list[str]) -> str:
         "has space " + ("x" * 200),
     ],
 )
-def test_long_segment_hashes_the_backend_segments(config: str) -> None:
+def test_overlong_or_illegal_segment_is_rejected_without_hashing(config: str) -> None:
     segments = ["custom", "1", config]
-    digest = _expected_segments_digest(segments)
-    parsed = parse_result_path(CHECKSUM, segments)
     base_parsed = parse_result_path(CHECKSUM, ["default", "1"])
-    extracted = extract_result_path(base_parsed, segments)
 
-    assert parsed == f"pdf/{CHECKSUM}/parsed/{digest}"
-    assert extracted == f"{base_parsed}/extracted/{digest}"
+    with pytest.raises(ArtifactPathError):
+        parse_result_path(CHECKSUM, segments)
+    with pytest.raises(ArtifactPathError):
+        extract_result_path(base_parsed, segments)
+
+
+def test_parse_result_path_boundary_at_max_length() -> None:
+    prefix = f"{pdf_path(CHECKSUM)}/parsed"
+    remaining_at_limit = PARSE_RESULT_PATH_MAX_LENGTH - len(f"{prefix}/custom/")
+    at_limit_segments = ["custom", "a" * remaining_at_limit]
+    at_limit = parse_result_path(CHECKSUM, at_limit_segments)
+    assert at_limit == f"{prefix}/custom/{'a' * remaining_at_limit}"
+    assert len(at_limit) == PARSE_RESULT_PATH_MAX_LENGTH
+
+    over_limit_segments = ["custom", "a" * (remaining_at_limit + 1)]
+    hashed = parse_result_path(CHECKSUM, over_limit_segments)
+    assert hashed == f"{prefix}/{_expected_segments_digest(over_limit_segments)}"
+    assert len(hashed) <= PARSE_RESULT_PATH_MAX_LENGTH
 
 
 def test_path_exceeding_max_length_hashes_the_backend_segments() -> None:
-    parser_segments = ["custom", "1", "a" * 180, "b" * 180, "c" * 180]
+    parser_segments = ["custom", "1", "a" * 100, "b" * 100]
     parser_digest = _expected_segments_digest(parser_segments)
     parsed = parse_result_path(CHECKSUM, parser_segments)
     assert parsed == f"pdf/{CHECKSUM}/parsed/{parser_digest}"
-    assert len(parsed) <= ARTIFACT_PATH_MAX_LENGTH
+    assert len(parsed) <= PARSE_RESULT_PATH_MAX_LENGTH
 
     base_parsed = parse_result_path(CHECKSUM, ["mineru", "3", "standard"])
     extract_segments = ["custom", "1", "a" * 200, "b" * 200]
@@ -216,9 +230,15 @@ def test_path_exceeding_max_length_hashes_the_backend_segments() -> None:
 
 
 def test_hashed_segments_preserve_segment_boundaries() -> None:
-    first = parse_result_path(CHECKSUM, ["a/b", "x" * 201])
-    second = parse_result_path(CHECKSUM, ["a", "b/" + ("x" * 201)])
+    first = parse_result_path(CHECKSUM, ["a" * 100, "b" * 100])
+    second = parse_result_path(CHECKSUM, ["a" * 99, "a" + ("b" * 100)])
     assert first != second
+
+
+def test_too_long_checksum_still_rejects_parse_path() -> None:
+    long_checksum = "a" * ARTIFACT_PATH_MAX_SEGMENT_LENGTH
+    with pytest.raises(ArtifactPathError, match="maximum length"):
+        parse_result_path(long_checksum, ["mineru", "1", "a" * 50])
 
 
 def test_too_long_parse_ref_still_rejects_extract_path() -> None:
@@ -253,6 +273,8 @@ def test_builders_reject_short_illegal_segments_without_hashing(bad: str) -> Non
         parse_result_path(CHECKSUM, [bad, "1"])
     with pytest.raises(ArtifactPathError):
         parse_result_path(CHECKSUM, ["mineru", "2", bad])
+    with pytest.raises(ArtifactPathError):
+        parse_result_path(CHECKSUM, ["mineru", bad, "a" * 100, "b" * 100])
     if bad != "a/b":
         with pytest.raises(ArtifactPathError):
             extract_result_path(bad, ["default", "1"])
@@ -260,11 +282,13 @@ def test_builders_reject_short_illegal_segments_without_hashing(bad: str) -> Non
         extract_result_path(parsed, [bad, "1"])
     with pytest.raises(ArtifactPathError):
         extract_result_path(parsed, ["custom", "1", bad])
+    with pytest.raises(ArtifactPathError):
+        extract_result_path(parsed, ["custom", bad, "a" * 180, "b" * 180, "c" * 180])
 
 
 def test_empty_segment_is_rejected_even_with_long_sibling_segment() -> None:
     parsed = parse_result_path(CHECKSUM, ["default", "1"])
-    segments = ["custom", "", "x" * (ARTIFACT_PATH_MAX_SEGMENT_LENGTH + 1)]
+    segments = ["custom", "", "a" * 180, "b" * 180]
     with pytest.raises(ArtifactPathError):
         parse_result_path(CHECKSUM, segments)
     with pytest.raises(ArtifactPathError):
@@ -273,13 +297,12 @@ def test_empty_segment_is_rejected_even_with_long_sibling_segment() -> None:
 
 @pytest.mark.parametrize("bad", [".", ".."])
 def test_builders_reject_dot_segments(bad: str) -> None:
-    long_segment = "x" * (ARTIFACT_PATH_MAX_SEGMENT_LENGTH + 1)
     with pytest.raises(ArtifactPathTraversalError):
         parse_result_path(CHECKSUM, [bad, "1"])
     with pytest.raises(ArtifactPathTraversalError):
         parse_result_path(CHECKSUM, ["mineru", "2", bad])
     with pytest.raises(ArtifactPathTraversalError):
-        parse_result_path(CHECKSUM, ["mineru", bad, long_segment])
+        parse_result_path(CHECKSUM, ["mineru", bad, "a" * 100, "b" * 100])
     parsed = parse_result_path(CHECKSUM, ["mineru", "2"])
     with pytest.raises(ArtifactPathTraversalError):
         extract_result_path(bad, ["default", "1"])
@@ -288,7 +311,7 @@ def test_builders_reject_dot_segments(bad: str) -> None:
     with pytest.raises(ArtifactPathTraversalError):
         extract_result_path(parsed, ["custom", "1", bad])
     with pytest.raises(ArtifactPathTraversalError):
-        extract_result_path(parsed, ["custom", bad, long_segment])
+        extract_result_path(parsed, ["custom", bad, "a" * 180, "b" * 180, "c" * 180])
 
 
 @pytest.mark.parametrize("segment", ["a", CHECKSUM, "doc_123.v1-final", "..."])

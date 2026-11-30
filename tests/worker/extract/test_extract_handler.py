@@ -19,6 +19,7 @@ from stubs import (
 
 from bioparser.artifact_paths import (
     ARTIFACT_PATH_MAX_LENGTH,
+    ARTIFACT_PATH_MAX_SEGMENT_LENGTH,
     extract_result_path,
     parse_result_path,
 )
@@ -1112,7 +1113,9 @@ def test_too_long_extractor_configuration_is_hashed_on_result_path() -> None:
     segments = [
         DEFAULT_EXTRACTOR_NAME,
         EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
-        "prompt=" + ("x" * 210),
+        "a" * 180,
+        "b" * 180,
+        "c" * 180,
     ]
     jobs = StubJobs(_parsed())
     storage = _storage()
@@ -1132,6 +1135,49 @@ def test_too_long_extractor_configuration_is_hashed_on_result_path() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "done"
     assert jobs.state.extract_result_ref == extract_result_path(PARSE_REF, segments)
+    assert len(jobs.state.extract_result_ref) <= ARTIFACT_PATH_MAX_LENGTH
+
+
+@pytest.mark.parametrize(
+    "bad_segments",
+    [
+        [
+            DEFAULT_EXTRACTOR_NAME,
+            EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+            "x" * (ARTIFACT_PATH_MAX_SEGMENT_LENGTH + 1),
+        ],
+        [
+            DEFAULT_EXTRACTOR_NAME,
+            EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+            "bad segment",
+            "a" * 180,
+            "b" * 180,
+            "c" * 180,
+        ],
+    ],
+)
+def test_overlong_or_illegal_extractor_segment_is_internal_error(
+    bad_segments: list[str],
+) -> None:
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        raise AssertionError("model was called")
+
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(extract, segments=bad_segments),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
 
 
 def test_short_illegal_extractor_configuration_is_internal_error() -> None:
