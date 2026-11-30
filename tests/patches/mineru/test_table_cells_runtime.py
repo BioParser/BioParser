@@ -710,13 +710,15 @@ def test_note_table_chars_keeps_recognizer_columns_per_line() -> None:
         task: dict[str, Any] = {}
         quad = [[0, 0], [30, 0], [30, 10], [0, 10]]
         info = [30, [2.0, 13.0, 22.0]]
-        _MATCH._bioparser_note_table_chars(task, "1.5", "1.5", ("1.5", 0.9, info), quad)
+        recognized = SimpleNamespace(columns=info)
+        _MATCH._bioparser_note_table_chars(task, "1.5", "1.5", recognized, quad)
         stored = task["bioparser_token_chars"][_MATCH._bioparser_token_key("1.5", [0, 0, 30, 10])]
         assert [char for char, _, _ in stored] == ["1", ".", "5"]
         assert stored[1][2] - stored[1][1] < stored[0][2] - stored[0][1] + 20
         other: dict[str, Any] = {}
         _MATCH._bioparser_note_table_chars(other, "1.5", "1.5", ("1.5", 0.9), quad)
-        _MATCH._bioparser_note_table_chars(other, "x", "1.5", ("1.5", 0.9, info), quad)
+        _MATCH._bioparser_note_table_chars(other, "1.5", "1.5", ("1.5", 0.9, info), quad)
+        _MATCH._bioparser_note_table_chars(other, "x", "1.5", recognized, quad)
         assert other == {}
     finally:
         sys.path.remove(str(glyphs))

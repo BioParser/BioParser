@@ -276,12 +276,13 @@ def _bioparser_note_table_chars(
     """Keep the recognizer's per-character edges for one table OCR line.
 
     ``table_task["bioparser_token_chars"]`` maps the line's text and rectangle to
-    ``(char, x0, x1)`` in crop space. A line the recognizer gave no columns for, or whose
-    text was normalized after recognition, is left out and later falls back to equal slices.
+    ``(char, x0, x1)`` in crop space. The columns hang on the recognizer result.
+    A line with no columns, or whose text was normalized after recognition, is left
+    out and later falls back to equal slices.
     """
     if not isinstance(table_task, dict) or normalized_text != text:
         return
-    info = rec_result[2] if isinstance(rec_result, (list, tuple)) and len(rec_result) > 2 else None
+    info = getattr(rec_result, "columns", None)
     rect = _bioparser_quad_rect(box)
     if info is None or rect is None:
         return
