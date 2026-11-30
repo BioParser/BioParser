@@ -2,8 +2,10 @@
 
 MinerU puts each native character on ``span.metadata["chars"]``, builds the span text
 from it, and deletes it. DocVortex deletes ``lines`` while it builds the public document.
-BioParser needs per-character boxes for search highlights, so these hooks carry them
-through to ``extensions.bioparser_lines``. All behavior lives in ``bioparser_glyphs.py``.
+BioParser needs per-character boxes for search highlights, so these hooks copy them
+onto the private ``_lines`` field and then into ``extensions.bioparser_lines``.
+Public ``lines`` stay the bbox-only list DocVortex already used. All behavior lives
+in ``bioparser_glyphs.py``.
 
 Hooks are listed in the order the data moves, in four groups: native PDF text, OCR,
 DocVortex pages, and DocVortex native lines. See ``bioparser_glyphs`` for the data flow.
@@ -33,7 +35,6 @@ _PAGES = "docvortex/postprocess/pages.py"
 _DOCUMENT = "docvortex/postprocess/document.py"
 _PAGE_BLOCKS = "docvortex/postprocess/page_blocks.py"
 _STRUCTURE = "docvortex/postprocess/pdf_structure.py"
-_VISUAL = "docvortex/postprocess/visual.py"
 _MODELS = "docvortex/analyzers/native/pdf/models.py"
 _PIPELINE = "docvortex/analyzers/native/pdf/pipeline.py"
 _MERGING = "docvortex/analyzers/native/pdf/line_merging.py"
@@ -108,7 +109,10 @@ NATIVE_HOOKS = (
     return line_items
 ''',
     ),
-    # A measured line is kept on every block. The mapper decides which block types stay.
+    # Public ``lines`` stay on the types MinerU already chose, and stay bbox-only.
+    # DocVortex reads that list to decide paragraph joins and caption retyping.
+    # Glyph edges go on ``_lines``, including page footnotes, which are measured
+    # now but were not a public line type.
     Hook(
         _CONTENT,
         """            block_item[PDF_NATIVE_SCRIPT_MARKUP_KEY] = True
@@ -118,7 +122,11 @@ NATIVE_HOOKS = (
 """,
         """            block_item[PDF_NATIVE_SCRIPT_MARKUP_KEY] = True
 
-        block_item["lines"] = _build_ocr_det_line_items(lines, page_size)
+        measured = _build_ocr_det_line_items(lines, page_size)
+        if block_type in LINE_METADATA_BLOCK_TYPES:
+            block_item["lines"] = [{"bbox": item["bbox"]} for item in measured]
+        if any(item.get("glyphs") for item in measured):
+            block_item["_lines"] = measured
 """,
     ),
     Hook(
@@ -579,9 +587,6 @@ PAGES_HOOKS = (
         """    blocks = _normalize_raw_blocks(page_model_list)
     bioparser_glyphs.note_flat(blocks)
     _apply_caption_fallbacks(blocks, use_bbox=resolved_use_bbox)
-    for block in blocks:
-        if block.get("type") == "caption":
-            bioparser_glyphs.stash_visual_lines(block)
     bioparser_glyphs.note_flat(blocks)
 """,
     ),
@@ -708,62 +713,24 @@ NATIVE_LINE_HOOKS = (
         line.chars.clear()
 """,
     ),
-    Hook(
-        _PIPELINE,
-        """_LINE_METADATA_OUTPUT_TYPES = {
-    "text",
-    "ref_text",
-    "doc_title",
-    "paragraph_title",
-    "caption",
-    "footnote",
-}
-""",
-        """_LINE_METADATA_OUTPUT_TYPES = {
-    "text",
-    "ref_text",
-    "doc_title",
-    "paragraph_title",
-    "caption",
-    "footnote",
-    "page_footnote",
-    "image_caption",
-    "table_caption",
-    "chart_caption",
-    "code_caption",
-}
-""",
-    ),
+    # Public lines stay on the original types and keep the original boxes.
+    # Glyphs, including types DocVortex never published lines for, go on ``_lines``.
     Hook(
         _PIPELINE,
         """    if normalized_type in _LINE_METADATA_OUTPUT_TYPES:
         output_block["lines"] = _normalize_output_line_items(block, page_size)
 """,
         """    bioparser_glyphs.ensure_member_glyphs(block.get("_text_lines"), page_size)
-    lines = bioparser_glyphs.output_lines(
-        _normalize_output_line_items(block, page_size), block.get("_text_lines")
+    if normalized_type in _LINE_METADATA_OUTPUT_TYPES:
+        output_block["lines"] = _normalize_output_line_items(block, page_size)
+    private_lines = bioparser_glyphs.private_glyph_lines(
+        output_block.get("lines"),
+        block.get("_text_lines"),
+        page_size,
+        int(block.get("angle", 0) or 0) % 360,
     )
-    if lines or normalized_type in _LINE_METADATA_OUTPUT_TYPES:
-        output_block["lines"] = lines
-""",
-    ),
-    Hook(
-        _PIPELINE,
-        """    local_line_bboxes = block.get("_local_line_bboxes")
-    if not isinstance(local_line_bboxes, list):
-        return []
-
-    angle = int(block.get("angle", 0) or 0) % 360
-""",
-        """    local_line_bboxes = block.get("_local_line_bboxes")
-    if not isinstance(local_line_bboxes, list):
-        members = block.get("_text_lines")
-        if isinstance(members, list) and members:
-            angle = int(block.get("angle", 0) or 0) % 360
-            return bioparser_glyphs.line_items_from_text_members(members, page_size, angle)
-        return []
-
-    angle = int(block.get("angle", 0) or 0) % 360
+    if private_lines:
+        output_block["_lines"] = private_lines
 """,
     ),
     # Three places build a merged line. Each one keeps its members' glyphs.
@@ -825,96 +792,6 @@ NATIVE_LINE_HOOKS = (
     ),
 )
 
-CAPTION_RETYPE_HOOKS = (
-    Hook(
-        _VISUAL,
-        """        if not is_inline_caption_fragment(previous_block, block, next_block):
-            continue
-
-        _set_block_field(block, "type", RAW_CAPTION)
-""",
-        """        if not is_inline_caption_fragment(previous_block, block, next_block):
-            continue
-
-        bioparser_glyphs.stash_visual_lines(block)
-        _set_block_field(block, "type", RAW_CAPTION)
-""",
-    ),
-    Hook(
-        _VISUAL,
-        """    for block in leading_blocks:
-        _set_block_field(block, "type", RAW_CAPTION)
-""",
-        """    for block in leading_blocks:
-        bioparser_glyphs.stash_visual_lines(block)
-        _set_block_field(block, "type", RAW_CAPTION)
-""",
-    ),
-    Hook(
-        _VISUAL,
-        """        content = _block_text_content(next_block).strip().lower()
-        if any(content.startswith(prefix) for prefix in prefixes):
-            _set_block_field(next_block, "type", RAW_CAPTION)
-""",
-        """        content = _block_text_content(next_block).strip().lower()
-        if any(content.startswith(prefix) for prefix in prefixes):
-            bioparser_glyphs.stash_visual_lines(next_block)
-            _set_block_field(next_block, "type", RAW_CAPTION)
-""",
-    ),
-    Hook(
-        _VISUAL,
-        """        last_caption_pos = find_last_caption_position(caption_cluster)
-        if last_caption_pos is None:
-            continue
-
-        for block in caption_cluster[last_caption_pos + 1 :]:
-            if _block_type(block) in INLINE_CAPTION_FRAGMENT_TYPES and is_single_line_caption_fragment(block):
-                _set_block_field(block, "type", RAW_CAPTION)
-""",
-        """        last_caption_pos = find_last_caption_position(caption_cluster)
-        retype_from = 0 if last_caption_pos is None else last_caption_pos + 1
-        for block in caption_cluster:
-            bioparser_glyphs.stash_visual_lines(block)
-        for block in caption_cluster[retype_from:]:
-            if _block_type(block) in INLINE_CAPTION_FRAGMENT_TYPES and is_single_line_caption_fragment(block):
-                _set_block_field(block, "type", RAW_CAPTION)
-""",
-    ),
-)
-
-VISUAL_HOOKS = (
-    *CAPTION_RETYPE_HOOKS,
-    Hook(
-        _VISUAL,
-        """            child_block = deepcopy(caption)
-            _set_block_field(child_block, "type", mapping["caption"])
-            child_block.pop("lines", None)
-            captions.append(child_block)
-""",
-        """            child_block = deepcopy(caption)
-            _set_block_field(child_block, "type", mapping["caption"])
-            bioparser_glyphs.stash_visual_lines(child_block)
-            child_block.pop("lines", None)
-            captions.append(child_block)
-""",
-    ),
-    Hook(
-        _VISUAL,
-        """            child_block = deepcopy(footnote)
-            _set_block_field(child_block, "type", mapping["footnote"])
-            child_block.pop("lines", None)
-            footnotes.append(child_block)
-""",
-        """            child_block = deepcopy(footnote)
-            _set_block_field(child_block, "type", mapping["footnote"])
-            bioparser_glyphs.stash_visual_lines(child_block)
-            child_block.pop("lines", None)
-            footnotes.append(child_block)
-""",
-    ),
-)
-
 # Standard and advanced read scanned text with the vision model and only detect lines.
 # A detected line has a box and no characters, so nothing could be highlighted. Running
 # the recognizer too gives every line its text and character edges, and the stored
@@ -934,7 +811,6 @@ HOOKS = (
     + TABLE_CAPTION_ASM_HOOKS
     + FOOTNOTE_ASM_HOOKS
     + PAGES_HOOKS
-    + VISUAL_HOOKS
     + NATIVE_LINE_HOOKS
 )
 
@@ -950,7 +826,6 @@ FEATURE = Feature(
             _DOCUMENT,
             _PAGE_BLOCKS,
             _STRUCTURE,
-            _VISUAL,
             _FOOTNOTES_ASM,
             _TABLE_MATERIALIZATION,
             _MODELS,

@@ -13,8 +13,9 @@ The data flow, in the order the pinned packages run:
    places them along the detection box.
 3. Tagged PDF text. ``tagged_lines`` groups tagged characters into visual lines.
 4. Lines per block. ``line_glyphs`` and ``output_lines`` put glyph edges next to each
-   line box. ``stash_visual_lines`` copies glyph ``lines`` to ``_lines`` before
-   DocVortex drops them on visual children. ``start_capture``, ``note_flat``,
+   line box. Those edges live on the private ``_lines`` field, so public ``lines``
+   stay the bbox-only list DocVortex uses for paragraph merging and caption
+   retyping. ``start_capture``, ``note_flat``,
    ``note_finished_page``, ``remap_open_page`` and ``set_page_idx`` record those
    lines while a page is built. ``attach_lines`` stores the result as
    ``extensions.bioparser_lines``.
@@ -175,13 +176,48 @@ def line_items_from_text_members(
 
 
 def output_lines(items: list[dict[str, Any]], members: object) -> list[dict[str, Any]]:
-    """DocVortex's public line boxes, each with the glyphs frozen on its source line."""
+    """Line boxes, each with the glyphs frozen on its source line.
+
+    The caller passes copies. This writes ``glyphs`` onto those dicts, so it must
+    not be given the public ``lines`` DocVortex still reads.
+    """
     if not isinstance(members, list) or len(members) != len(items):
         return items  # No safe pairing, so no line gets another line's glyphs.
     for item, member in zip(items, members, strict=True):
         glyphs = getattr(member, "bioparser_glyphs", None)
         item["glyphs"] = glyphs if isinstance(glyphs, list) else []
     return items
+
+
+def private_glyph_lines(
+    public_lines: object,
+    members: object,
+    page_size: tuple[float, float],
+    angle: int,
+) -> list[dict[str, Any]]:
+    """Glyph lines for ``_lines``.
+
+    Public ``lines`` stay the bbox-only list MinerU and DocVortex already wrote.
+    A block that never had public lines, such as a page footnote, still gets
+    boxes from its text members.
+    """
+    items: list[dict[str, Any]] = []
+    if isinstance(public_lines, list) and public_lines:
+        for line in public_lines:
+            if not isinstance(line, dict):
+                return []
+            bbox = line.get("bbox")
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                return []
+            items.append({"bbox": list(bbox)})
+    elif isinstance(members, list) and members:
+        items = line_items_from_text_members(members, page_size, angle)
+    if not items:
+        return []
+    paired = output_lines(items, members)
+    if not any(isinstance(line.get("glyphs"), list) and line["glyphs"] for line in paired):
+        return []
+    return paired
 
 
 # -- OCR ---------------------------------------------------------------------------------
@@ -453,17 +489,6 @@ def _pending_lines_for_block(block: dict[str, Any]) -> list[dict[str, object]] |
 def start_capture() -> None:
     """Begin a document. Called when DocVortex starts to build its pages."""
     _captured.set({"version": 1, "pages": []})
-
-
-def stash_visual_lines(block: dict[str, Any]) -> None:
-    """Keep measured glyph lines before DocVortex drops ``lines`` on visual children."""
-    lines = block.get("lines")
-    if not isinstance(lines, list) or not lines:
-        return
-    if block.get("_lines"):
-        return
-    if any(isinstance(line, dict) and line.get("glyphs") for line in lines):
-        block["_lines"] = lines
 
 
 def _flatten_block_tree(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -187,16 +187,22 @@ def test_ensure_member_glyphs_fills_empty_default_glyph_list() -> None:
     assert member.bioparser_glyphs == [{"t": "T", "x0": 0.1, "x1": 0.12}]
 
 
-def test_stash_visual_lines_keeps_glyphs_in_a_private_field() -> None:
-    block: dict[str, Any] = {
-        "index": 1,
-        "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "x"}]}],
-    }
-    glyphs.stash_visual_lines(block)
-    assert block["_lines"][0]["glyphs"] == [{"t": "x"}]
-    block.pop("lines", None)
-    captured = glyphs._glyph_blocks([block])
-    assert captured[0]["lines"][0]["glyphs"] == [{"t": "x"}]
+def test_private_glyph_lines_keep_public_boxes_free_of_glyphs() -> None:
+    public = [{"bbox": [0.0, 0.1, 1.0, 0.2]}]
+    member = SimpleNamespace(bioparser_glyphs=[{"t": "x", "x0": 0.1, "x1": 0.2}])
+    private = glyphs.private_glyph_lines(public, [member], (100.0, 100.0), 0)
+    assert public == [{"bbox": [0.0, 0.1, 1.0, 0.2]}]
+    assert private[0]["glyphs"] == [{"t": "x", "x0": 0.1, "x1": 0.2}]
+
+
+def test_private_glyph_lines_use_members_when_the_block_has_no_public_lines() -> None:
+    member = SimpleNamespace(
+        bbox=(10.0, 20.0, 30.0, 28.0),
+        bioparser_glyphs=[{"t": "f", "x0": 0.1, "x1": 0.2}],
+    )
+    private = glyphs.private_glyph_lines(None, [member], (100.0, 100.0), 0)
+    assert private[0]["bbox"][0] == pytest.approx(0.1)
+    assert private[0]["glyphs"] == [{"t": "f", "x0": 0.1, "x1": 0.2}]
 
 
 def test_glyph_blocks_match_native_lines_by_bbox() -> None:
@@ -223,15 +229,15 @@ def test_glyph_blocks_match_native_lines_by_bbox() -> None:
     assert pages[0]["blocks"][0]["lines"][0]["glyphs"] == [{"t": "a", "x0": 0.07, "x1": 0.08}]
 
 
-def test_note_flat_after_caption_stash_records_private_lines() -> None:
+def test_note_flat_reads_private_lines_when_public_lines_have_no_glyphs() -> None:
     glyphs.start_capture()
     glyphs.note_flat([{"index": 5, "type": "text", "lines": []}])
     caption = {
         "index": 5,
         "type": "caption",
-        "lines": [{"bbox": [0.1, 0.24, 0.9, 0.25], "glyphs": [{"t": "T"}]}],
+        "lines": [{"bbox": [0.1, 0.24, 0.9, 0.25]}],
+        "_lines": [{"bbox": [0.1, 0.24, 0.9, 0.25], "glyphs": [{"t": "T"}]}],
     }
-    glyphs.stash_visual_lines(caption)
     glyphs.note_flat([caption])
     pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
         "pages"
