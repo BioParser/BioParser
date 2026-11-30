@@ -2,7 +2,9 @@
 
 import importlib.util
 import logging
+import math
 import sys
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,7 +12,9 @@ from typing import Any
 import pytest
 
 _PATCHES = Path(__file__).resolve().parents[3] / "docker" / "patches"
-sys.path.insert(0, str(_PATCHES))
+sys.path[:0] = [str(_PATCHES), str(_PATCHES / "mineru")]
+
+import glyph_edges.hooks as glyph_hooks
 
 _SPEC = importlib.util.spec_from_file_location(
     "bioparser_glyphs",
@@ -440,3 +444,138 @@ def test_recognizer_columns_place_each_character() -> None:
     assert kept[-1]["bbox"][2] == pytest.approx(160.0)
     edges = [item["bbox"][0] for item in kept] + [kept[-1]["bbox"][2]]
     assert edges == sorted(set(edges))
+
+
+def _hook_source(marker: str) -> str:
+    found = [hook.new for hook in glyph_hooks.OCR_HOOKS if marker in hook.new]
+    assert len(found) == 1, marker
+    return textwrap.dedent(found[0])
+
+
+def test_word_box_callers_do_not_unpack_a_pair() -> None:
+    """A 3-tuple cannot be unpacked into text and score. Callers index the first two items."""
+    pair = (
+        textwrap.dedent(
+            """
+        text, score = rec_result
+        text, score = rec_res[i]
+        text, score = rec_item
+        _text, score = rec_result
+        ocr_text, ocr_score = ocr_res
+        ocr_text, ocr_score = ocr_result
+        ocr_text, _ = ocr_result
+        ocr_text, ocr_score = ocr_result_list[index]
+        """
+        )
+        .strip()
+        .splitlines()
+    )
+    for hook in glyph_hooks.OCR_HOOKS:
+        for line in hook.new.splitlines():
+            assert line.strip() not in pair, hook.path
+
+
+def test_recognizer_keeps_the_word_box_when_the_score_is_nan() -> None:
+    rec_res = [("a", float("nan"), [8.0, [1.5]]), ("b", 0.4, [3.0, [0.2]])]
+    exec(_hook_source("*item[2:]"), {"math": math, "rec_res": rec_res})  # noqa: S102
+    assert rec_res[0] == ("a", 0.0, [8.0, [1.5]])
+    assert rec_res[1] == ("b", 0.4, [3.0, [0.2]])
+
+
+def test_table_cell_ocr_reads_text_and_score_from_a_word_box() -> None:
+    row = (0, [0, 0, 1, 1], ("cell", 0.8, [4.0, [1.0]]))
+    namespace: dict[str, Any] = {"img_crop_info_list": [row]}
+    exec(_hook_source("处理ocr结果"), namespace)  # noqa: S102
+    assert namespace["ocr_text"] == "cell"
+    assert namespace["ocr_score"] == 0.8
+
+
+def test_table_orientation_reads_text_and_score_from_a_word_box() -> None:
+    source = "found = []\nfor rec_item in items:\n" + textwrap.indent(
+        _hook_source("rec_item[0], rec_item[1]"), "    "
+    )
+    source += (
+        "    text = str(text)\n"
+        "    if not text.strip():\n"
+        "        continue\n"
+        "    found.append((text, float(score)))\n"
+    )
+    namespace: dict[str, Any] = {"items": [(), ("", 0.2), ("Hi", 0.9, [2.0, [0.1]])]}
+    exec(source, namespace)  # noqa: S102
+    assert namespace["found"] == [("Hi", 0.9)]
+
+
+def test_formula_ocr_reads_the_text_from_a_word_box() -> None:
+    namespace: dict[str, Any] = {
+        "ocr_result": ("x^2", 0.3, [1.0, []]),
+        "_normalize_medium_content": lambda text: text,
+    }
+    exec(_hook_source("ocr_text = ocr_result[0]"), namespace)  # noqa: S102
+    assert namespace["normalized_text"] == "x^2"
+
+
+def test_paddle_ocr_keeps_a_word_box_that_passes_the_score() -> None:
+    kept = ("kept", 0.9, [6.0, [1.0]])
+    source = _hook_source("if score >= self.drop_score:") + (
+        "        filter_boxes.append(box)\n        filter_rec_res.append(rec_result)\n"
+    )
+    namespace: dict[str, Any] = {
+        "self": SimpleNamespace(drop_score=0.5),
+        "dt_boxes": [[0, 0, 1, 1], [1, 1, 2, 2]],
+        "rec_res": [kept, ("drop", 0.1, [1.0, []])],
+        "filter_boxes": [],
+        "filter_rec_res": [],
+    }
+    exec(source, namespace)  # noqa: S102
+    assert namespace["filter_rec_res"] == [kept]
+
+
+def test_onnx_recognizer_stores_a_word_box_and_still_returns_a_pair() -> None:
+    class _Recognizer:
+        img_c, img_h, img_w = 3, 48, 320
+
+        def _decode(
+            self, _ids: object, _scores: object, return_word_box: bool = False
+        ) -> tuple[Any, ...]:
+            if return_word_box:
+                return "ab", 0.91, 20, [1.0, 4.0]
+            return "ab", 0.91
+
+    def stored(return_word_box: bool) -> object:
+        namespace: dict[str, Any] = {
+            "self": _Recognizer(),
+            "batch_indices": [0],
+            "ids": [None],
+            "scores": [None],
+            "return_word_box": return_word_box,
+            "width_list": [1.2],
+            "max_wh_ratio": 2.0,
+            "rec_res": [None],
+            "bioparser_glyphs": glyphs,
+        }
+        exec(_hook_source("text, conf, column_count, centers = decoded"), namespace)  # noqa: S102
+        return namespace["rec_res"][0]
+
+    pair = stored(False)
+    assert pair == ("ab", 0.91)
+    word_box = stored(True)
+    assert isinstance(word_box, tuple)
+    assert word_box[0] == "ab"
+    assert word_box[1] == 0.91
+    assert isinstance(word_box[2], list)
+    assert word_box[2][1] == [1.0, 4.0]
+
+
+def test_detection_ocr_reads_text_and_score_from_a_word_box() -> None:
+    block: dict[str, Any] = {"bbox": [0.0, 0.0, 100.0, 20.0]}
+    namespace: dict[str, Any] = {
+        "need_ocr_list": [(None, block)],
+        "ocr_result_list": [("Hi", 0.876, [10.0, [1.0, 5.0]])],
+        "bioparser_glyphs": glyphs,
+        "TEXT_REC_ROTATE_RATIO": 1.5,
+        "items_to_remove": [],
+    }
+    exec(_hook_source("ocr_result[0], ocr_result[1]"), namespace)  # noqa: S102
+    assert block["text"] == "Hi"
+    assert block["score"] == 0.876
+    assert block["bioparser_chars"][0]["char"] == "H"
