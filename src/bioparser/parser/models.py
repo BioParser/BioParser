@@ -1,3 +1,4 @@
+import copy
 from enum import StrEnum
 from typing import Annotated, Any, Literal, cast
 
@@ -168,6 +169,18 @@ class TextLine(BaseModel):
             stored.pop("glyph_y0", None)
             stored.pop("glyph_y1", None)
         return stored
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: Any) -> dict[str, Any]:
+        """The serializer returns a dict, so publish the field schema instead."""
+        schema = cast(dict[str, Any], handler(core_schema))
+        if "properties" in schema:
+            return schema
+        fields = copy.deepcopy(cls.__pydantic_core_schema__)
+        model = fields.get("schema")
+        if isinstance(model, dict):
+            model.pop("serialization", None)
+        return cast(dict[str, Any], handler(fields))
 
 
 def boxes_for_range(lines: list[TextLine], start: int, end: int) -> list[BoundingBox]:

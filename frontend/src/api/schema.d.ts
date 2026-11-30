@@ -1101,14 +1101,17 @@ export interface components {
         };
         /**
          * TextLine
-         * @description One horizontal line, with a horizontal edge for each stored character.
+         * @description One line of text, with an edge for each stored character.
          *
          *     ``x0[i]`` and ``x1[i]`` are the glyph edges of ``text[start + i]`` on the block
          *     that owns this line. A null pair is a stored character with no ink: a space
          *     inserted between words, a hyphen removed at a line join, or MinerU's ``^{}``
          *     and ``_{}`` markers. A rewritten span shares the box of the ink that did not
          *     match those characters. A glyph that covers several characters shares its box
-         *     in equal slices. Coordinates are stored to four decimal places.
+         *     in equal slices. A horizontal line shares ``y0`` and ``y1``. A vertical line
+         *     also stores ``glyph_y0`` and ``glyph_y1``, one band per character, and the
+         *     line's own y is the union of those bands. Coordinates are stored to four
+         *     decimal places.
          */
         TextLine: {
             /** Start */
@@ -1123,6 +1126,10 @@ export interface components {
             x0: (number | null)[];
             /** X1 */
             x1: (number | null)[];
+            /** Glyph Y0 */
+            glyph_y0?: (number | null)[] | null;
+            /** Glyph Y1 */
+            glyph_y1?: (number | null)[] | null;
         };
         /**
          * TextRange

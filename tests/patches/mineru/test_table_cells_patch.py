@@ -94,7 +94,7 @@ def _assert_table_patch(site: Path) -> None:
     assert "bioparser_tables._bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
     assert "bioparser_tables._bioparser_tables_extension" in glyphs.read_text(encoding="utf-8")
     assert "def _apply_vlm_table_cell_geometry" in _text(site, _TABLE_PATCH._TABLES)
-    assert 'block.get("bioparser_table_cells")' in glyphs.read_text(encoding="utf-8")
+    assert 'block.get("bioparser_table_cells")' in _text(site, "bioparser_tables.py")
 
 
 @pytest.fixture(scope="module")
