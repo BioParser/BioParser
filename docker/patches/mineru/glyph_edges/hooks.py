@@ -21,6 +21,7 @@ _NATIVE = f"{_ANALYSIS}/text/native.py"
 _CONTENT = f"{_ANALYSIS}/text/content.py"
 _OCR = f"{_ANALYSIS}/ocr.py"
 _FORMULAS = f"{_ANALYSIS}/formulas.py"
+_WINDOW = f"{_ANALYSIS}/window.py"
 _RECOGNIZER = "mineru/model/_internal/pytorchocr/infer/predict_rec.py"
 _DECODE = "mineru/model/_internal/pytorchocr/postprocess/rec_postprocess.py"
 _PADDLE = "mineru/model/ocr/pytorch_paddle.py"
@@ -172,6 +173,27 @@ OCR_HOOKS = (
                 result_list.append((text, mean_conf))
 """,
     ),
+    # The canvas is at least the model width, so a short batch is mostly padding.
+    Hook(
+        _DECODE,
+        """        if return_word_box:
+            for rec_idx, rec in enumerate(text):
+                wh_ratio = kwargs["wh_ratio_list"][rec_idx]
+                max_wh_ratio = kwargs["max_wh_ratio"]
+                rec[2][0] = rec[2][0] * (wh_ratio / max_wh_ratio)
+""",
+        """        if return_word_box:
+            for rec_idx, rec in enumerate(text):
+                rec[2][0] = bioparser_glyphs.scaled_column_count(
+                    rec[2][0],
+                    kwargs["wh_ratio_list"][rec_idx],
+                    kwargs["max_wh_ratio"],
+                    kwargs.get("rec_image_shape"),
+                    kwargs.get("limited_min_width"),
+                    kwargs.get("limited_max_width"),
+                )
+""",
+    ),
     Hook(
         _RECOGNIZER,
         """    def __call__(self, img_list, tqdm_enable=False, tqdm_desc="OCR-rec Predict", tqdm_progress_bar=None):
@@ -194,6 +216,9 @@ OCR_HOOKS = (
                             return_word_box=True,
                             wh_ratio_list=wh_ratio_list,
                             max_wh_ratio=max_wh_ratio,
+                            rec_image_shape=tuple(self.rec_image_shape),
+                            limited_min_width=self.limited_min_width,
+                            limited_max_width=self.limited_max_width,
                         )
                     else:
                         rec_result = self.postprocess_op(preds)
@@ -229,6 +254,42 @@ OCR_HOOKS = (
                         tqdm_progress_bar=tqdm_progress_bar,
                         return_word_box=True,
                     )
+""",
+    ),
+    # Detection plus recognition, which table OCR uses, asks for the columns too.
+    Hook(
+        _PADDLE,
+        """        rec_res, elapse = self.text_recognizer(img_crop_list)
+""",
+        """        rec_res, elapse = self.text_recognizer(
+            img_crop_list, return_word_box=not self.is_seal
+        )
+""",
+    ),
+    Hook(
+        _PADDLE,
+        """        for box, rec_result in zip(dt_boxes, rec_res):
+            text, score = rec_result
+            if score >= self.drop_score:
+""",
+        """        for box, rec_result in zip(dt_boxes, rec_res):
+            score = rec_result[1]
+            if score >= self.drop_score:
+""",
+    ),
+    Hook(
+        _ONNX,
+        """        rec_res, _elapse = self.text_recognizer(img_crop_list)
+
+        filter_boxes, filter_rec_res = [], []
+        for box, rec_result in zip(dt_boxes, rec_res):
+            _text, score = rec_result
+""",
+        """        rec_res, _elapse = self.text_recognizer(img_crop_list, return_word_box=True)
+
+        filter_boxes, filter_rec_res = [], []
+        for box, rec_result in zip(dt_boxes, rec_res):
+            score = rec_result[1]
 """,
     ),
     # The ONNX recognizer decodes in its own class.
@@ -289,8 +350,13 @@ OCR_HOOKS = (
                     )
                     if return_word_box:
                         text, conf, column_count, centers = decoded
-                        scale = width_list[idx] / max_wh_ratio if max_wh_ratio > 0 else 1.0
-                        rec_res[idx] = (text, conf, [column_count * scale, centers])
+                        column_count = bioparser_glyphs.scaled_column_count(
+                            column_count,
+                            width_list[idx],
+                            max_wh_ratio,
+                            (self.img_c, self.img_h, self.img_w),
+                        )
+                        rec_res[idx] = (text, conf, [column_count, centers])
                     else:
                         text, conf = decoded
                         rec_res[idx] = (text, conf)
@@ -849,9 +915,22 @@ VISUAL_HOOKS = (
     ),
 )
 
+# Standard and advanced read scanned text with the vision model and only detect lines.
+# A detected line has a box and no characters, so nothing could be highlighted. Running
+# the recognizer too gives every line its text and character edges, and the stored
+# vision text is aligned to them like any other block.
+WINDOW_HOOKS = (
+    Hook(
+        _WINDOW,
+        '    need_rec_img = parse_mode == "ocr" and effort == "medium"\n',
+        '    need_rec_img = parse_mode == "ocr"\n',
+    ),
+)
+
 HOOKS = (
     NATIVE_HOOKS
     + OCR_HOOKS
+    + WINDOW_HOOKS
     + TABLE_CAPTION_ASM_HOOKS
     + FOOTNOTE_ASM_HOOKS
     + PAGES_HOOKS
@@ -865,7 +944,7 @@ FEATURE = Feature(
     source=Path(__file__).resolve().parent,
     hooks=HOOKS,
     required={
-        f"MinerU is not {MINERU_VERSION}": (_NATIVE, _CONTENT),
+        f"MinerU is not {MINERU_VERSION}": (_NATIVE, _CONTENT, _WINDOW),
         f"DocVortex is not {DOCVORTEX_VERSION}": (
             _PAGES,
             _DOCUMENT,

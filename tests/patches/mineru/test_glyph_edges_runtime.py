@@ -91,6 +91,15 @@ def test_ocr_chars_split_the_box_halfway_between_centers() -> None:
     ]
 
 
+def test_scaled_column_count_drops_padding_out_to_the_model_width() -> None:
+    # A short batch used to scale by 1.5/2 and leave the count at 75.
+    assert glyphs.scaled_column_count(100, 1.5, 2) == 22.5
+
+
+def test_scaled_column_count_keeps_the_wide_batch_ratio() -> None:
+    assert glyphs.scaled_column_count(100, 8, 10) == 80
+
+
 def test_ocr_chars_grows_a_short_column_count_to_the_last_center() -> None:
     result = glyphs.ocr_chars("ab", [4, [1, 8]], [0, 0, 100, 10])
     assert result is not None

@@ -27,6 +27,7 @@ optional ``"latex"``. Coordinates are fractions of the page.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from itertools import pairwise
@@ -202,6 +203,42 @@ def sidecar_glyphs(
             return None
         glyphs.append({"char": text, "bbox": list(page_box)})
     return glyphs or None
+
+
+# MinerU's recognizer defaults. The canvas is at least this wide, even for a short crop.
+_REC_IMAGE_SHAPE = (3, 48, 320)
+_REC_MIN_WIDTH = 16
+_REC_MAX_WIDTH = 2560
+
+
+def scaled_column_count(
+    column_count: float,
+    wh_ratio: float,
+    max_wh_ratio: float,
+    image_shape: Sequence[float] | None = None,
+    min_width: int | None = None,
+    max_width: int | None = None,
+) -> float:
+    """Column count of one crop, once the recognizer's right padding is removed.
+
+    A batch is padded out to one canvas. The canvas is the widest crop, and at least
+    the model's width. The characters sit on the left of that canvas. Dividing by the
+    full width piles a short line on the left and gives the last character the rest.
+    """
+    shape = _REC_IMAGE_SHAPE if image_shape is None else image_shape
+    height = float(shape[1])
+    model_width = float(shape[2])
+    low = _REC_MIN_WIDTH if min_width is None else int(min_width)
+    high = _REC_MAX_WIDTH if max_width is None else int(max_width)
+    count = float(column_count)
+    if height <= 0 or max_wh_ratio <= 0 or count <= 0 or high <= 0:
+        return count
+    ratio = max(float(max_wh_ratio), model_width / height)
+    canvas = max(min(int(height * ratio), high), low)
+    content = min(canvas, max(math.ceil(height * float(wh_ratio)), low))
+    if canvas <= 0:
+        return count
+    return count * content / canvas
 
 
 def column_centers(token_ids: Sequence[Any], kept: Sequence[int]) -> list[float]:
