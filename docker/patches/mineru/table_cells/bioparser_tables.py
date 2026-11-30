@@ -1,26 +1,39 @@
 """Table cell geometry MinerU measures, kept for ``extensions.bioparser_tables``.
 
 Runs after the glyph patch. Each hook in ``hooks.py`` is a call into this module.
-Vision cells are read in ``bioparser_table_match``.
+Every route below ends in ``bioparser_table_match``, which reads the cell text off
+the upright crop. A turned table is matched there and mapped back onto the page.
+For 90 and 270 degrees each letter keeps its own vertical band.
+
+The routes, in the order the pinned packages run:
+
+1. Native PDF table. DocVortex recovers the HTML and tagged cell rectangles.
+   ``_bioparser_tagged_cells`` stores those rectangles. They often have no glyph
+   lines. Medium recognition still OCRs the crop. A match replaces the rectangles.
+   The structure model does not run, so the native HTML stays.
+2. Basic tier, when native recovery did not accept the table. The structure model
+   writes the HTML. Its rectangles are not used. ``_bioparser_structure_cells``
+   reads that HTML from the same crop OCR.
+3. Standard and advanced. The vision HTML stays. A second pass OCRs the crop, and
+   ``_bioparser_attach_vlm_cells`` calls the same matcher. No structure model runs.
+
+``_bioparser_tables_extension`` stores the cells beside the glyph lines.
+``extensions.bioparser_tables`` is version 1. ``pages`` is a list of
+``{"page_idx", "blocks"}``. A block is ``{"index", "cells"}``. A cell is
+``{"row", "col", "bbox", "lines"}``. A line is ``{"y0", "y1", "glyphs"}``. A glyph
+is ``{"t", "x0", "x1"}``, and on a sideways line each glyph also has ``y0`` and ``y1``.
+Coordinates are fractions of the page.
 """
 
 from __future__ import annotations
 
-import html
 from collections.abc import Sequence
 from contextvars import ContextVar
-from html.parser import HTMLParser
-from typing import Any
+from typing import Any, cast
 
 from bioparser_table_match import (  # type: ignore[import-not-found]
-    _bioparser_crop_box,
     _bioparser_match_vlm_cells,
     _bioparser_note_table_chars,  # noqa: F401
-    _bioparser_quad_rect,
-    _vlm_equal_crop_slots,
-    _vlm_html_grid_meta,
-    _vlm_parse_span,
-    _VlmHtmlGridMeta,
 )
 
 
@@ -153,291 +166,59 @@ def _bioparser_cells_from_native(result: Any, table_input: Any) -> list[dict[str
     return saved
 
 
-def _bioparser_slanet_cells(cell_bboxes: Any, logic_points: Any) -> list[dict[str, object]]:
-    """One crop-space box per structure cell that the wireless model actually drew."""
-    try:
-        boxes = list(cell_bboxes)
-        points = list(logic_points)
-    except TypeError:
-        return []
-    if len(boxes) != len(points):
-        return []
-    records: list[dict[str, object]] = []
-    for box, point in zip(boxes, points, strict=True):
-        try:
-            values = [float(value) for value in box]
-            point_values = [int(value) for value in point]
-        except (TypeError, ValueError):
-            continue
-        if len(values) == 8:
-            rect = [min(values[0::2]), min(values[1::2]), max(values[0::2]), max(values[1::2])]
-        elif len(values) >= 4:
-            rect = values[:4]
-        else:
-            continue
-        if rect[2] <= rect[0] or rect[3] <= rect[1] or all(abs(value) < 1e-6 for value in rect):
-            continue
-        if len(point_values) < 4:
-            continue
-        records.append({"row": point_values[0], "col": point_values[2], "bbox": rect})
-    return records
+def _bioparser_basic_html(table_task: dict[str, Any]) -> str:
+    """The HTML the basic tier just wrote for this table."""
+    block = table_task.get("table_block")
+    if isinstance(block, dict):
+        content = block.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+    result = table_task.get("table_res")
+    if isinstance(result, dict):
+        html = result.get("html")
+        if isinstance(html, str) and html.strip():
+            return html
+    return ""
 
 
-def _bioparser_rect_overlap_fraction(inner: Sequence[float], outer: Sequence[float]) -> float:
-    """Share of ``inner`` area that lies inside ``outer``."""
-    try:
-        ix0, iy0, ix1, iy1 = (float(v) for v in inner[:4])
-        ox0, oy0, ox1, oy1 = (float(v) for v in outer[:4])
-    except (TypeError, ValueError, IndexError):
-        return 0.0
-    iw, ih = ix1 - ix0, iy1 - iy0
-    if iw <= 0 or ih <= 0:
-        return 0.0
-    overlap_w = max(0.0, min(ix1, ox1) - max(ix0, ox0))
-    overlap_h = max(0.0, min(iy1, oy1) - max(iy0, oy0))
-    return (overlap_w * overlap_h) / (iw * ih)
+def _bioparser_structure_cells(table_task: Any, _records: Any = None) -> list[dict[str, object]]:
+    """Cells of a table whose HTML is already written, read from the crop OCR.
 
-
-def _bioparser_max_cell_size(
-    colspan: int,
-    rowspan: int,
-    ncols: int,
-    nrows: int,
-    table_width: float,
-    table_height: float,
-    *,
-    slack: float = 1.2,
-) -> tuple[float, float]:
-    if ncols < 1 or nrows < 1 or table_width <= 0 or table_height <= 0:
-        return table_width * slack, table_height * slack
-    return (
-        (colspan / ncols) * table_width * slack,
-        (rowspan / nrows) * table_height * slack,
-    )
-
-
-def _bioparser_crop_bbox_plausible(
-    raw: Sequence[float],
-    colspan: int,
-    rowspan: int,
-    ncols: int,
-    nrows: int,
-    table_width: float,
-    table_height: float,
-) -> bool:
-    try:
-        w = float(raw[2]) - float(raw[0])
-        h = float(raw[3]) - float(raw[1])
-    except (TypeError, ValueError, IndexError):
-        return False
-    if w <= 0 or h <= 0:
-        return False
-    max_w, max_h = _bioparser_max_cell_size(
-        colspan, rowspan, ncols, nrows, table_width, table_height
-    )
-    return w <= max_w and h <= max_h
-
-
-def _bioparser_rect_iou(left: Sequence[float], right: Sequence[float]) -> float:
-    try:
-        ax0, ay0, ax1, ay1 = (float(v) for v in left[:4])
-        bx0, by0, bx1, by1 = (float(v) for v in right[:4])
-    except (TypeError, ValueError, IndexError):
-        return 0.0
-    ix0 = max(ax0, bx0)
-    iy0 = max(ay0, by0)
-    ix1 = min(ax1, bx1)
-    iy1 = min(ay1, by1)
-    inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
-    if inter <= 0:
-        return 0.0
-    area_a = max(0.0, ax1 - ax0) * max(0.0, ay1 - ay0)
-    area_b = max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
-    union = area_a + area_b - inter
-    if union <= 0:
-        return 0.0
-    return inter / union
-
-
-def _vlm_anchor_for_crop_bbox(
-    raw: Sequence[float],
-    meta: _VlmHtmlGridMeta,
-    table_width: float,
-    table_height: float,
-) -> tuple[int, int] | None:
-    """Pick the VLM anchor whose nominal slot best overlaps a measured crop box."""
-    slots = _vlm_equal_crop_slots(meta, table_width, table_height)
-    if not slots:
-        return None
-    best: tuple[int, int] | None = None
-    best_iou = 0.0
-    for key, slot in slots.items():
-        iou = _bioparser_rect_iou(raw, slot)
-        if iou > best_iou:
-            best_iou = iou
-            best = key
-    return best if best_iou >= 0.08 else None
-
-
-def _bioparser_vlm_cells_row_col(table_task: Any, records: Any) -> list[dict[str, object]]:
-    """VLM geometry pass: model ``(row,col)`` + crop boxes, filtered to the vision HTML grid."""
-    if not isinstance(table_task, dict) or not isinstance(records, list) or not records:
+    Basic tier uses the structure model's HTML. A native table uses the PDF's HTML.
+    Rectangles from either source are not used. The OCR ran on the upright crop.
+    A turned table is mapped back onto the page afterwards.
+    """
+    if not isinstance(table_task, dict):
         return []
     try:
         angle = int(table_task.get("angle") or 0) % 360
     except (TypeError, ValueError):
         return []
-    if angle != 0:
-        return []
     origin = table_task.get("table_bbox")
     page_size = table_task.get("page_size")
-    if not isinstance(origin, (list, tuple)) or len(origin) != 4:
-        return []
-    if not isinstance(page_size, (list, tuple)) or len(page_size) != 2:
-        return []
-    vlm_html = table_task.get("vlm_html")
-    if not isinstance(vlm_html, str) or not vlm_html.strip():
-        return []
-    keys = _vlm_html_cell_keys(vlm_html)
-    if not keys:
-        return []
-    saved: list[dict[str, object]] = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        row = record.get("row")
-        column = record.get("col")
-        raw = record.get("bbox")
-        if (
-            isinstance(row, bool)
-            or isinstance(column, bool)
-            or not isinstance(row, int)
-            or not isinstance(column, int)
-            or not isinstance(raw, Sequence)
-            or len(raw) < 4
-        ):
-            continue
-        if (row, column) not in keys:
-            continue
-        unit = _bioparser_crop_box(raw, origin, page_size)
-        if unit is None:
-            continue
-        saved.append({"row": row, "col": column, "bbox": unit, "lines": []})
-    return saved
-
-
-def _bioparser_structure_cells(table_task: Any, records: Any) -> list[dict[str, object]]:
-    """Upright structure-model cells, with one line per OCR token that landed inside."""
-    if not isinstance(table_task, dict) or not isinstance(records, list) or not records:
-        return []
-    try:
-        angle = int(table_task.get("angle") or 0) % 360
-    except (TypeError, ValueError):
-        return []
+    if (
+        angle in {90, 180, 270}
+        and isinstance(origin, (list, tuple))
+        and len(origin) == 4
+        and isinstance(page_size, (list, tuple))
+        and len(page_size) == 2
+    ):
+        upright_width, upright_height = _bioparser_upright_size(origin, angle)
+        upright = dict(table_task)
+        upright["angle"] = 0
+        upright["table_bbox"] = [0.0, 0.0, upright_width, upright_height]
+        upright["page_size"] = [upright_width, upright_height]
+        cells = _bioparser_structure_cells(upright)
+        return _bioparser_place_upright_cells(cells, angle, origin, page_size)
     if angle != 0:
         return []
-    origin = table_task.get("table_bbox")
-    page_size = table_task.get("page_size")
-    if not isinstance(origin, (list, tuple)) or len(origin) != 4:
+    basic_html = _bioparser_basic_html(table_task)
+    if not basic_html:
         return []
-    if not isinstance(page_size, (list, tuple)) or len(page_size) != 2:
-        return []
-    vlm_html = table_task.get("vlm_html")
-    grid_meta = (
-        _vlm_html_grid_meta(vlm_html) if isinstance(vlm_html, str) and vlm_html.strip() else None
-    )
-    try:
-        table_width = float(origin[2]) - float(origin[0])
-        table_height = float(origin[3]) - float(origin[1])
-    except (TypeError, ValueError, IndexError):
-        table_width = 0.0
-        table_height = 0.0
-    tokens = []
-    for item in table_task.get("ocr_result") or []:
-        if not isinstance(item, (list, tuple)) or len(item) < 2 or not isinstance(item[1], str):
-            continue
-        rect = _bioparser_quad_rect(item[0])
-        text = html.unescape(item[1])
-        if rect is None or text == "":
-            continue
-        tokens.append((rect, text))
-    saved: list[dict[str, object]] = []
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        row = record.get("row")
-        column = record.get("col")
-        raw = record.get("bbox")
-        if (
-            isinstance(row, bool)
-            or isinstance(column, bool)
-            or not isinstance(row, int)
-            or not isinstance(column, int)
-            or not isinstance(raw, Sequence)
-            or len(raw) < 4
-        ):
-            continue
-        if grid_meta is not None:
-            model_key = (row, column)
-            slots = _vlm_equal_crop_slots(grid_meta, table_width, table_height)
-            model_slot = slots.get(model_key) if model_key in grid_meta.keys else None
-            model_iou = (
-                _bioparser_rect_iou(raw, model_slot) if isinstance(model_slot, list) else 0.0
-            )
-            remapped = False
-            if model_key in grid_meta.keys and model_iou >= 0.12:
-                row, column = model_key
-            else:
-                placed = _vlm_anchor_for_crop_bbox(raw, grid_meta, table_width, table_height)
-                if placed is not None:
-                    row, column = placed
-                    remapped = placed != model_key
-            key = (row, column)
-            if key not in grid_meta.keys:
-                continue
-            rowspan, colspan = grid_meta.spans.get(key, (1, 1))
-            slot = slots.get(key)
-            slot_iou = _bioparser_rect_iou(raw, slot) if isinstance(slot, list) else 0.0
-            plausible = _bioparser_crop_bbox_plausible(
-                raw,
-                colspan,
-                rowspan,
-                grid_meta.ncols,
-                grid_meta.nrows,
-                table_width,
-                table_height,
-            )
-            if remapped:
-                if not plausible and ((colspan == 1 and rowspan == 1) or slot_iou < 0.12):
-                    continue
-            elif not plausible and model_iou < 0.45:
-                continue
-        lines = []
-        for rect, text in tokens:
-            if _bioparser_rect_overlap_fraction(rect, raw) < 0.55:
-                continue
-            token_unit = _bioparser_crop_box(rect, origin, page_size)
-            if token_unit is None:
-                continue
-            crop_unit = _bioparser_crop_box(raw, origin, page_size)
-            if crop_unit is None:
-                continue
-            gx0 = max(token_unit[0], crop_unit[0])
-            gx1 = min(token_unit[2], crop_unit[2])
-            if gx1 <= gx0:
-                continue
-            lines.append(
-                {
-                    "y0": max(token_unit[1], crop_unit[1]),
-                    "y1": min(token_unit[3], crop_unit[3]),
-                    "glyphs": [{"t": text, "x0": gx0, "x1": gx1}],
-                }
-            )
-        unit = _bioparser_crop_box(raw, origin, page_size)
-        if unit is None:
-            continue
-        saved.append({"row": row, "col": column, "bbox": unit, "lines": lines})
-    return saved
+    reading = dict(table_task)
+    reading["angle"] = 0
+    reading["vlm_html"] = basic_html
+    return cast(list[dict[str, object]], _bioparser_match_vlm_cells(reading))
 
 
 _bioparser_native_cells: ContextVar[tuple[str, list[dict[str, object]]] | None] = ContextVar(
@@ -445,66 +226,41 @@ _bioparser_native_cells: ContextVar[tuple[str, list[dict[str, object]]] | None] 
 )
 
 
-class _VlmTableGridParser(HTMLParser):
-    """Occupied ``(row, column)`` anchors for each ``<td>/<th>`` in VLM HTML."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.keys: set[tuple[int, int]] = set()
-        self._table_depth = 0
-        self._row = -1
-        self._col = 0
-        self._in_cell = False
-        self._rowspan = 1
-        self._colspan = 1
-        self._occupied: set[tuple[int, int]] = set()
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "table":
-            self._table_depth += 1
-            return
-        if self._table_depth != 1:
-            return
-        if tag == "tr":
-            self._row += 1
-            self._col = 0
-            return
-        if tag not in {"td", "th"}:
-            return
-        while (self._row, self._col) in self._occupied:
-            self._col += 1
-        attr = {key: value for key, value in attrs if value is not None}
-        self._rowspan = _vlm_parse_span(attr.get("rowspan"))
-        self._colspan = _vlm_parse_span(attr.get("colspan"))
-        self._in_cell = True
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "table":
-            self._table_depth = max(0, self._table_depth - 1)
-            return
-        if self._table_depth != 1 or tag not in {"td", "th"} or not self._in_cell:
-            return
-        self.keys.add((self._row, self._col))
-        for row_off in range(self._rowspan):
-            for col_off in range(self._colspan):
-                self._occupied.add((self._row + row_off, self._col + col_off))
-        self._col += self._colspan
-        self._in_cell = False
-
-
-def _bioparser_task_wireless_cells(table_task: Any) -> list[dict[str, object]] | None:
-    """SLANet batch_predict stores ``bioparser_cells`` on the task dict, not inside ``table_res``."""
-    if not isinstance(table_task, dict):
-        return None
-    root = table_task.get("bioparser_cells")
-    if isinstance(root, list) and root:
-        return root
-    nested = table_task.get("table_res")
-    if isinstance(nested, dict):
-        inner = nested.get("bioparser_cells")
-        if isinstance(inner, list) and inner:
-            return inner
-    return None
+def _bioparser_glyph_blocks(blocks: Any) -> list[dict[str, object]]:
+    """Glyph lines and table cells for one flat page, keyed by each block's index."""
+    found: list[dict[str, object]] = []
+    if not isinstance(blocks, list):
+        return found
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        index = block.get("index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            continue
+        kept: list[dict[str, object]] = []
+        lines = block.get("_lines") or block.get("lines")
+        if isinstance(lines, list):
+            for line in lines:
+                if not isinstance(line, dict):
+                    continue
+                bbox = line.get("bbox")
+                glyphs = line.get("glyphs")
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                    continue
+                if not isinstance(glyphs, list):
+                    continue
+                kept.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
+        cells = block.get("bioparser_table_cells")
+        cell_items = cells if isinstance(cells, list) and cells else None
+        if not kept and cell_items is None:
+            continue
+        item: dict[str, object] = {"index": index}
+        if kept:
+            item["lines"] = kept
+        if cell_items is not None:
+            item["cells"] = cell_items
+        found.append(item)
+    return found
 
 
 def _bioparser_vlm_table_html(block: Any) -> str | None:
@@ -522,42 +278,6 @@ def _bioparser_vlm_table_html(block: Any) -> str | None:
             if isinstance(body, str) and body.strip():
                 return body
     return None
-
-
-def _vlm_html_cell_keys(html_code: str) -> set[tuple[int, int]]:
-    parser = _VlmTableGridParser()
-    parser.feed(html_code)
-    parser.close()
-    return parser.keys
-
-
-def _filter_cells_to_vlm_grid(
-    html_code: str, measured: list[dict[str, object]]
-) -> list[dict[str, object]]:
-    """Keep structure cells whose ``(row, col)`` exists in the VLM HTML grid."""
-    meta = _vlm_html_grid_meta(html_code)
-    keys = meta.keys
-    if not keys:
-        return []
-    kept: list[dict[str, object]] = []
-    for raw in measured:
-        if not isinstance(raw, dict):
-            continue
-        row = raw.get("row")
-        column = raw.get("col")
-        if (
-            isinstance(row, bool)
-            or isinstance(column, bool)
-            or not isinstance(row, int)
-            or not isinstance(column, int)
-        ):
-            continue
-        if (row, column) not in keys:
-            continue
-        if raw.get("bbox") is None and not raw.get("lines"):
-            continue
-        kept.append(raw)
-    return kept
 
 
 def _flatten_middle_blocks(pages: Any) -> list[tuple[int | None, dict[str, object]]]:
@@ -758,6 +478,9 @@ def _bioparser_place_upright_cells(
             if not isinstance(glyphs, list):
                 continue
             if angle in {90, 270}:
+                # One line, read down the page. Each letter keeps the band the turn gave it.
+                vertical_glyphs: list[dict[str, object]] = []
+                vertical_bands: list[list[float]] = []
                 for glyph in glyphs:
                     if not isinstance(glyph, dict):
                         continue
@@ -774,11 +497,22 @@ def _bioparser_place_upright_cells(
                     )
                     if turned is None:
                         continue
-                    lines.append(
+                    vertical_glyphs.append(
                         {
+                            "t": glyph.get("t", ""),
+                            "x0": turned[0],
+                            "x1": turned[2],
                             "y0": turned[1],
                             "y1": turned[3],
-                            "glyphs": [{"t": glyph.get("t", ""), "x0": turned[0], "x1": turned[2]}],
+                        }
+                    )
+                    vertical_bands.append(turned)
+                if vertical_glyphs:
+                    lines.append(
+                        {
+                            "y0": min(band[1] for band in vertical_bands),
+                            "y1": max(band[3] for band in vertical_bands),
+                            "glyphs": vertical_glyphs,
                         }
                     )
                 continue

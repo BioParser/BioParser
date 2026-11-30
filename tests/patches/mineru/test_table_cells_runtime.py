@@ -86,32 +86,72 @@ def test_a_turned_native_cell_keeps_its_box_without_lines() -> None:
     assert saved[0]["lines"] == []
 
 
-def test_structure_cells_skip_a_rotated_crop_and_place_an_upright_token() -> None:
-    record = {"row": 0, "col": 0, "bbox": [0, 0, 20, 10]}
+def test_basic_cells_place_a_sideways_crop_back_on_the_page() -> None:
+    # The crop is 40 wide and 100 tall. OCR saw it upright, 100 wide and 40 tall.
+    # A leftover structure rectangle is ignored.
     turned = {
         "angle": 90,
-        "table_bbox": [10, 20, 40, 50],
-        "page_size": [100, 100],
-        "ocr_result": [],
+        "table_bbox": [100, 200, 140, 300],
+        "page_size": [1000, 1000],
+        "table_block": {"content": "<table><tr><td>Age</td><td>Sex</td></tr></table>"},
+        "ocr_result": [
+            ([[10, 5], [28, 5], [28, 14], [10, 14]], "Age", 0.9),
+            ([[40, 5], [70, 5], [70, 14], [40, 14]], "Sex", 0.9),
+        ],
     }
-    assert _PATCH._bioparser_structure_cells(turned, [record]) == []
-    upright = {
-        "angle": 0,
-        "table_bbox": [10, 20, 40, 50],
-        "page_size": [100, 100],
-        "ocr_result": [([[2, 2], [8, 2], [8, 6], [2, 6]], "Na&amp;", 0.9)],
-    }
-    saved = _PATCH._bioparser_structure_cells(upright, [record])
-    assert saved[0]["bbox"] == pytest.approx([0.1, 0.2, 0.3, 0.3])
-    assert saved[0]["lines"][0]["glyphs"] == [{"t": "Na&", "x0": 0.12, "x1": 0.18}]
-
-
-def test_slanet_cells_drop_a_placeholder_box() -> None:
-    records = _PATCH._bioparser_slanet_cells(
-        [[0, 0, 0, 0], [1, 2, 5, 6]],
-        [[0, 0, 0, 0], [1, 1, 2, 2]],
+    saved = _by_cell(
+        _PATCH._bioparser_structure_cells(turned, [{"row": 0, "col": 0, "bbox": [10, 5, 30, 15]}])
     )
-    assert records == [{"row": 1, "col": 2, "bbox": [1.0, 2.0, 5.0, 6.0]}]
+    assert set(saved) == {(0, 0), (0, 1)}
+    assert _cell_text(saved[(0, 0)]) == "Age"
+    assert saved[(0, 0)]["bbox"][2] > saved[(0, 0)]["bbox"][0]
+
+
+def test_a_formula_marker_between_the_halves_does_not_hide_the_number() -> None:
+    html = "<table><tr><td>6 3 . 1 8   \\pm   5 . 8 4</td></tr></table>"
+    task = {
+        "angle": 0,
+        "table_bbox": [0, 0, 100, 20],
+        "page_size": [100, 20],
+        "vlm_html": html,
+        "ocr_result": [
+            _token(30, 2, 50, 8, "63.18"),
+            _token(52, 2, 60, 8, "<eq>\\pm</eq>"),
+            _token(62, 2, 80, 8, "5.84"),
+        ],
+    }
+    saved = _MATCH._bioparser_match_vlm_cells(task)
+    assert len(saved) == 1
+    assert _cell_text(saved[0]) == "63.18\\pm5.84"
+
+
+def test_a_formula_that_holds_the_whole_number_still_matches() -> None:
+    html = "<table><tr><td>6 3 . 1 8   \\pm   5 . 8 4</td></tr></table>"
+    task = {
+        "angle": 0,
+        "table_bbox": [0, 0, 100, 20],
+        "page_size": [100, 20],
+        "vlm_html": html,
+        "ocr_result": [_token(30, 2, 80, 8, "<eq>63.18 \\pm 5.84</eq>")],
+    }
+    saved = _MATCH._bioparser_match_vlm_cells(task)
+    assert len(saved) == 1
+    assert _cell_text(saved[0]) == "63.18\\pm5.84"
+
+
+def test_basic_cells_read_the_crop_and_ignore_structure_rectangles() -> None:
+    html = "<table><tr><td>GLS</td><td>0.3582</td></tr></table>"
+    task = {
+        "angle": 0,
+        "table_bbox": [0, 0, 100, 40],
+        "page_size": [100, 40],
+        "table_block": {"content": html},
+        "ocr_result": [_token(2, 2, 20, 8, "GLS"), _token(52, 2, 80, 8, "0.3582")],
+    }
+    wide = {"row": 0, "col": 0, "bbox": [0, 0, 100, 10]}
+    saved = _by_cell(_PATCH._bioparser_structure_cells(task, [wide]))
+    assert set(saved) == {(0, 0), (0, 1)}
+    assert _cell_text(saved[(0, 1)]) == "0.3582"
 
 
 def test_vlm_table_html_reads_nested_table_body() -> None:
@@ -129,73 +169,23 @@ def test_vlm_table_html_reads_nested_table_body() -> None:
     assert _PATCH._bioparser_vlm_table_html({"type": "table", "content": "<table/>"}) == "<table/>"
 
 
-def test_vlm_grid_filter_keeps_only_matching_coordinates() -> None:
-    html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
-    measured = [
-        {"row": 0, "col": 0, "bbox": [0.1, 0.1, 0.2, 0.2], "lines": []},
-        {"row": 0, "col": 9, "bbox": [0.3, 0.1, 0.4, 0.2], "lines": []},
-        {"row": 1, "col": 1, "bbox": [0.5, 0.3, 0.6, 0.4], "lines": []},
-    ]
-    filtered = _PATCH._filter_cells_to_vlm_grid(html, measured)
-    assert [((c["row"], c["col"])) for c in filtered] == [(0, 0), (1, 1)]
-
-
-def test_vlm_row_col_pass_trusts_model_indices_without_iou() -> None:
-    html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
-    records = [
-        {"row": 0, "col": 0, "bbox": [0, 0, 80, 10]},
-        {"row": 1, "col": 1, "bbox": [55, 22, 95, 38]},
-    ]
-    task = {
-        "angle": 0,
-        "table_bbox": [0, 0, 100, 40],
-        "page_size": [200, 200],
-        "vlm_html": html,
-    }
-    saved = _PATCH._bioparser_vlm_cells_row_col(task, records)
-    assert len(saved) == 2
-    assert saved[0]["bbox"] == [0.0, 0.0, 0.4, 0.05]
-    assert saved[0]["lines"] == []
-
-
-def test_vlm_grid_filter_drops_cells_with_no_box_or_lines() -> None:
-    html = "<table><tr><td>x</td></tr></table>"
-    measured = [{"row": 0, "col": 0, "lines": []}]
-    assert _PATCH._filter_cells_to_vlm_grid(html, measured) == []
-
-
-def test_structure_cells_remap_row_by_bbox_when_vlm_html_differs() -> None:
-    html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
-    # Model label (0,0) but ink sits in the second row band.
-    record = {"row": 0, "col": 0, "bbox": [0, 22, 45, 38]}
-    upright = {
-        "angle": 0,
-        "table_bbox": [0, 0, 100, 40],
-        "page_size": [200, 200],
-        "vlm_html": html,
-        "ocr_result": [([[4, 24], [20, 24], [20, 36], [4, 36]], "c", 0.9)],
-    }
-    saved = _PATCH._bioparser_structure_cells(upright, [record])
-    assert len(saved) == 1
-    assert (saved[0]["row"], saved[0]["col"]) == (1, 0)
-    assert saved[0]["lines"]
-
-
-def test_structure_cells_drop_a_bbox_wider_than_vlm_colspan() -> None:
-    html = "<table><tr><td>a</td><td>b</td><td>c</td><td>d</td></tr></table>"
-    record = {"row": 0, "col": 0, "bbox": [0, 0, 80, 10]}
-    upright = {
-        "angle": 0,
-        "table_bbox": [0, 0, 100, 40],
-        "page_size": [200, 200],
-        "vlm_html": html,
-        "ocr_result": [([[2, 2], [12, 2], [12, 8], [2, 8]], "a", 0.9)],
-    }
-    assert _PATCH._bioparser_structure_cells(upright, [record]) == []
-    narrow = {"row": 0, "col": 0, "bbox": [0, 0, 22, 10]}
-    saved = _PATCH._bioparser_structure_cells(upright, [narrow])
-    assert len(saved) == 1
-    assert saved[0]["lines"]
+def test_glyph_blocks_keep_a_table_that_has_cells_and_no_lines() -> None:
+    found = _PATCH._bioparser_glyph_blocks(
+        [
+            {
+                "index": 1,
+                "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a", "x0": 0.1, "x1": 0.2}]}],
+            },
+            {"index": 2, "bioparser_table_cells": [{"row": 0, "col": 0}]},
+            {"index": False},
+            {"index": 3},
+        ]
+    )
+    assert found[0]["index"] == 1
+    assert found[0]["lines"][0]["y0"] == 0.1
+    assert "cells" not in found[0]
+    assert found[1] == {"index": 2, "cells": [{"row": 0, "col": 0}]}
+    assert len(found) == 2
 
 
 def test_tables_extension_merges_late_page_cells() -> None:
@@ -567,6 +557,37 @@ def test_vlm_match_keeps_a_caret_the_ocr_also_printed() -> None:
     assert _cell_text(saved[(0, 0)]) == "R^\u00b2(lm)"
 
 
+def test_a_sideways_line_keeps_one_band_per_letter() -> None:
+    from bioparser.parser.backend.mineru.tables import cells_with_geometry, table_from_html
+
+    cells = [
+        {
+            "row": 0,
+            "col": 0,
+            "bbox": [0.1, 0.1, 0.5, 0.2],
+            "lines": [
+                {
+                    "y0": 0.1,
+                    "y1": 0.2,
+                    "glyphs": [
+                        {"t": "A", "x0": 0.1, "x1": 0.3},
+                        {"t": "B", "x0": 0.3, "x1": 0.5},
+                    ],
+                }
+            ],
+        }
+    ]
+    placed = _PATCH._bioparser_place_upright_cells(cells, 90, [100, 200, 140, 300], [1000, 1000])
+    (line,) = placed[0]["lines"]
+    assert [glyph["t"] for glyph in line["glyphs"]] == ["A", "B"]
+    assert line["glyphs"][0]["y0"] != line["glyphs"][1]["y0"]
+    table = table_from_html("<table><tr><td>AB</td></tr></table>")
+    assert table is not None
+    stored = cells_with_geometry(table.cells, {(0, 0): placed[0]})
+    assert stored[0].lines[0].glyph_y0 is not None
+    assert stored[0].lines[0].glyph_y0[0] != stored[0].lines[0].glyph_y0[1]
+
+
 def test_vlm_cells_turn_a_sideways_table_back_onto_the_page() -> None:
     # The crop is 40 wide and 100 tall. OCR saw it on its side, 100 wide and 40 tall.
     html = "<table><tr><td>Age</td></tr></table>"
@@ -708,12 +729,3 @@ def test_note_table_chars_keeps_recognizer_columns_per_line() -> None:
         assert other == {}
     finally:
         sys.path.remove(str(glyphs))
-
-
-def test_wireless_cells_on_task_root() -> None:
-    task = {
-        "table_res": {"html": "<table/>"},
-        "bioparser_cells": [{"row": 0, "col": 0, "bbox": [1, 1, 2, 2]}],
-    }
-    found = _PATCH._bioparser_task_wireless_cells(task)
-    assert found == [{"row": 0, "col": 0, "bbox": [1, 1, 2, 2]}]

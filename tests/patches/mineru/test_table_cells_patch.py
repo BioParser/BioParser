@@ -92,7 +92,6 @@ def _assert_table_patch(site: Path) -> None:
     )
     assert '"bioparser_table_cells",' in _text(site, _TABLE_PATCH._PAGES)
     assert "bioparser_tables._bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
-    assert "plot_html_table.bioparser_cells = []" in _text(site, _TABLE_PATCH._RECOVER)
     assert "bioparser_tables._bioparser_tables_extension" in glyphs.read_text(encoding="utf-8")
     assert "def _apply_vlm_table_cell_geometry" in _text(site, _TABLE_PATCH._TABLES)
     assert 'block.get("bioparser_table_cells")' in glyphs.read_text(encoding="utf-8")
@@ -118,10 +117,6 @@ def published_sources(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_published_sources_contain_wheel_anchors(published_sources: Path) -> None:
     for relative, anchor in _WHEEL_ANCHORS:
         assert anchor in (published_sources / relative).read_text(encoding="utf-8")
-    for path in published_sources.rglob("*.py"):
-        text = path.read_text(encoding="utf-8")
-        assert "bioparser_table_cells" not in text
-        assert "def _bioparser_cells_from_native" not in text
 
 
 def test_glyph_runtime_has_glyph_extension_anchors(tmp_path: Path, published_sources: Path) -> None:

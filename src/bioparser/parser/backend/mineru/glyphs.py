@@ -216,11 +216,32 @@ def _line_for_run(run: list[int], placed: _Placements) -> TextLine:
     start, end = run[0], run[-1] + 1
     x0: list[float | None] = [None] * (end - start)
     x1: list[float | None] = [None] * (end - start)
+    glyph_y0: list[float | None] = [None] * (end - start)
+    glyph_y1: list[float | None] = [None] * (end - start)
     for at in run:
         x0[at - start] = placed[at].x0
         x1[at - start] = placed[at].x1
+        glyph_y0[at - start] = placed[at].y0
+        glyph_y1[at - start] = placed[at].y1
+    tops = [value for value in glyph_y0 if value is not None]
+    bottoms = [value for value in glyph_y1 if value is not None]
+    # Letters in one band share the line's y. Letters stacked down the page keep a band each.
+    stacked = bool(tops and bottoms) and (
+        max(tops) - min(tops) > 0.004 or max(bottoms) - min(bottoms) > 0.004
+    )
     first = placed[start]
-    return TextLine(start=start, end=end, y0=first.y0, y1=first.y1, x0=x0, x1=x1)
+    if not stacked:
+        return TextLine(start=start, end=end, y0=first.y0, y1=first.y1, x0=x0, x1=x1)
+    return TextLine(
+        start=start,
+        end=end,
+        y0=min(tops),
+        y1=max(bottoms),
+        x0=x0,
+        x1=x1,
+        glyph_y0=glyph_y0,
+        glyph_y1=glyph_y1,
+    )
 
 
 def text_lines_for_block(text: str, raw_lines: object) -> list[TextLine]:

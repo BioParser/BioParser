@@ -1,9 +1,12 @@
 """Keep measured table cell boxes through MinerU and DocVortex.
 
 Each table block gains ``bioparser_table_cells``: row, column, normalized box, and
-glyph lines when the pipeline still has geometry. Applies after ``glyph_edges``, which
-must install ``bioparser_glyphs.py`` first. The finished document stores tables in
-``extensions.bioparser_tables``; see ``bioparser_tables`` for that shape.
+glyph lines. Applies after ``glyph_edges``, which must install ``bioparser_glyphs.py``
+first. The finished document stores tables in ``extensions.bioparser_tables``.
+
+Hooks are listed in the order the data moves: DocVortex native recovery, MinerU
+table analysis, then the finished document. Three routes reach the same matcher.
+See ``bioparser_tables`` for how they connect.
 """
 
 from __future__ import annotations
@@ -19,9 +22,6 @@ _ANALYZERS = "docvortex/analyzers/pdf.py"
 _TAGGED = "docvortex/analyzers/native/pdf/tagged.py"
 _PAGES = "docvortex/postprocess/pages.py"
 _TABLES = "mineru/backend/analysis/pdf/tables.py"
-_SLANET = "mineru/model/table/rec/slanet_plus/main.py"
-_RECOVER = "mineru/model/table/rec/unet_table/utils_table_recover.py"
-_WIRED = "mineru/model/table/rec/unet_table/main.py"
 _WINDOW = "mineru/backend/analysis/pdf/window.py"
 _HYBRID = "mineru/model/runtime/hybrid.py"
 _GLYPHS = "bioparser_glyphs.py"
@@ -177,213 +177,72 @@ MINERU_TABLE_HOOKS = (
     ),
     Hook(
         "mineru/backend/analysis/pdf/tables.py",
-        """    for table_task in table_tasks:
-        cls_label = table_task["table_res"].get("cls_label")
-        try:
-            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            cls_score = 0.0
-        use_wired_model = cls_label == AtomicModelName.WiredTable or (
-            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9
-        )
-        if use_wired_model:
-            try:
-                wireless_html = table_task["table_res"].get("html", "") or ""
-                wired_html = local_model_context.wired_table_model.predict(
-                    table_task["wired_table_img"],
-                    table_task["ocr_result"],
-                    wireless_html,
-                    atomic_token_indices=table_task["atomic_token_indices"],
-                )
-                if wired_html is not None:
-                    table_task["table_res"]["html"] = wired_html
-            except Exception as exc:
-                logger.warning(f"Hybrid medium wired table recognition failed: page_idx={table_task['page_idx']}, error={exc}")
-
-        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
+        """        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
         if html_code:
             table_task["table_block"]["content"] = html_code
 """,
-        """    for table_task in table_tasks:
-        cls_label = table_task["table_res"].get("cls_label")
-        try:
-            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            cls_score = 0.0
-        use_wired_model = cls_label == AtomicModelName.WiredTable or (
-            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9
-        )
-        wireless_html = _trim_medium_table_html(table_task["table_res"].get("html", ""))
-        wired_cells: list[dict[str, object]] = []
-        if use_wired_model:
-            try:
-                wireless_raw = table_task["table_res"].get("html", "") or ""
-                wired_html = local_model_context.wired_table_model.predict(
-                    table_task["wired_table_img"],
-                    table_task["ocr_result"],
-                    wireless_raw,
-                    atomic_token_indices=table_task["atomic_token_indices"],
-                )
-                wired_cells = list(getattr(local_model_context.wired_table_model, "bioparser_cells", []) or [])
-                if wired_html is not None:
-                    table_task["table_res"]["html"] = wired_html
-            except Exception as exc:
-                logger.warning(f"Hybrid medium wired table recognition failed: page_idx={table_task['page_idx']}, error={exc}")
-
-        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
+        """        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
         if html_code:
             table_task["table_block"]["content"] = html_code
-        wireless_records = bioparser_tables._bioparser_task_wireless_cells(table_task)
-        records = (
-            wired_cells
-            if wired_cells
-            else wireless_records
-            if wireless_records
-            else None
-        )
-        structure_cells = bioparser_tables._bioparser_structure_cells(table_task, records)
+        structure_cells = bioparser_tables._bioparser_structure_cells(table_task)
         if structure_cells:
             table_task["table_block"]["bioparser_table_cells"] = structure_cells
 """,
     ),
-)
-
-# -- 4. Wireless structure model: crop-space boxes beside the HTML -----------------
-
-SLANET_HOOKS = (
     Hook(
-        _SLANET,
-        """class PaddleTable:
+        "mineru/backend/analysis/pdf/tables.py",
+        """            if block.get("type") != BlockType.TABLE or _has_non_empty_table_content(block):
+                continue
 """,
-        """def _bioparser_slanet_cells(cell_bboxes, logic_points):
-    \"\"\"One crop-space box per structure cell that the wireless model actually drew.\"\"\"
+        """            if block.get("type") != BlockType.TABLE:
+                continue
+            native_table = _has_non_empty_table_content(block)
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """                    "angle": _normalize_visual_block_angle(block.get("angle", 0)),
+                    "inline_objects": [],
+""",
+        """                    "angle": _normalize_visual_block_angle(block.get("angle", 0)),
+                    "inline_objects": [],
+                    "native": native_table,
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """                    "inline_objects": prepared_objects,
+                }
+""",
+        """                    "inline_objects": prepared_objects,
+                    "native": table_entry["native"],
+                }
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
+
     try:
-        boxes = list(cell_bboxes)
-        points = list(logic_points)
-    except TypeError:
-        return []
-    if len(boxes) != len(points):
-        return []
-    records = []
-    for box, point in zip(boxes, points, strict=True):
-        try:
-            values = [float(value) for value in box]
-            point_values = [int(value) for value in point]
-        except (TypeError, ValueError):
-            continue
-        if len(values) == 8:
-            rect = [min(values[0::2]), min(values[1::2]), max(values[0::2]), max(values[1::2])]
-        elif len(values) >= 4:
-            rect = values[:4]
-        else:
-            continue
-        if rect[2] <= rect[0] or rect[3] <= rect[1] or all(abs(value) < 1e-6 for value in rect):
-            continue
-        if len(point_values) < 4:
-            continue
-        records.append({"row": point_values[0], "col": point_values[2], "bbox": rect})
-    return records
-
-
-class PaddleTable:
+        local_model_context.table_cls_model.batch_predict(table_tasks)
 """,
-    ),
-    Hook(
-        _SLANET,
-        "    elapse: Optional[float] = None\n",
-        "    elapse: Optional[float] = None\n    bioparser_cells: Optional[list] = None\n",
-    ),
-    Hook(
-        _SLANET,
-        """        # 过滤掉占位的bbox
-        mask = ~np.all(cell_bboxes == 0, axis=1)
-        cell_bboxes = cell_bboxes[mask]
+        """    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
+    native_tasks = [task for task in table_tasks if task.get("native")]
+    table_tasks = [task for task in table_tasks if not task.get("native")]
+    for table_task in native_tasks:
+        matched = bioparser_tables._bioparser_structure_cells(table_task)
+        if matched:
+            table_task["table_block"]["bioparser_table_cells"] = matched
+    if not table_tasks:
+        return
 
-        logic_points = self.table_matcher.decode_logic_points(pred_structures)
-        elapse = time.perf_counter() - s
-        return PaddleTableOutput(pred_html, cell_bboxes, logic_points, elapse)
-""",
-        """        logic_points = self.table_matcher.decode_logic_points(pred_structures)
-        bioparser_cells = _bioparser_slanet_cells(cell_bboxes, logic_points)
-        # 过滤掉占位的bbox
-        mask = ~np.all(cell_bboxes == 0, axis=1)
-        cell_bboxes = cell_bboxes[mask]
-
-        elapse = time.perf_counter() - s
-        return PaddleTableOutput(pred_html, cell_bboxes, logic_points, elapse, bioparser_cells)
-""",
-    ),
-    Hook(
-        _SLANET,
-        """            # 过滤掉占位的bbox
-            mask = ~np.all(cell_bboxes == 0, axis=1)
-            cell_bboxes = cell_bboxes[mask]
-
-            logic_points = self.table_matcher.decode_logic_points(pred_structures)
-            result = PaddleTableOutput(pred_html, cell_bboxes, logic_points, 0)
-""",
-        """            logic_points = self.table_matcher.decode_logic_points(pred_structures)
-            bioparser_cells = _bioparser_slanet_cells(cell_bboxes, logic_points)
-            # 过滤掉占位的bbox
-            mask = ~np.all(cell_bboxes == 0, axis=1)
-            cell_bboxes = cell_bboxes[mask]
-
-            result = PaddleTableOutput(pred_html, cell_bboxes, logic_points, 0, bioparser_cells)
-""",
-    ),
-    Hook(
-        _SLANET,
-        """                    table_res["wireless_logic_points"] = result.logic_points
-                    if result.pred_html is not None:
-                        table_res['table_res']['html'] = result.pred_html
-""",
-        """                    table_res["wireless_logic_points"] = result.logic_points
-                    if result.bioparser_cells:
-                        table_res["bioparser_cells"] = result.bioparser_cells
-                    if result.pred_html is not None:
-                        table_res['table_res']['html'] = result.pred_html
+    try:
+        local_model_context.table_cls_model.batch_predict(table_tasks)
 """,
     ),
 )
 
-# -- 5. Wired table HTML: one box per drawn cell -----------------------------------
-
-WIRED_HOOKS = (
-    Hook(
-        _RECOVER,
-        '    table_html = "<html><body><table>"\n',
-        '    plot_html_table.bioparser_cells = []\n    table_html = "<html><body><table>"\n',
-    ),
-    Hook(
-        _RECOVER,
-        """                temp += f"<td{row_span_str}{col_span_str}>{text}</td>"
-""",
-        """                saved = getattr(plot_html_table, "bioparser_cells", None)
-                poly = (
-                    normalized_bboxes[cell_idx]
-                    if normalized_bboxes is not None and 0 <= cell_idx < len(normalized_bboxes)
-                    else None
-                )
-                if isinstance(saved, list) and poly is not None:
-                    xs = [float(point[0]) for point in poly]
-                    ys = [float(point[1]) for point in poly]
-                    rect = [min(xs), min(ys), max(xs), max(ys)]
-                    if rect[2] > rect[0] and rect[3] > rect[1]:
-                        saved.append({"row": row - row_start, "col": col - col_start, "bbox": rect})
-                temp += f"<td{row_span_str}{col_span_str}>{text}</td>"
-""",
-    ),
-    Hook(
-        _WIRED,
-        """            wired_table_results = self.wired_table_model(np_img, ocr_result, atomic_token_indices=atomic_token_indices)
-""",
-        """            wired_table_results = self.wired_table_model(np_img, ocr_result, atomic_token_indices=atomic_token_indices)
-            self.bioparser_cells = list(getattr(plot_html_table, "bioparser_cells", []) or [])
-""",
-    ),
-)
-
-# -- 6. Finished document: table cells beside glyph lines in extensions --------------
+# -- 4. Finished document: table cells beside glyph lines in extensions --------------
 
 GLYPH_EXTENSION_HOOKS = (
     Hook(
@@ -417,38 +276,8 @@ GLYPH_EXTENSION_HOOKS = (
     return found""",
         """def _glyph_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, object]]:
     \"\"\"Blocks of a flat page that have glyph lines, keyed by the index each one just got.\"\"\"
-    found: list[dict[str, object]] = []
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        index = block.get("index")
-        # Tagged text keeps its measured lines apart from the public one-box line.
-        lines = block.get("_lines") or block.get("lines")
-        if not isinstance(index, int) or isinstance(index, bool):
-            continue
-        kept: list[dict[str, object]] = []
-        if isinstance(lines, list):
-            for line in lines:
-                if not isinstance(line, dict):
-                    continue
-                bbox = line.get("bbox")
-                glyphs = line.get("glyphs")
-                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-                    continue
-                if not isinstance(glyphs, list):
-                    continue
-                kept.append({"y0": bbox[1], "y1": bbox[3], "glyphs": glyphs})
-        cells = block.get("bioparser_table_cells")
-        cell_items = cells if isinstance(cells, list) and cells else None
-        if not kept and cell_items is None:
-            continue
-        item: dict[str, object] = {"index": index}
-        if kept:
-            item["lines"] = kept
-        if cell_items is not None:
-            item["cells"] = cell_items
-        found.append(item)
-    return found""",
+    return bioparser_tables._bioparser_glyph_blocks(blocks)
+""",
     ),
     Hook(
         _GLYPHS,
@@ -764,8 +593,6 @@ HOOKS = (
     + ANALYZER_HOOKS
     + PAGES_HOOKS
     + MINERU_TABLE_HOOKS
-    + SLANET_HOOKS
-    + WIRED_HOOKS
     + GLYPH_EXTENSION_HOOKS
     + VLM_GEOMETRY_HOOKS
     + OCR_LIMIT_HOOKS
@@ -783,8 +610,6 @@ FEATURE = Feature(
         ),
         f"MinerU is not {MINERU_VERSION}": (
             _TABLES,
-            _SLANET,
-            _RECOVER,
             _WINDOW,
             _HYBRID,
         ),

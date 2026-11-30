@@ -1,7 +1,14 @@
-"""Read each vision table cell from the OCR of its crop.
+"""Read each table cell from the OCR of its crop.
 
-The vision HTML stays the text. Bands come from cells whose text is unique, and
-equal shares cover the rest. A cell whose text is not found keeps no box.
+Native HTML, structure-model HTML, and vision HTML all arrive here as text. The
+OCR characters of the upright crop are the ink. Bands come from cells whose text
+is unique, and equal shares cover the rest. A cell whose text is not found keeps
+no box.
+
+Spaces are ignored. The written text is tried first. If that misses, ``\\pm``
+becomes ± and braces are dropped. ``<eq>`` tags are stripped and the command
+inside stays, so the same ``\\pm`` still matches. An ``<img>`` token is dropped.
+The match has to be one contiguous run of whole OCR tokens.
 """
 
 from __future__ import annotations
@@ -102,13 +109,6 @@ class _VlmHtmlGridMeta(HTMLParser):
         self.ncols = max(self.ncols, self._col + self._colspan)
         self._col += self._colspan
         self._in_cell = False
-
-
-def _vlm_html_grid_meta(html_code: str) -> _VlmHtmlGridMeta:
-    parser = _VlmHtmlGridMeta()
-    parser.feed(html_code)
-    parser.close()
-    return parser
 
 
 def _vlm_equal_crop_slots(
@@ -294,6 +294,19 @@ def _bioparser_note_table_chars(
     ]
 
 
+def _bioparser_marker_text(text: str) -> str | None:
+    """The text inside a masked formula, or an empty string for an image.
+
+    ``None`` means this token is ordinary OCR text. The ``<eq>`` tags are the mask,
+    not ink. The command inside stays, so ``\\pm`` still matches the cell text.
+    """
+    if text.startswith("<img"):
+        return ""
+    if not (text.startswith("<eq>") and text.endswith("</eq>")):
+        return None
+    return text[4:-5]
+
+
 def _bioparser_ocr_chars(ocr_result: Any, token_chars: Any = None) -> list[dict[str, Any]]:
     """One entry per non-space OCR character, in reading order, boxed in crop space.
 
@@ -309,6 +322,12 @@ def _bioparser_ocr_chars(ocr_result: Any, token_chars: Any = None) -> list[dict[
         text = html.unescape(item[1])
         if rect is None or not text.strip():
             continue
+        # A masked formula is put back as ``<eq>latex</eq>``. The tags are not ink.
+        marker = _bioparser_marker_text(text)
+        if marker is not None:
+            if not marker:
+                continue
+            text = marker
         tokens.append((rect, text))
     tokens.sort(key=lambda token: (token[0][1] + token[0][3]) / 2)
     ordered: list[tuple[list[float], str]] = []
