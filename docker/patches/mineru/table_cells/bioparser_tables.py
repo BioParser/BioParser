@@ -623,14 +623,30 @@ def _bioparser_norm_text(text: str) -> str:
     return "".join(_bioparser_norm_char(char) for char in text if not char.isspace())
 
 
-def _bioparser_plain_marks(text: str) -> str:
+# A command the crop prints as one character. The name is replaced before the
+# backslash is dropped, or ``\pm`` would be left as the letters pm. This is not a
+# LaTeX reader. A fraction, a root, or a command that is not in this list stays words.
+_LATEX_CHARACTERS = {
+    "Delta": "\u0394",
+    "dagger": "\u2020",
+    "pm": "\u00b1",
+    "tau": "\u03c4",
+}
+
+
+def _bioparser_plain_marks(text: str, *, dagger: str = "\u2020") -> str:
     """The vision text with superscript and subscript marks taken out.
 
-    The crop prints ``\\_`` as an underscore and ``\\Delta`` as Δ. A caret, a bare
-    underscore, a brace, and a backslash are the model's marks, not ink. The written
-    text is tried first, because the OCR sometimes prints the caret too.
+    The crop prints ``\\_`` as an underscore and a listed command as its character.
+    A caret, a bare underscore, a brace, and a backslash are the model's marks, not
+    ink. The written text is tried first, because the OCR sometimes prints the caret
+    too. ``dagger`` is the character used for ``\\dagger``. The recognizer sometimes
+    reads that mark as a plus, so the caller tries both.
     """
-    text = text.replace("\\_", "\ue000").replace("\\Delta", "\u0394")
+    text = text.replace("\\_", "\ue000")
+    commands = {**_LATEX_CHARACTERS, "dagger": dagger}
+    for name in sorted(commands, key=len, reverse=True):
+        text = text.replace("\\" + name, commands[name])
     kept: list[str] = []
     for char in text:
         if char in "^_{}\\":
@@ -644,10 +660,13 @@ def _bioparser_plain_marks(text: str) -> str:
 
 def _bioparser_targets(text: str) -> list[str]:
     raw = _bioparser_norm_text(text)
-    plain = _bioparser_plain_marks(text)
+    plains = [_bioparser_plain_marks(text)]
+    if "\\dagger" in text:
+        plains.append(_bioparser_plain_marks(text, dagger="+"))
     targets = [raw] if raw else []
-    if plain and plain not in targets:
-        targets.append(plain)
+    for plain in plains:
+        if plain and plain not in targets:
+            targets.append(plain)
     return targets
 
 
@@ -1018,6 +1037,76 @@ def _bioparser_covers_tokens(
     )
 
 
+def _bioparser_one_gap(target: str, stream: str) -> bool:
+    """True when the strings are the same apart from one character.
+
+    The difference may be a substitution, one missing character, or one extra
+    character. It may sit at either end. A second difference fails.
+    """
+    if abs(len(target) - len(stream)) > 1:
+        return False
+    if target == stream:
+        return True
+    blocks = [
+        block
+        for block in SequenceMatcher(None, target, stream, autojunk=False).get_matching_blocks()
+        if block.size
+    ]
+    if not blocks or blocks[0].a > 1 or blocks[0].b > 1:
+        return False
+    gaps = 1 if blocks[0].a or blocks[0].b else 0
+    end_a = blocks[0].a + blocks[0].size
+    end_b = blocks[0].b + blocks[0].size
+    for block in blocks[1:]:
+        gap_a = block.a - end_a
+        gap_b = block.b - end_b
+        if gap_a < 0 or gap_b < 0 or gap_a > 1 or gap_b > 1:
+            return False
+        if gap_a or gap_b:
+            gaps += 1
+        end_a = block.a + block.size
+        end_b = block.b + block.size
+    tail_a = len(target) - end_a
+    tail_b = len(stream) - end_b
+    if tail_a > 1 or tail_b > 1:
+        return False
+    if tail_a or tail_b:
+        gaps += 1
+    return gaps == 1
+
+
+def _bioparser_single_token_hole(
+    chars: Sequence[dict[str, Any]],
+    token_center: dict[int, tuple[float, float]],
+    used: set[int],
+    rect: Sequence[float],
+    targets: Sequence[str],
+) -> list[tuple[int, dict[str, Any]]] | None:
+    """The one unused OCR token inside a fitted cell, when it is one character off.
+
+    The rectangle already belongs to this cell, and every other token in it was
+    used by a cell that matched. The leftover token may then differ by one
+    character even when the cell is too short for the nine-tenths rule.
+    """
+    inside: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for index, char in enumerate(chars):
+        center = token_center[char["token"]]
+        if rect[0] <= center[0] <= rect[2] and rect[1] <= center[1] <= rect[3]:
+            inside.setdefault(char["token"], []).append((index, char))
+    if len(inside) != 1:
+        return None
+    chosen = next(iter(inside.values()))
+    if any(index in used for index, _ in chosen):
+        return None
+    stream = "".join(char["norm"] for _, char in chosen)
+    if len(stream) < 3:
+        return None
+    for target in targets:
+        if len(target) >= 3 and _bioparser_one_gap(target, stream):
+            return chosen
+    return None
+
+
 def _bioparser_find_spans(
     target: str, pool: Sequence[dict[str, Any]], *, fuzzy: bool
 ) -> list[tuple[int, int]]:
@@ -1339,6 +1428,21 @@ def _bioparser_match_vlm_cells(table_task: Any) -> list[dict[str, object]]:
         for key, chosen in _bioparser_align_columns(
             parser, chars, bands, token_center, used, done, missing
         ).items():
+            emit(key, chosen)
+
+    # A fitted cell that is still empty, with one unused OCR token in its rectangle.
+    # The token may be one character off the plain cell text.
+    for key in parser.order:
+        if key in done:
+            continue
+        band = bands.get(key)
+        text = parser.texts.get(key, "")
+        if band is None or band[1] != "fit" or not text:
+            continue
+        chosen = _bioparser_single_token_hole(
+            chars, token_center, used, band[0], _bioparser_targets(text)
+        )
+        if chosen:
             emit(key, chosen)
     return saved
 

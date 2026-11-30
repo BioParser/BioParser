@@ -455,6 +455,80 @@ def test_vlm_match_drops_latex_marks_the_crop_does_not_print() -> None:
     assert set(saved) == {(0, 0), (0, 1), (0, 2), (0, 3)}
 
 
+def test_vlm_match_reads_plus_minus_and_a_dagger_printed_as_a_plus() -> None:
+    html = (
+        "<table><tr><td>6.0\\dagger^{a,b} \\pm 1.1</td>"
+        "<td>4.7^{b,c} \\pm 0.9</td><td>\\tau_{00}</td></tr></table>"
+    )
+    tokens = [
+        _token(2, 2, 80, 8, "6.0+a,b \u00b1 1.1"),
+        _token(90, 2, 150, 8, "4.7b,c \u00b1 0.9"),
+        _token(160, 2, 190, 8, "\u03c400"),
+    ]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0), (0, 1), (0, 2)}
+
+
+def test_vlm_match_fills_a_fitted_hole_from_its_one_leftover_token() -> None:
+    html = (
+        "<table>"
+        "<tr><td>Alpha</td><td>Beta</td><td>Gamma</td></tr>"
+        "<tr><td>Delta</td><td>4.4-4.6</td><td>29.4^c \\pm 1.2</td></tr>"
+        "<tr><td>Zeta</td><td>Eta</td><td>Theta</td></tr>"
+        "</table>"
+    )
+    tokens = [
+        _token(10, 2, 40, 10, "Alpha"),
+        _token(100, 2, 140, 10, "Beta"),
+        _token(220, 2, 280, 10, "Gamma"),
+        _token(10, 32, 40, 40, "Delta"),
+        _token(100, 32, 150, 40, "4.44.6"),
+        _token(220, 32, 300, 40, "29.4\u00b0 \u00b1 1.2"),
+        _token(10, 62, 40, 70, "Zeta"),
+        _token(100, 62, 140, 70, "Eta"),
+        _token(220, 62, 270, 70, "Theta"),
+    ]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 320, 90]
+    task["page_size"] = [320, 90]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    assert _cell_text(saved[(1, 1)]) == "4.44.6"
+    assert _cell_text(saved[(1, 2)]) == "29.4\u00b0\u00b11.2"
+
+
+def test_vlm_match_leaves_a_hole_when_its_leftover_token_is_a_different_word() -> None:
+    html = (
+        "<table>"
+        "<tr><td>Alpha</td><td>Beta</td><td>Gamma</td></tr>"
+        "<tr><td>Delta</td><td>Width</td><td>Epsilon</td></tr>"
+        "<tr><td>Zeta</td><td>Eta</td><td>Theta</td></tr>"
+        "</table>"
+    )
+    tokens = [
+        _token(10, 2, 40, 10, "Alpha"),
+        _token(100, 2, 140, 10, "Beta"),
+        _token(220, 2, 280, 10, "Gamma"),
+        _token(10, 32, 40, 40, "Delta"),
+        _token(100, 32, 150, 40, "hello"),
+        _token(220, 32, 280, 40, "Epsilon"),
+        _token(10, 62, 40, 70, "Zeta"),
+        _token(100, 62, 140, 70, "Eta"),
+        _token(220, 62, 270, 70, "Theta"),
+    ]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 320, 90]
+    task["page_size"] = [320, 90]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    assert (1, 1) not in saved
+
+
+def test_vlm_match_reads_a_dagger_the_crop_printed_as_a_dagger() -> None:
+    html = "<table><tr><td>6.0\\dagger^{a,b}</td></tr></table>"
+    tokens = [_token(2, 2, 50, 8, "6.0\u2020a,b")]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(_vlm_task(html, tokens)))
+    assert set(saved) == {(0, 0)}
+
+
 def test_vlm_match_keeps_a_caret_the_ocr_also_printed() -> None:
     html = "<table><tr><td>R^2(lm)</td></tr></table>"
     tokens = [_token(2, 2, 40, 8, "R^\u00b2 (lm)")]
