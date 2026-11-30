@@ -879,6 +879,39 @@ def _bioparser_snap_to_gutters(
     return snapped
 
 
+def _bioparser_column_extents(
+    meta: _VlmHtmlGridMeta,
+    anchors: dict[tuple[int, int], list[float]],
+) -> dict[int, tuple[float, float]]:
+    """Horizontal ink of each column, from body cells when the column has any.
+
+    A wrapped header is often wider than the numbers under it. It may widen its
+    own column, but only up to the next column's body. It may not cover those
+    numbers. A column with no body cell is measured from its header.
+    """
+    body: dict[int, tuple[float, float]] = {}
+    header: dict[int, tuple[float, float]] = {}
+    for (row, column), box in anchors.items():
+        if meta.spans.get((row, column), (1, 1))[1] != 1:
+            continue
+        chosen = header if row == 0 else body
+        lo, hi = chosen.get(column, (box[0], box[2]))
+        chosen[column] = (min(lo, box[0]), max(hi, box[2]))
+    extents = dict(body)
+    for column, (hlo, hhi) in header.items():
+        if column not in extents:
+            extents[column] = (hlo, hhi)
+            continue
+        blo, bhi = extents[column]
+        left_limit = max((body[other][1] for other in body if other < column), default=hlo)
+        right_limit = min((body[other][0] for other in body if other > column), default=hhi)
+        lo = min(blo, max(hlo, left_limit))
+        hi = max(bhi, min(hhi, right_limit))
+        if hi > lo:
+            extents[column] = (lo, hi)
+    return extents
+
+
 def _bioparser_anchor_boxes(
     meta: _VlmCellTexts, chars: Sequence[dict[str, Any]], table_width: float = 0.0
 ) -> dict[tuple[int, int], list[float]]:
@@ -903,11 +936,7 @@ def _bioparser_anchor_boxes(
         if len(spans) == 1:
             found[key] = _bioparser_union(chars[spans[0][0] : spans[0][1]])
 
-    columns: dict[int, tuple[float, float]] = {}
-    for (row, column), box in found.items():
-        if meta.spans.get((row, column), (1, 1))[1] == 1:
-            lo, hi = columns.get(column, (box[0], box[2]))
-            columns[column] = (min(lo, box[0]), max(hi, box[2]))
+    columns = _bioparser_column_extents(meta, found)
     x_edges = _bioparser_axis_edges(columns, meta.ncols, table_width)
     if x_edges is None:
         return found
@@ -932,16 +961,13 @@ def _bioparser_fitted_edges(
     chars: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[list[float], list[float], bool]:
     """Column and row edges in crop space, and whether either was fitted to anchors."""
-    columns: dict[int, tuple[float, float]] = {}
+    columns = _bioparser_column_extents(meta, anchors)
     rows: dict[int, tuple[float, float]] = {}
     for (row, column), box in anchors.items():
-        rowspan, colspan = meta.spans.get((row, column), (1, 1))
-        if colspan == 1:
-            lo, hi = columns.get(column, (box[0], box[2]))
-            columns[column] = (min(lo, box[0]), max(hi, box[2]))
-        if rowspan == 1:
-            lo, hi = rows.get(row, (box[1], box[3]))
-            rows[row] = (min(lo, box[1]), max(hi, box[3]))
+        if meta.spans.get((row, column), (1, 1))[0] != 1:
+            continue
+        lo, hi = rows.get(row, (box[1], box[3]))
+        rows[row] = (min(lo, box[1]), max(hi, box[3]))
     x_edges = _bioparser_axis_edges(columns, meta.ncols, table_width)
     if x_edges is not None:
         x_edges = _bioparser_snap_to_gutters(x_edges, columns, chars)

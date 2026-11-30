@@ -469,6 +469,33 @@ def test_vlm_match_reads_plus_minus_and_a_dagger_printed_as_a_plus() -> None:
     assert set(saved) == {(0, 0), (0, 1), (0, 2)}
 
 
+def test_vlm_match_fits_a_column_from_its_body_when_the_header_wraps_wide() -> None:
+    html = (
+        "<table>"
+        "<tr><td>Annual Precipitation</td><td>Seasonality</td></tr>"
+        "<tr><td>Alpha</td><td>394</td></tr>"
+        "<tr><td>Beta</td><td>220</td></tr>"
+        "<tr><td>Gamma</td><td>220</td></tr>"
+        "</table>"
+    )
+    tokens = [
+        _token(10, 2, 230, 12, "Annual Precipitation"),
+        _token(20, 2, 210, 12, "Seasonality"),
+        _token(10, 32, 40, 42, "Alpha"),
+        _token(160, 32, 190, 42, "394"),
+        _token(10, 62, 40, 72, "Beta"),
+        _token(160, 62, 190, 72, "220"),
+        _token(10, 92, 40, 102, "Gamma"),
+        _token(160, 92, 190, 102, "220"),
+    ]
+    task = _vlm_task(html, tokens)
+    task["table_bbox"] = [0, 0, 300, 120]
+    task["page_size"] = [300, 120]
+    saved = _by_cell(_PATCH._bioparser_match_vlm_cells(task))
+    assert _cell_text(saved[(2, 1)]) == "220"
+    assert _cell_text(saved[(3, 1)]) == "220"
+
+
 def test_vlm_match_fills_a_fitted_hole_from_its_one_leftover_token() -> None:
     html = (
         "<table>"
