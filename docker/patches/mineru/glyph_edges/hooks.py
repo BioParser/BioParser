@@ -765,6 +765,7 @@ WINDOW_HOOKS = (
 
 # MinerU copies the context into each stage thread. The failure count has to be one
 # mutable object created here, before those threads start, or a later stage cannot see it.
+# This scope ends before DocVortex builds the document, so closing it must not drop the count.
 DOCUMENT_SCOPE_HOOKS = (
     Hook(
         _OWNERSHIP,
@@ -790,13 +791,13 @@ def runtime_document_scope() -> Iterator[None]:
     """为整份文档保留应用模型，异步线程复制上下文时也沿用同一租约。"""
     from patchkit.guard import close_document, open_document
 
-    errors = open_document()
+    open_document()
     owner = runtime_owner.get()
     if owner is None:
         try:
             yield
         finally:
-            close_document(errors)
+            close_document()
         return
     owner.acquire_document()
     lease = _RuntimeLease(owner)
@@ -807,7 +808,7 @@ def runtime_document_scope() -> Iterator[None]:
         lease.active = False
         _document_lease.reset(token)
         owner.release_document()
-        close_document(errors)
+        close_document()
 ''',
     ),
 )

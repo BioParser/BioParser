@@ -45,22 +45,29 @@ def test_each_failure_counts_even_when_the_log_is_once() -> None:
 
 
 def test_a_failure_in_one_stage_is_visible_in_a_later_stage() -> None:
-    """MinerU runs each stage with asyncio.to_thread. The count has to cross that copy."""
+    """Analysis runs inside the document scope. The document is stored after it closes."""
 
-    async def split() -> int:
+    async def without_a_document() -> int:
         await asyncio.to_thread(guard.note_failure)
         return await asyncio.to_thread(guard.take_errors)
 
-    async def parse() -> int:
-        token = guard.open_document()
+    async def parse() -> tuple[int, int]:
+        guard.open_document()
         try:
-            return await split()
+            await asyncio.to_thread(guard.note_failure)
         finally:
-            guard.close_document(token)
+            guard.close_document()
+        seen = await asyncio.to_thread(guard.take_errors)
+        guard.open_document()
+        try:
+            pass
+        finally:
+            guard.close_document()
+        return seen, await asyncio.to_thread(guard.take_errors)
 
     fresh = contextvars.Context()
-    assert fresh.run(lambda: asyncio.run(split())) == 0
-    assert fresh.run(lambda: asyncio.run(parse())) == 1
+    assert fresh.run(lambda: asyncio.run(without_a_document())) == 0
+    assert fresh.run(lambda: asyncio.run(parse())) == (1, 0)
 
 
 def test_isolated_returns_the_function_result() -> None:

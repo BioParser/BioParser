@@ -39,13 +39,20 @@ _errors: ContextVar[_ErrorCount | None] = ContextVar("bioparser_patch_errors", d
 
 
 def open_document() -> Token[_ErrorCount | None]:
-    """Start this document's count, before MinerU splits the parse across threads."""
+    """Start this document's count, before MinerU splits the parse across threads.
+
+    The next call replaces the object. ``attach_lines`` clears the value.
+    """
     return _errors.set(_ErrorCount())
 
 
-def close_document(token: Token[_ErrorCount | None]) -> None:
-    """Drop this document's count when the parse scope ends."""
-    _errors.reset(token)
+def close_document() -> None:
+    """The analysis scope has ended. The count stays.
+
+    ``runtime_document_scope`` wraps only the analysis. ``attach_lines`` runs
+    after that scope returns, so resetting the variable here would drop every
+    failure from OCR, glyph capture, and the vision cell pass.
+    """
 
 
 def note_failure() -> None:
