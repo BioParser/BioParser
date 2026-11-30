@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,7 @@ from bioparser.services.mineru.client import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+logger = logging.getLogger(__name__)
 
 
 def _mineru_base_url() -> str:
@@ -162,8 +164,9 @@ def create_app(
         try:
             served = list(await MinerUClient.served_tiers(base_url))
             reachable = bool(served)
-        except MinerUError as exc:
-            error = str(exc)
+        except MinerUError:
+            logger.exception("MinerU tier list unavailable")
+            error = "probe failed"
             # Assume every tier might work until proven otherwise; do not disable flash on a probe error.
             served = list(MINERU_TIERS)
         return {
