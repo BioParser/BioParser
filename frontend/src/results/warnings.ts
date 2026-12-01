@@ -67,6 +67,10 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
     fields: ["measurementDeterminedDate", "eventDate"],
     text: (label) => `${label} can be read day first or month first. The printed text is kept.`,
   },
+  date_mismatch: {
+    fields: ["year", "month", "day"],
+    text: (label) => `${label} disagrees with the event date. The stored value is kept.`,
+  },
 };
 
 // Codes that are listed under a row but do not flag it, each with the short text the Flag
