@@ -142,12 +142,15 @@ export interface paths {
          * Job Status
          * @description The job.
          *
-         *     `queued`, `parsing`, `parsed`, and `extracting` are `job_id` and `status`. `failed`
-         *     adds `error`. `done` is `job_id` and `status`. The ETS rows are
+         *     `queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,
+         *     `waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while
+         *     the stage's service cannot take the job, and `waiting_since` is when that wait began.
+         *     Both are null otherwise. `failed` is `job_id`, `status`, `error`, and
+         *     `failed_stage`, the status the job had when it failed. The ETS rows are
          *     `GET /api/jobs/{job_id}/ets`. This route does not read the extraction artifact.
          *
          *     `?detail=full` adds the stored record: `created_at`, `display_name`, `parser`,
-         *     `extractor`, `document_checksum`, and `has_parse_result`.
+         *     `extractor`, and `document_checksum`.
          */
         get: operations["job_status_api_jobs__job_id__get"];
         put?: never;
@@ -383,8 +386,9 @@ export interface components {
              * Extractor
              * @description Extractor backend name
              * @default default
+             * @enum {string}
              */
-            extractor: string;
+            extractor: "default" | "mendel";
         };
         /**
          * DocumentMetadataResponse
@@ -439,7 +443,7 @@ export interface components {
             /** Scientificname */
             scientificName?: string | null;
             /** Verbatimscientificname */
-            verbatimScientificName: string;
+            verbatimScientificName?: string | null;
             /** Taxonid */
             taxonID?: string | null;
             /** Traitvalue */
@@ -587,8 +591,6 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
-            /** Has Parse Result */
-            has_parse_result: boolean;
             /**
              * Job Id
              * Format: uuid
@@ -600,8 +602,16 @@ export interface components {
              */
             status: "failed";
             error: components["schemas"]["SafeError"];
+            /**
+             * Failed Stage
+             * @enum {string}
+             */
+            failed_stage: "queued" | "parsing" | "parsed" | "extracting";
         };
-        /** FailedJobResponse */
+        /**
+         * FailedJobResponse
+         * @description A failed job. ``failed_stage`` is the status the job had when it failed.
+         */
         FailedJobResponse: {
             /**
              * Job Id
@@ -614,6 +624,11 @@ export interface components {
              */
             status: "failed";
             error: components["schemas"]["SafeError"];
+            /**
+             * Failed Stage
+             * @enum {string}
+             */
+            failed_stage: "queued" | "parsing" | "parsed" | "extracting";
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -665,8 +680,6 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
-            /** Has Parse Result */
-            has_parse_result: boolean;
             /**
              * Job Id
              * Format: uuid
@@ -677,10 +690,17 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "parsing" | "parsed" | "extracting" | "done";
+            /** Waiting For */
+            waiting_for: ("parser" | "extractor") | null;
+            /** Waiting Since */
+            waiting_since: string | null;
         };
         /**
          * JobResponse
          * @description One job. Its ETS rows are on ``GET /api/jobs/{job_id}/ets``.
+         *
+         *     ``waiting_for`` names the service the job is waiting for, and ``waiting_since``
+         *     is when that wait began. Both are null unless the stage deferred the job.
          */
         JobResponse: {
             /**
@@ -693,6 +713,10 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "parsing" | "parsed" | "extracting" | "done";
+            /** Waiting For */
+            waiting_for: ("parser" | "extractor") | null;
+            /** Waiting Since */
+            waiting_since: string | null;
         };
         /**
          * Observation
@@ -708,11 +732,15 @@ export interface components {
          *     printed, read with ``verbatimTraitUnit``. ``statisticalMethod`` is the
          *     phrase the paper printed, or empty.
          *
-         *     ``scientificName``, ``traitValue``, and ``traitUnit`` are interpretations
-         *     beside a verbatim citation. The interpretation is omitted when the printed
-         *     token is already the value. ``scientificName`` is the model's reading of the
-         *     accepted name. ``traitValue`` and ``traitUnit`` stay empty until a trait
-         *     list standardizes them.
+         *     ``verbatimScientificName`` is the printed subject. It is omitted when the
+         *     paper does not name one. ``scientificName``, ``traitValue``, and
+         *     ``traitUnit`` are interpretations beside a verbatim citation. The
+         *     interpretation is omitted when the printed token is already the value.
+         *     An interpretation may be stored when its printed citation is absent.
+         *     A consumer checks that citation when it needs the printed token.
+         *     ``scientificName`` is the model's reading of the accepted name.
+         *     ``traitValue`` and ``traitUnit`` stay empty until a trait list
+         *     standardizes them.
          *
          *     The artifact does not enforce a closed set of values. An interpretation's
          *     ``value`` is any non-empty string, including ``traitCode``. An extractor may
@@ -724,7 +752,7 @@ export interface components {
             traitCode?: components["schemas"]["Interpretation"] | null;
             verbatimTraitName: components["schemas"]["Citation"];
             scientificName?: components["schemas"]["Interpretation"] | null;
-            verbatimScientificName: components["schemas"]["Citation"];
+            verbatimScientificName?: components["schemas"]["Citation"] | null;
             traitValue?: components["schemas"]["Interpretation"] | null;
             verbatimTraitValue?: components["schemas"]["Citation"] | null;
             traitUnit?: components["schemas"]["Interpretation"] | null;
@@ -908,7 +936,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "invalid_pdf" | "parse_failed" | "extraction_failed" | "timeout" | "internal_error";
+            code: "invalid_pdf" | "parse_failed" | "extraction_failed" | "timeout" | "deferral_expired" | "retries_exhausted" | "internal_error";
         };
         /** TableCell */
         TableCell: {

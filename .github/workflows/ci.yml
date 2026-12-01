@@ -47,6 +47,7 @@ jobs:
   test-unit:
     name: Unit tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     continue-on-error: ${{ matrix.os != 'ubuntu-latest' }} # Win64/Ubuntu arm failure wont fail run for Ubuntu x64
     strategy:
       fail-fast: false
@@ -61,11 +62,13 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Run unit tests
-        run: uv run pytest -m "not integration and not image"
+        # The compose job below runs the compose tests.
+        run: uv run pytest -m "not integration and not image and not compose"
 
   test-integration:
     name: Integration tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
     strategy:
       fail-fast: false
@@ -123,6 +126,7 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
@@ -163,9 +167,17 @@ jobs:
       - name: Build
         run: npm run build
 
+      # jsdom computes no layout, so a browser checks each page at 360 px (#323).
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser layout tests
+        run: npm run test:e2e
+
   image-groups:
     name: Image dependency groups
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -180,21 +192,18 @@ jobs:
   compose:
     name: Validate Compose
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the parent commit too, for the changed files below
 
       - name: Validate Compose files
         env:
-          # The logging overlay rejects an empty password. .env.example leaves it empty.
-          GRAFANA_ADMIN_PASSWORD: compose-config
           # The Traefik overlay rejects an empty users file path. .env.example leaves it empty.
           TRAEFIK_USERS_FILE: docker/traefik/users.example
-          # Postgres rejects an empty password. .env.example leaves it empty.
-          POSTGRES_PASSWORD: compose-config
-          # The application role rejects an empty password. .env.example leaves it empty.
-          POSTGRES_APP_PASSWORD: compose-app
         run: |
           set -euo pipefail
           # cpu.yml or gpu.yml supplies the vLLM image. The base file alone does not.
@@ -205,18 +214,6 @@ jobs:
           if TRAEFIK_USERS_FILE= validate -f docker-compose.yml -f docker-compose.cpu.yml \
               -f docker-compose.traefik.yml 2>/dev/null; then
             echo "docker-compose.traefik.yml accepted an empty TRAEFIK_USERS_FILE" >&2
-            exit 1
-          fi
-          # Postgres must not start without a password the operator set.
-          if POSTGRES_PASSWORD= validate -f docker-compose.yml -f docker-compose.cpu.yml \
-              2>/dev/null; then
-            echo "docker-compose.yml accepted an empty POSTGRES_PASSWORD" >&2
-            exit 1
-          fi
-          # The application role must not start without its own password.
-          if POSTGRES_APP_PASSWORD= validate -f docker-compose.yml -f docker-compose.cpu.yml \
-              2>/dev/null; then
-            echo "docker-compose.yml accepted an empty POSTGRES_APP_PASSWORD" >&2
             exit 1
           fi
           validate -f docker-compose.yml -f docker-compose.cpu.yml
@@ -231,3 +228,33 @@ jobs:
           validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.dev.yml
           validate -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.dev.yml
           validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.dev.yml
+
+      # The stack test builds four images and starts the stack: only for a change that can
+      # move a secret. It is in GitHub CI: on main, the deploy waits for it.
+      - name: Find a change that can move a secret
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          pattern='^(docker-compose[^/]*\.yml|\.env\.example|\.dockerignore|docker/.*'
+          pattern+='|src/bioparser/(docker_secrets|scripts/generate_secrets)\.py'
+          pattern+='|tests/test_compose_[^/]*\.py|\.github/workflows/ci\.yml)$'
+          # If git cannot find the base commit, the stack test runs too.
+          if ! files=$(git diff --name-only "$BASE" HEAD) || grep -qE "$pattern" <<< "$files"; then
+            echo "stack=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Python
+        uses: ./.github/actions/setup
+
+      # The python3 of the runner, as on a host. With ./secrets in the build context, the
+      # image check also proves that no build copies the directory.
+      - name: Make the secret files
+        if: steps.changes.outputs.stack == '1'
+        run: python3 src/bioparser/scripts/generate_secrets.py
+
+      # The secrets are files: no step here sets a password.
+      - name: Check the secrets in the Compose config and in a running stack
+        env:
+          BIOPARSER_TEST_COMPOSE_STACK: ${{ steps.changes.outputs.stack }}
+        run: uv run pytest -m compose -v

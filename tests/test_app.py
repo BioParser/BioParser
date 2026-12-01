@@ -63,7 +63,11 @@ _STATUS_FIELDS: dict[JobStatus, dict[str, Any]] = {
     "parsed": {"parse_result_ref": PARSE_REF},
     "extracting": {"parse_result_ref": PARSE_REF},
     "done": {"parse_result_ref": PARSE_REF, "extract_result_ref": EXTRACT_REF},
-    "failed": {"parse_result_ref": PARSE_REF, "error_code": "extraction_failed"},
+    "failed": {
+        "parse_result_ref": PARSE_REF,
+        "error_code": "extraction_failed",
+        "failed_stage": "extracting",
+    },
 }
 
 
@@ -81,8 +85,14 @@ def _job(status: JobStatus, **fields: Any) -> JobState:
 
 
 def _job_json(state: JobState, **extra: Any) -> dict[str, Any]:
-    """The default public body: the id and the status, plus anything that status adds."""
-    return {"job_id": str(state.job_id), "status": state.status} | extra
+    """The default public body: the id and the status, plus anything that status adds.
+
+    A job that has not failed also carries its wait, which is empty here.
+    """
+    body: dict[str, Any] = {"job_id": str(state.job_id), "status": state.status}
+    if state.status != "failed":
+        body |= {"waiting_for": None, "waiting_since": None}
+    return body | extra
 
 
 def test_submit_and_retrieve_job(
@@ -115,7 +125,7 @@ def test_submit_and_retrieve_job(
 
     assert response.status_code == 200
     JOB_STATUS_ADAPTER.validate_python(response.json())
-    assert response.json() == record
+    assert response.json() == record | {"waiting_for": None, "waiting_since": None}
 
     full = client.get(f"/api/jobs/{record['job_id']}?detail=full")
     assert full.status_code == 200
@@ -358,11 +368,11 @@ def test_job_status_openapi_schema() -> None:
     assert "document_checksum" not in done["properties"]
     assert "created_at" in full["properties"]
     assert "document_checksum" in full["properties"]
-    assert "has_parse_result" in full["properties"]
-    assert "has_parse_result" not in done["properties"]
-    assert (
-        "has_parse_result" not in schema["components"]["schemas"]["FailedJobResponse"]["properties"]
-    )
+    assert "has_parse_result" not in full["properties"]
+    assert "failed_stage" not in full["properties"]
+    failed = schema["components"]["schemas"]["FailedJobResponse"]["properties"]
+    assert "failed_stage" in failed
+    assert "failed_stage" in schema["components"]["schemas"]["FailedJobFullResponse"]["properties"]
 
 
 def test_unknown_job_returns_404(client: TestClient) -> None:
@@ -432,6 +442,32 @@ def test_running_job_status(
     assert response.status_code == 200
     JOB_STATUS_ADAPTER.validate_python(response.json())
     assert response.json() == _job_json(state)
+
+
+@pytest.mark.parametrize(("status", "waiting_for"), [("queued", "parser"), ("parsed", "extractor")])
+def test_a_waiting_job_says_what_it_waits_for_and_since_when(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+    status: JobStatus,
+    waiting_for: str,
+) -> None:
+    jobs = stub_api_adapters[1]
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    state = _job(status, waiting_for=waiting_for, waiting_since=since)
+    jobs.states[str(state.job_id)] = state
+
+    plain = client.get(f"/api/jobs/{state.job_id}")
+    full = client.get(f"/api/jobs/{state.job_id}?detail=full")
+    listed = client.get("/api/jobs?detail=full")
+
+    expected = {"waiting_for": waiting_for, "waiting_since": "2026-11-21T08:49:00Z"}
+    assert plain.status_code == 200
+    JOB_STATUS_ADAPTER.validate_python(plain.json())
+    assert plain.json() == _job_json(state, **expected)
+    assert full.status_code == 200
+    assert JobFullResponse.model_validate(full.json()).waiting_since == since
+    assert {key: full.json()[key] for key in expected} == expected
+    assert {key: listed.json()[0][key] for key in expected} == expected
 
 
 def test_succeeded_job_status(
@@ -510,6 +546,7 @@ def test_a_done_job_record_has_no_rows(
     jobs.states[str(state.job_id)] = state
     first = _body_mass_artifact().observations[0]
     cited = first.verbatimScientificName
+    assert cited is not None
     second = first.model_copy(
         update={"traitCode": Interpretation(value="wing_length", passage=cited)}
     )
@@ -902,7 +939,7 @@ def test_a_job_that_failed_before_parsing_has_no_parser_artifact(
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
 ) -> None:
     jobs = stub_api_adapters[1]
-    state = _job("failed", parse_result_ref=None, error_code="invalid_pdf")
+    state = _job("failed", parse_result_ref=None, error_code="invalid_pdf", failed_stage="parsing")
     jobs.states[str(state.job_id)] = state
 
     response = client.get(f"/api/jobs/{state.job_id}/artifacts/parser")
@@ -996,7 +1033,7 @@ def test_the_body_limit_leaves_room_for_the_multipart_envelope() -> None:
     assert limits == [max_body_bytes()]
 
 
-def test_a_failed_job_reports_whether_parsing_finished(
+def test_a_failed_job_reports_the_stage_it_stopped_at(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
 ) -> None:
@@ -1008,9 +1045,11 @@ def test_a_failed_job_reports_whether_parsing_finished(
     full = client.get(f"/api/jobs/{state.job_id}", params={"detail": "full"})
 
     assert plain.status_code == 200
+    assert plain.json()["failed_stage"] == "extracting"
     assert "has_parse_result" not in plain.json()
     assert full.status_code == 200
-    assert full.json()["has_parse_result"] is True
+    assert "has_parse_result" not in full.json()
+    assert full.json()["failed_stage"] == "extracting"
     assert full.json()["error"] == {"code": "timeout"}
 
 
@@ -1019,14 +1058,16 @@ def test_failed_job_status(
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
 ) -> None:
     jobs = stub_api_adapters[1]
-    state = _job("failed", error_code="parse_failed", parse_result_ref=None)
+    state = _job("failed", error_code="parse_failed", parse_result_ref=None, failed_stage="parsing")
     jobs.states[str(state.job_id)] = state
 
     response = client.get(f"/api/jobs/{state.job_id}")
 
     assert response.status_code == 200
     JOB_STATUS_ADAPTER.validate_python(response.json())
-    assert response.json() == _job_json(state, error={"code": "parse_failed"})
+    assert response.json() == _job_json(
+        state, error={"code": "parse_failed"}, failed_stage="parsing"
+    )
 
 
 def test_job_status_returns_503_when_postgres_unavailable(
@@ -1071,7 +1112,6 @@ def test_job_status_response_requires_an_aware_creation_time() -> None:
         "parser": "default",
         "extractor": "default",
         "document_checksum": DOCUMENT_CHECKSUM,
-        "has_parse_result": False,
     }
 
     with pytest.raises(ValidationError, match="timezone"):

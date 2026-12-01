@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 import httpx2
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from bioparser.db import documents as document_queries
 from bioparser.db import engine as database
@@ -287,8 +287,8 @@ STUB_TEXT = "Adult body mass averaged 12.5 g in the sampled population."
 LOCATABLE_TEXT = "Mus musculus: adult body mass 12.5 g."
 LOCATABLE_OBSERVATION: dict[str, Any] = {
     "taxon": "Mus musculus",
-    "trait_code": "body_mass",
-    "value": 12.5,
+    "trait_name": "body mass",
+    "value": "12.5",
     "unit": "g",
     "evidence_block_id": "stub-p1-b0000",
     "quotation": "Mus musculus: adult body mass 12.5 g",
@@ -321,11 +321,20 @@ class StubParser:
         *,
         error: Exception | None = None,
         delay_s: float = 0.0,
+        segments: list[str] | Callable[[JobState], list[str]] | None = None,
     ) -> None:
         self.artifact = artifact if artifact is not None else stub_parser_artifact()
         self.error = error
         self.delay_s = delay_s
+        self._segments = segments
         self.pdfs: list[bytes] = []
+
+    def artifact_path_segments(self, job: JobState) -> list[str]:
+        if callable(self._segments):
+            return self._segments(job)
+        if self._segments is not None:
+            return list(self._segments)
+        return [self.artifact.parser.name, self.artifact.parser.version]
 
     async def parse(self, path: Path) -> ParserArtifact:
         self.pdfs.append(path.read_bytes())
@@ -338,8 +347,13 @@ class StubParser:
 class StubVLLMService:
     """HTTP hop to vLLM"""
 
-    def __init__(self, observations: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        observations: list[dict[str, Any]] | None = None,
+        reply: str | None = None,
+    ) -> None:
         self.observations = observations
+        self.reply = reply
         self.prompts: list[str] = []
         self.system_prompts: list[str] = []
         self.up = True
@@ -357,6 +371,28 @@ class StubVLLMService:
         enable_thinking: bool = False,
     ) -> int:
         return len(parts)
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        enable_thinking: bool = False,
+        timeout: float | None = None,
+    ) -> str:
+        del temperature, max_tokens, enable_thinking, timeout
+        self.prompts.append(prompt)
+        self.system_prompts.append(system_prompt or "")
+        if self.reply is not None:
+            return self.reply
+        return (
+            "verbatimScientificName: Mus musculus\n"
+            "verbatimTraitName: adults\n"
+            "verbatimTraitValue: 12.5\n"
+            "verbatimTraitUnit: kg\n"
+        )
 
     async def generate_model(
         self,
@@ -378,8 +414,8 @@ class StubVLLMService:
                 "observations": [
                     {
                         "taxon": "Mus musculus",  # kotihiiri
-                        "trait_code": "body_mass",
-                        "value": 12.5,
+                        "trait_name": "body mass",
+                        "value": "12.5",
                         "unit": "g",
                         "evidence_block_id": ident,
                         "quotation": "12.5 g",
@@ -490,6 +526,10 @@ class StubArtifactStorage:
 _jobs: list["StubJobs"] = []
 
 
+# A claim and a failure end a recorded wait, as in bioparser.db.jobs.
+_NOT_WAITING: dict[str, object] = {"waiting_for": None, "waiting_since": None}
+
+
 class StubJobs:
     """One in-memory jobs and documents table for the API tests and both worker handler tests."""
 
@@ -506,6 +546,10 @@ class StubJobs:
         self.doc_create_error: Exception | None = None
         self.doc_get_error: Exception | None = None
         self.delete_error: Exception | None = None
+        self.waiting_error: Exception | None = None
+        self.clear_waiting_error: Exception | None = None
+        # The database's now() for a recorded wait.
+        self.now = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
 
     @property
     def state(self) -> JobState | None:
@@ -552,17 +596,59 @@ class StubJobs:
             if "failed" not in ALLOWED_TRANSITIONS[state.status]:
                 return "skipped"
             self.states[str(job_id)] = state.with_changes(
-                status="failed", error_code="internal_error"
+                status="failed",
+                error_code="retries_exhausted",
+                failed_stage=state.status,
+                **_NOT_WAITING,
             )
             return "exhausted"
         if status == "parsing":
-            claimed = state.with_changes(status=status, parsing_claims=state.parsing_claims + 1)
+            claimed = state.with_changes(
+                status=status, parsing_claims=state.parsing_claims + 1, **_NOT_WAITING
+            )
         else:
             claimed = state.with_changes(
-                status=status, extracting_claims=state.extracting_claims + 1
+                status=status, extracting_claims=state.extracting_claims + 1, **_NOT_WAITING
             )
         self.states[str(job_id)] = claimed
         return "claimed"
+
+    async def record_waiting(
+        self,
+        connection: object,
+        job_id: object,
+        waiting_for: str,
+        *,
+        from_statuses: Collection[str],
+    ) -> bool:
+        self.events.append("job_state.record_waiting")
+        if self.waiting_error is not None:
+            raise self.waiting_error
+        state = self.states.get(str(job_id))
+        if state is None or state.status not in from_statuses:
+            return False
+        if state.waiting_for == waiting_for and state.waiting_since is not None:
+            return False
+        self.states[str(job_id)] = state.with_changes(
+            waiting_for=waiting_for, waiting_since=state.waiting_since or self.now
+        )
+        return True
+
+    async def clear_waiting(
+        self,
+        connection: object,
+        job_id: object,
+        *,
+        from_statuses: Collection[str],
+    ) -> bool:
+        self.events.append("job_state.clear_waiting")
+        if self.clear_waiting_error is not None:
+            raise self.clear_waiting_error
+        state = self.states.get(str(job_id))
+        if state is None or state.status not in from_statuses or state.waiting_for is None:
+            return False
+        self.states[str(job_id)] = state.with_changes(**_NOT_WAITING)
+        return True
 
     async def record_parsed(self, connection: object, job_id: object, artifact_path: str) -> bool:
         state = self.states.get(str(job_id))
@@ -598,7 +684,9 @@ class StubJobs:
             return "skipped"
         if "failed" not in ALLOWED_TRANSITIONS[state.status]:
             return "not_allowed"
-        self.states[str(job_id)] = state.with_changes(status="failed", error_code=code)
+        self.states[str(job_id)] = state.with_changes(
+            status="failed", error_code=code, failed_stage=state.status, **_NOT_WAITING
+        )
         return "recorded"
 
     async def delete_finished(self, connection: object, job_id: object) -> str:
@@ -714,6 +802,25 @@ def bind_jobs(monkeypatch: Any) -> None:
             max_claims=max_claims,
         )
 
+    async def record_waiting(
+        connection: object,
+        job_id: object,
+        waiting_for: str,
+        *,
+        from_statuses: Collection[str],
+    ) -> bool:
+        return await tables[-1].record_waiting(
+            connection, job_id, waiting_for, from_statuses=from_statuses
+        )
+
+    async def clear_waiting(
+        connection: object,
+        job_id: object,
+        *,
+        from_statuses: Collection[str],
+    ) -> bool:
+        return await tables[-1].clear_waiting(connection, job_id, from_statuses=from_statuses)
+
     async def record_parsed(connection: object, job_id: object, artifact_path: str) -> bool:
         return await tables[-1].record_parsed(connection, job_id, artifact_path)
 
@@ -764,7 +871,7 @@ def bind_jobs(monkeypatch: Any) -> None:
     async def list_documents(connection: object) -> list[DocumentRecord]:
         return await tables[-1].list_documents(connection)
 
-    async def open_pool(url: str) -> None:
+    async def open_pool(url: str, *, password: SecretStr | None = None) -> None:
         return None
 
     async def close_pool() -> None:
@@ -787,6 +894,8 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(job_queries, "get", get)
     monkeypatch.setattr(job_queries, "create", create)
     monkeypatch.setattr(job_queries, "claim", claim)
+    monkeypatch.setattr(job_queries, "record_waiting", record_waiting)
+    monkeypatch.setattr(job_queries, "clear_waiting", clear_waiting)
     monkeypatch.setattr(job_queries, "record_parsed", record_parsed)
     monkeypatch.setattr(job_queries, "record_done", record_done)
     monkeypatch.setattr(job_queries, "mark_failed", mark_failed)

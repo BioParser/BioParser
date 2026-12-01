@@ -51,7 +51,7 @@ def _row(
             "verbatimTraitValue": verdict.cited["verbatimTraitValue"],
             "traitUnit": verdict.trait_unit,
             "verbatimTraitUnit": verdict.cited["verbatimTraitUnit"],
-            "taxonRank": verdict.cited["taxonRank"],
+            "taxonRank": verdict.taxon_rank,
             "kingdom": verdict.cited["kingdom"],
             "phylum": verdict.cited["phylum"],
             "class": verdict.cited["class"],

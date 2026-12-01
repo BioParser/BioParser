@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    alpha.image.policy.openshift.io/resolve-names: "*"
+    image.openshift.io/triggers: >-
+      [{"from":{"kind":"ImageStreamTag","name":"extractor-worker:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"extractor-worker\")].image","pause":"false"}]
+  name: extractor-worker
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app: extractor-worker
+  template:
+    metadata:
+      labels:
+        app: extractor-worker
+    spec:
+      # No container uses the Kubernetes API.
+      automountServiceAccountToken: false
+      initContainers:
+        - name: wait-for-api
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until wget -q -O /dev/null http://bioparser:8080/ready; do echo "waiting for api..."; sleep 2; done
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+      containers:
+        - name: extractor-worker
+          image: extractor-worker:latest
+          imagePullPolicy: Always
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8081
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # The URLs in the ConfigMap hold no password. The settings read the passwords from
+          # the files in /run/secrets (secrets_dir).
+          envFrom:
+            - configMapRef:
+                name: bioparser-config
+          # One mount for each file, not a directory: CRI-O on OKD mounts the subscription files
+          # of the node at /run/secrets, and it drops a pod volume at that path.
+          volumeMounts:
+            - mountPath: /data
+              name: artifact-storage
+            - mountPath: /run/secrets/bioparser_redis_password
+              subPath: bioparser_redis_password
+              name: secrets
+              readOnly: true
+            - mountPath: /run/secrets/bioparser_database_password
+              subPath: bioparser_database_password
+              name: secrets
+              readOnly: true
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+      volumes:
+        - name: artifact-storage
+          persistentVolumeClaim:
+            claimName: bioparser-artifact-pvc
+        # Only the keys of the worker. Mode 0440: the container user of OKD is in the group.
+        - name: secrets
+          secret:
+            secretName: bioparser-secret
+            defaultMode: 0440
+            items:
+              - key: REDIS_PASSWORD
+                path: bioparser_redis_password
+              - key: POSTGRES_APP_PASSWORD
+                path: bioparser_database_password

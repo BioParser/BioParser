@@ -8,6 +8,7 @@ from bioparser.extract.backend.default.schema import Extraction
 from bioparser.extract.errors import ExtractionFailedError, ExtractorProcessError
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, EXTRACTOR_VERSIONS
+from bioparser.jobs import JobState
 from bioparser.parser.models import BlockRole, ParserArtifact, TextContent
 from bioparser.services.vllm import VLLMService
 from bioparser.services.vllm.vllm import (
@@ -26,9 +27,14 @@ SKIP_ROLES = frozenset({BlockRole.REFERENCE, BlockRole.HEADER, BlockRole.FOOTER}
 # TODO: Change SYSTEM_PROMPT for ETS
 SYSTEM_PROMPT = """You extract mammal trait measurements from scientific text.
 
-Return only measurements stated explicitly in the text. For each one, set
-evidence_block_id to the [block_id] shown immediately before the sentence, and
-quotation to the exact substring of that block containing the measurement.
+Return only measurements stated explicitly in the text. For each one:
+- Set evidence_block_id to the block id shown in brackets before the block (without the brackets).
+- Set quotation to the exact sentence or passage from that block containing the measurement.
+- Set taxon to the printed scientific name as it appears in the text.
+- Set trait_name to the printed trait name as it appears in the text (e.g. "body mass", "tail length", "HB").
+- Set value to the exact printed number token from the text, keeping any thousands separators or decimal commas (e.g. "1,234" or "2,5"). Do not reformat as a float or use scientific notation.
+- Set unit to the exact printed unit token as it appears in the text (e.g. "g", "kg", "grams", "mm"), or null if the measurement has no unit.
+
 If the text contains no measurements, return an empty observations list."""
 
 
@@ -106,6 +112,13 @@ class DefaultExtractor:
     """The extractor registered as ``default``."""
 
     vllm: VLLMService
+
+    def artifact_path_segments(self, job: JobState) -> list[str]:
+        return [
+            DEFAULT_EXTRACTOR_NAME,
+            EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+            str(job.job_id),
+        ]
 
     async def extract(self, artifact: ParserArtifact) -> ExtractionArtifact:
         try:

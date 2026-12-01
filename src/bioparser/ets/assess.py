@@ -73,6 +73,7 @@ class Assessment(BaseModel):
 
     warnings: tuple[Notice, ...]
     scientific_name: str | None
+    taxon_rank: str | None
     trait_value: str | None
     trait_unit: str | None
     sex: str | None
@@ -110,7 +111,9 @@ def assess(observation: Observation) -> Assessment:
     )
     if scientific_name is not None:
         warnings.append(NotVerified())
-    cited["taxonRank"] = None
+    taxon_rank = _infer_taxon_rank(cited["verbatimScientificName"])
+    if taxon_rank is not None:
+        warnings.append(NotVerified(field="taxonRank"))
 
     # A trait list publishes the standardized value and its unit.
     trait_value = None
@@ -194,6 +197,7 @@ def assess(observation: Observation) -> Assessment:
     return Assessment(
         warnings=tuple(warnings),
         scientific_name=scientific_name,
+        taxon_rank=taxon_rank,
         trait_value=trait_value,
         trait_unit=trait_unit,
         sex=sex,
@@ -216,6 +220,40 @@ def assess(observation: Observation) -> Assessment:
         occurrence_id=occurrence_id,
         cited=cited,
     )
+
+
+def _infer_taxon_rank(name: str | None) -> str | None:
+    if name is None:
+        return None
+
+    normalized = name.strip().lower()
+    words = normalized.split()
+    word_count = len(words)
+    if any(word in {"sp.", "spp.", "cf.", "aff."} for word in words):
+        return None
+
+    if "(" in normalized or ")" in normalized:
+        return None
+    if word_count >= 2 and words[-1].endswith("."):
+        return None
+    if word_count == 1:
+        if normalized.endswith("oidea"):
+            return "superfamily"
+        if normalized.endswith("idae"):
+            return "family"
+        if normalized.endswith("inae"):
+            return "subfamily"
+        if normalized.endswith("ini"):
+            return "tribe"
+        if normalized.endswith("ina"):
+            return "subtribe"
+        return "genus"
+
+    if word_count == 2:
+        return "species"
+    if word_count == 3:
+        return "subspecies"
+    return None
 
 
 def _cited(value: CitationOrCorrection | None) -> str | None:

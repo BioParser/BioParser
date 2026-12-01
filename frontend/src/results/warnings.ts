@@ -80,6 +80,7 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
 // levels for the whole catalogue are #290.
 const INFORMATIONAL: Record<string, string> = {
   "not_verified:scientificName": "Name not verified",
+  "not_verified:taxonRank": "Rank not verified",
 };
 
 // Whether this code makes its row flagged.
@@ -95,6 +96,8 @@ export function informationalLabel(code: string): string | null {
 // Codes with a line of their own: a code that names several columns, or a field the adapter
 // treats differently from the other fields of its kind.
 const COMBINED: Record<string, string> = {
+  "not_verified:taxonRank":
+    "The taxon rank is inferred from the printed scientific name. No taxonomy lookup has confirmed it.",
   "not_in_vocabulary:basisOfRecord":
     "The basis of record is not one of the accepted values. The column is left empty.",
   "not_in_vocabulary:aggregateMeasure":

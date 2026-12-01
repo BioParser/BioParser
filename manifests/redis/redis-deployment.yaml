@@ -22,56 +22,84 @@ spec:
       labels:
         io.kompose.service: redis
     spec:
+      # No container uses the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
       - name: redis
-        image: redis:8.10.2@sha256:97ec88159e6d7cfb5ddef9015386087d58a912de80112f06ebdfa78fa5989901
+        image: redis:8.10.3@sha256:1f88291b4c57bdf249f02eb085a8669889b2d2954e91d4de5118a5da6b78dd53
         env:
         - name: REDIS_MAX_MEMORY
           valueFrom:
             configMapKeyRef:
-              name: bioparser-configmap
+              name: bioparser-config
               key: REDIS_MAX_MEMORY
-        command: ["sh", "-c"]
+        # redis-server reads the password on stdin ("-") as a redis.conf line, as in Compose.
+        # An argument shows in /proc/<pid>/cmdline.
+        command: ["sh", "-ec"]
         args:
         - |
-          redis-server \
+          password=$(cat /etc/bioparser/secrets/redis_password)
+          # The line puts the password between double quotes.
+          case $password in
+            "" | *[!!-~]* | *[\"\\]*)
+              echo "redis: the REDIS_PASSWORD key of bioparser-secret must be printable ASCII without spaces, double quotes or backslashes" >&2
+              exit 1 ;;
+          esac
+          exec redis-server - \
             --appendonly yes \
             --appendfsync everysec \
             --save "" \
             --maxmemory ${REDIS_MAX_MEMORY} \
-            --maxmemory-policy noeviction \
-            --requirepass ""
+            --maxmemory-policy noeviction <<EOF
+          requirepass "$password"
+          EOF
+        # Liveness: Redis answers. A NOAUTH reply also passes, so this probe reads no password.
+        # It also passes while Redis loads its data: Redis sends NOAUTH before LOADING.
         livenessProbe:
           exec:
-            command:
-            - redis-cli
-            - ping
+            command: ["sh", "-c", "redis-cli ping 2>&1 | grep -q -e PONG -e NOAUTH"]
           failureThreshold: 5
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 3
+        # No readiness probe with the password: Kubernetes changes the file after a change of the
+        # Secret, but redis-server keeps the password of its start. Then the probe fails, and
+        # Redis leaves its Service before the restart.
         ports:
         - containerPort: 6379
           protocol: TCP
         resources:
           requests:
-            memory: "768Mi"
-            cpu: "500m"
+            cpu: "100m"
+            memory: "500Mi"
           limits:
-            memory: "768Mi"
-            cpu: "50m"
+            cpu: "500m"
+            memory: "1Gi"
         securityContext:
           allowPrivilegeEscalation: false
           runAsNonRoot: true
         volumeMounts:
         - mountPath: /data
           name: redis-data
+        # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at that path,
+        # and it drops a pod volume there.
+        - mountPath: /etc/bioparser/secrets
+          name: secrets
+          readOnly: true
       restartPolicy: Always
       volumes:
       - name: redis-data
         persistentVolumeClaim:
           claimName: redis-data
+      # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
+      - name: secrets
+        secret:
+          secretName: bioparser-secret
+          defaultMode: 0440
+          items:
+          - key: REDIS_PASSWORD
+            path: redis_password

@@ -55,8 +55,9 @@ results; those stay in artifact storage.
 
 Compose gives the API and both workers `BIOPARSER_DATABASE_URL` as the
 `bioparser_app` login. That role is not a superuser and cannot create roles
-or databases. Its password is `POSTGRES_APP_PASSWORD`, not the superuser
-password. A one-shot `migrate` container logs in as `bioparser`, creates or
+or databases. Its password is the Docker secret `postgres_app_password`, not the
+superuser password. Compose mounts each password as a file under `/run/secrets`.
+The URLs, the environment and `docker inspect` hold no password. A one-shot `migrate` container logs in as `bioparser`, creates or
 upgrades the tables, and then creates `bioparser_app`. It runs from its own
 image, which installs only the migration libraries. The API and the workers
 start after that exit and do not migrate themselves.
@@ -91,10 +92,18 @@ archive. PDFs and versioned outputs live behind an artifact storage interface:
 - **Table:** `jobs`, one row per `job_id`. The `Job` class in `bioparser.db.jobs`
   is that table. The API and both workers query it, and Alembic diffs the class
   when generating a revision.
-- **Writes:** a claim, a recorded result, and a failure are each one statement.
-  The statement changes its own columns and matches only a status that may make
-  that change. No matching row leaves the job as it is. `created_at` and
-  `updated_at` are set by the database. The update trigger sets `updated_at`.
+- **Writes:** a claim, a recorded result, a failure, and a recorded wait are each
+  one statement. The statement changes its own columns and matches only a status
+  that may make that change. No matching row leaves the job as it is. `created_at`
+  and `updated_at` are set by the database. The update trigger sets `updated_at`.
+- **Waits:** when MinerU or vLLM cannot take the job, the stage defers it and
+  records `waiting_for` (`parser` or `extractor`). It sets `waiting_since` only if it
+  is empty, and writes nothing when the row already records that wait. The status and
+  the claim counts stay as they are. A claim or a failure clears both columns in the
+  same statement. A retry before the claim clears them with `clear_waiting`, because
+  the retry also starts the queue's deferral hour again. A deferral because Postgres
+  is not reachable writes nothing. The API
+  cannot reach MinerU or vLLM, so these columns are how it shows the wait.
 - **Retention:** a row stays until something deletes it.
 - **Timeouts:** a driver failure, including one raised by a statement inside
   the transaction, reports `DatabaseError`. The message names the driver error
@@ -185,6 +194,7 @@ stateDiagram-v2
     parsing --> parsing: Retry after an unexpected error
     parsing --> failed: Permanent failure, retry limit, or timeout
     parsed --> extracting: Extractor claims job
+    parsed --> failed: Extract queue gives up before claiming
     extracting --> done: Observations stored
     extracting --> failed: Permanent failure
     done --> [*]
@@ -238,24 +248,37 @@ Convention:
 | Artifact | Path | Builder |
 |---|---|---|
 | Uploaded PDF | `pdf/<pdf-checksum>` | `pdf_path(checksum)` |
-| Parser artifact | `pdf/<pdf-checksum>/parsed/<backend>/<version>` | `parse_result_path(checksum, backend, version)` |
-| Parser artifact of a configured backend | `pdf/<pdf-checksum>/parsed/<backend>/<version>/<configuration>` | `parse_result_path(checksum, backend, version, configuration)` |
-| Extraction artifact | `<parse-result-path>/extracted/<extractor>/<extractor-version>` | `extract_result_path(parse_result_ref, extractor, extractor_version)` |
+| Parser artifact | `pdf/<pdf-checksum>/parsed/<backend-segments>` | `parse_result_path(checksum, segments)` |
+| Extraction artifact | `<parse-result-path>/extracted/<extractor-segments>` | `extract_result_path(parse_result_ref, segments)` |
 
 - `<pdf-checksum>` is the sha256 of the PDF bytes, from `bioparser.hashing`.
-- `<backend>` is the parser backend name and `<version>` its version from
-  `bioparser.parser_names.PARSER_VERSIONS`. Bumping a backend's version gives new results
-  a new path, so results from the old version are not reused.
-- `<configuration>` is the backend setting that also changes the output, as one readable
-  segment. Today only MinerU has one: its tier (`basic`, `standard`, …), so a MinerU result is
-  stored at `pdf/<pdf-checksum>/parsed/mineru/5/standard`. A different tier never reuses
-  another tier's result. The configuration is not part of the version.
+- `<backend-segments>` and `<extractor-segments>` are defined by each parser or extractor
+  via `artifact_path_segments(job)` on `PdfParser` and `Extractor`. Typically this starts
+  with the backend name and its version from `bioparser.parser_names.PARSER_VERSIONS` or
+  `bioparser.extractor_names.EXTRACTOR_VERSIONS`, followed by any configuration or job-scoped
+  segments (for example, `default/3` for the default parser, `mineru/5/standard` for MinerU's
+  `standard` tier, `default/2/<job-id>` for `default`, or `mendel/1/<job-id>` for `mendel`).
+- Because the `default` and `mendel` extractors include `<job-id>`, each job stores its own
+  result and runs extraction again even when an earlier job already extracted that parse, while
+  a retry of the same job keeps its path and reuses any stored result for that job. Parsers do
+  not include `<job-id>`, so parses stay shared across jobs for the same PDF and parser settings.
+  Bumping a backend's version or changing its segments gives a new path so older results are not
+  reused.
+- Every backend and extractor segment must be a valid path segment (legal characters only, at most
+  200 characters, never `.` or `..`); invalid or over-length segments are rejected rather than
+  hashed.
+- Parser paths are capped at 256 characters (half of the 512-character full artifact path limit)
+  so extraction suffixes always have equal room under `/extracted/`. When valid segments combine
+  into a path exceeding 256 characters (parser) or 512 characters (extraction), those segments are
+  replaced by a single sha256 hex digest segment of the JSON-encoded segment list.
 - The extraction path starts from the job's `parse_result_ref`, so it keeps every segment
   of that parse, including a MinerU tier. The extractor worker runs the extractor named
-  on the job and takes its version from `bioparser.extractor_names.EXTRACTOR_VERSIONS` when
-  the extraction runs. The job does not store that version. New jobs name the extractor
-  `default`, whose version is `2`. Bumping it gives new results a new path, so
-  results from the old version are not reused. The builders live in `bioparser.artifact_paths`.
+  on the job and checks the artifact's recorded version against
+  `bioparser.extractor_names.EXTRACTOR_VERSIONS` when the extraction runs. The job does not
+  store that version. New jobs name the extractor `default`, whose version is `2`.
+  `mendel` is a second extractor, at version `1`. A version bump changes that job's
+  path, so a retry does not reuse the result stored under the old version. The builders
+  live in `bioparser.artifact_paths`.
 - Build paths with the builders, never by string formatting. Each builder argument must be
   a single valid segment, so a value like `a/b` cannot change the shape of the path.
 
@@ -264,7 +287,10 @@ Job state holds the document checksum and the artifact paths, typed `ArtifactPat
 | Field | Type | Set |
 |---|---|---|
 | `document_checksum` | sha256 hex | Always. The document this job belongs to. The PDF is `pdf_path(document_checksum)`. |
-| `parse_result_ref` | `ArtifactPath \| None` | In `parsed`, `extracting` and `done`. `None` in `queued`, `parsing` and `failed`. |
+| `parse_result_ref` | `ArtifactPath \| None` | In `parsed`, `extracting` and `done`. Also on `failed` when `failed_stage` is `parsed` or `extracting`. `None` in `queued` and `parsing`, and on `failed` when `failed_stage` is `queued` or `parsing`. |
+| `failed_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `failed`. It is the status the job had when it failed. |
+| `waiting_for` | `parser` or `extractor` | Set while the stage's service cannot take the job and the job is deferred. `parser` only in `queued` or `parsing`, `extractor` only in `parsed` or `extracting`. Cleared by a claim, a retry, or a failure. |
+| `waiting_since` | timestamp | Set together with `waiting_for`: when that wait began. A later deferral keeps it. |
 
 Queue messages carry only `job_id`. Workers read the checksum and the result paths from job state.
 
@@ -299,7 +325,7 @@ source coordinates.
 
 A finished extraction stores one observation per measurement. Each paper field keeps the printed text and a character range in a parser block. A field that cannot be located is not stored, and an observation missing a required field is dropped by its extractor.
 
-The stored file checks shape only. `verbatimScientificName` and `verbatimTraitName` are required. `verbatimTraitValue` is required unless the observation has a minimum or a maximum. `traitCode` is optional. Text is a non-empty string, and a range is ordered. The worker checks every range against the slice it names before storing, for any extractor. A mismatch fails the job. An unresolved name and a unit that cannot be converted are still stored. The file does not decide whether a measurement is good enough to show.
+The stored file checks shape only. `verbatimTraitName` is required. `verbatimScientificName` is omitted when the paper does not print a subject. `verbatimTraitValue` is required unless the observation has a minimum or a maximum. `traitCode` is optional. Text is a non-empty string, and a range is ordered. The worker checks every range against the slice it names before storing, for any extractor. A mismatch fails the job. An unresolved name and a unit that cannot be converted are still stored. The file does not decide whether a measurement is good enough to show.
 
 The ETS adapter is the quality gate for what a user is shown. It copies printed tokens onto the row and warns when a value fails its check. A stored `scientificName` is copied and warns `not_verified:scientificName` until a taxonomy hit replaces it. `traitName`, `traitID`, `traitValue`, and `traitUnit` stay empty until a later lookup. It does not drop the row. An extractor may check a field while it is still working, and drop or repair it before storing. It does not have to. The stored file can hold a reading the row does not copy.
 

@@ -13,6 +13,7 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from bioparser.artifact_paths import pdf_path
@@ -137,9 +138,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
             redis_url = str(settings.redis_url)
             redis_timeout = settings.redis_timeout_seconds
-            await database.open(str(settings.database_url))
+            await database.open(str(settings.database_url), password=settings.database_password)
             parse_queue: JobSubmitter[ParseJobMessage] = DramatiqJobSubmitter.from_redis(
                 redis_url,
+                password=settings.redis_password,
                 name=settings.parse_queue_name,
                 timeout_s=redis_timeout,
             )
@@ -720,12 +722,15 @@ async def job_status(
 ) -> JobStatusResponse:
     """The job.
 
-    `queued`, `parsing`, `parsed`, and `extracting` are `job_id` and `status`. `failed`
-    adds `error`. `done` is `job_id` and `status`. The ETS rows are
+    `queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,
+    `waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while
+    the stage's service cannot take the job, and `waiting_since` is when that wait began.
+    Both are null otherwise. `failed` is `job_id`, `status`, `error`, and
+    `failed_stage`, the status the job had when it failed. The ETS rows are
     `GET /api/jobs/{job_id}/ets`. This route does not read the extraction artifact.
 
     `?detail=full` adds the stored record: `created_at`, `display_name`, `parser`,
-    `extractor`, `document_checksum`, and `has_parse_result`.
+    `extractor`, and `document_checksum`.
     """
     state, display_name = await _read_job(request, _parse_job_id(job_id))
     if detail == "full":
@@ -854,6 +859,16 @@ async def _check_tcp(host: str | None, port: int, timeout: float) -> bool:
         return False
 
 
+async def _check_postgres(timeout: float) -> bool:
+    try:
+        async with asyncio.timeout(timeout):
+            async with database.transaction() as connection:
+                await connection.execute(text("SELECT 1"))
+        return True
+    except (DatabaseError, TimeoutError):
+        return False
+
+
 async def _check_storage(path: str, timeout: float) -> bool:
     def _attempt_storage_write() -> bool:
         try:
@@ -899,19 +914,15 @@ async def readiness() -> ReadinessResponse:
     timeout = settings.dependency_check_timeout_seconds
 
     redis = settings.redis_url
-    if not await _check_tcp(redis.host, redis.port or 6379, timeout):
-        unavailable.append("redis")
+    results = await asyncio.gather(
+        _check_tcp(redis.host, redis.port or 6379, timeout),
+        _check_postgres(timeout),
+        _check_storage(settings.artifact_storage_path, timeout),
+    )
 
-    # PostgresDsn can hold several hosts. Check the first, as libpq tries it first.
-    db = settings.database_url.hosts()[0]
-    if not await _check_tcp(db["host"], db["port"] or 5432, timeout):
-        unavailable.append("postgres")
-
-    if not await _check_storage(
-        settings.artifact_storage_path,
-        timeout,
-    ):
-        unavailable.append("storage")
+    for name, ready in zip(("redis", "postgres", "storage"), results, strict=True):
+        if not ready:
+            unavailable.append(name)
 
     if unavailable:
         raise HTTPException(

@@ -104,10 +104,11 @@ def test_done_requires_both_artifact_refs() -> None:
 
 
 def test_failed_job_round_trips_through_json() -> None:
-    state = _queued(status="failed", error_code="parse_failed")
+    state = _queued(status="failed", error_code="parse_failed", failed_stage="parsing")
     restored = JobState.model_validate_json(state.model_dump_json())
     assert restored == state
     assert restored.error_code == "parse_failed"
+    assert restored.failed_stage == "parsing"
 
 
 # --- status/field invariants --------------------------------------------
@@ -137,9 +138,11 @@ def test_failed_job_may_keep_the_parser_artifact() -> None:
         status="failed",
         parse_result_ref=RESULT_REF,
         error_code="extraction_failed",
+        failed_stage="extracting",
     )
     assert state.parse_result_ref == RESULT_REF
     assert state.extract_result_ref is None
+    assert state.failed_stage == "extracting"
 
 
 def test_failed_job_rejects_extraction_result() -> None:
@@ -149,7 +152,93 @@ def test_failed_job_rejects_extraction_result() -> None:
             parse_result_ref=RESULT_REF,
             extract_result_ref=EXTRACT_REF,
             error_code="extraction_failed",
+            failed_stage="extracting",
         )
+
+
+def test_failed_stage_must_match_the_parser_artifact() -> None:
+    with pytest.raises(ValidationError):
+        _queued(
+            status="failed",
+            error_code="parse_failed",
+            failed_stage="parsing",
+            parse_result_ref=RESULT_REF,
+        )
+    with pytest.raises(ValidationError):
+        _queued(status="failed", error_code="extraction_failed", failed_stage="parsed")
+    with pytest.raises(ValidationError):
+        _queued(status="queued", failed_stage="queued")
+
+
+WAITING_SINCE = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+_FIELDS_FOR: dict[str, dict[str, object]] = {
+    "queued": {},
+    "parsing": {},
+    "parsed": {"parse_result_ref": RESULT_REF},
+    "extracting": {"parse_result_ref": RESULT_REF},
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "waiting_for"),
+    [
+        ("queued", "parser"),
+        ("parsing", "parser"),
+        ("parsed", "extractor"),
+        ("extracting", "extractor"),
+    ],
+)
+def test_a_stage_status_can_wait_for_its_own_service(status: str, waiting_for: str) -> None:
+    state = _queued(
+        status=status,
+        waiting_for=waiting_for,
+        waiting_since=WAITING_SINCE,
+        **_FIELDS_FOR[status],
+    )
+    assert JobState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_a_job_waits_for_nothing_by_default() -> None:
+    state = _queued()
+    assert state.waiting_for is None
+    assert state.waiting_since is None
+
+
+@pytest.mark.parametrize(
+    ("status", "waiting_for"),
+    [("queued", "extractor"), ("parsed", "parser"), ("extracting", "parser")],
+)
+def test_a_job_cannot_wait_for_the_other_stage(status: str, waiting_for: str) -> None:
+    with pytest.raises(ValidationError, match="cannot be waiting"):
+        _queued(
+            status=status,
+            waiting_for=waiting_for,
+            waiting_since=WAITING_SINCE,
+            **_FIELDS_FOR[status],
+        )
+
+
+def test_a_finished_job_cannot_be_waiting() -> None:
+    with pytest.raises(ValidationError, match="cannot be waiting"):
+        _queued(
+            status="failed",
+            error_code="deferral_expired",
+            failed_stage="queued",
+            waiting_for="parser",
+            waiting_since=WAITING_SINCE,
+        )
+
+
+def test_the_wait_and_its_start_are_set_together() -> None:
+    with pytest.raises(ValidationError, match="set together"):
+        _queued(waiting_for="parser")
+    with pytest.raises(ValidationError, match="set together"):
+        _queued(waiting_since=WAITING_SINCE)
+
+
+def test_waiting_since_must_carry_a_time_zone() -> None:
+    with pytest.raises(ValidationError, match="timezone"):
+        _queued(waiting_for="parser", waiting_since=datetime(2026, 11, 21, 8, 49))
 
 
 @pytest.mark.parametrize("status", ["queued", "parsing"])
