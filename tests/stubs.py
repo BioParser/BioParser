@@ -406,7 +406,27 @@ class StubVLLMService:
         self.system_prompts.append(system_prompt)
 
         if self.observations is not None:
-            payload = {"observations": self.observations}
+            observations = (
+                [
+                    {k: v for k, v in item.items() if k != "evidence_block_id"}
+                    for item in self.observations
+                ]
+                if "evidence_block_id" not in response_model.model_fields
+                else self.observations
+            )
+            payload: dict[str, Any] = {"observations": observations}
+        elif "evidence_block_id" not in response_model.model_fields:
+            payload = {
+                "observations": [
+                    {
+                        "taxon": "Mus musculus",  # kotihiiri
+                        "trait_name": "body mass",
+                        "value": "12.5",
+                        "unit": "g",
+                        "quotation": "12.5 g",
+                    }
+                ]
+            }
         else:
             match = re.search(r"\[([^\]]+)\]", prompt)
             ident = match.group(1) if match else "unknown"

@@ -38,23 +38,52 @@ def _observation(
 ) -> Observation | None:
     block_id = _clean_block_id(observation.evidence_block_id)
     block_text = _block_text(parser_artifact, block_id)
-    quotation = observation.quotation
+    quotation = observation.quotation.strip()
     passage = _quotation(block_text, block_id, quotation)
     if passage is None or block_text is None:
         return None
     quote_range = passage.evidence[0]
-    trait_name = _cited(
-        block_text, block_id, quote_range.start, quote_range.end, observation.trait_name
+    value = _cited(
+        block_text,
+        block_id,
+        quote_range.start,
+        quote_range.end,
+        observation.value.strip(),
     )
-    name = _cited(block_text, block_id, quote_range.start, quote_range.end, observation.taxon)
-    value = _cited(block_text, block_id, quote_range.start, quote_range.end, observation.value)
-    if observation.unit is not None:
-        unit = _cited(block_text, block_id, quote_range.start, quote_range.end, observation.unit)
+    if value is None:
+        return None
+    anchor = (value.evidence[0].start, value.evidence[0].end)
+    trait_name = _cited_nearest(
+        block_text,
+        block_id,
+        quote_range.start,
+        quote_range.end,
+        observation.trait_name.strip(),
+        anchor,
+    )
+    name = _cited_nearest(
+        block_text,
+        block_id,
+        quote_range.start,
+        quote_range.end,
+        observation.taxon.strip(),
+        anchor,
+    )
+    unit_text = observation.unit.strip() if observation.unit is not None else ""
+    if unit_text:
+        unit = _cited_nearest(
+            block_text,
+            block_id,
+            quote_range.start,
+            quote_range.end,
+            unit_text,
+            anchor,
+        )
         if unit is None:
             return None
     else:
         unit = None
-    if trait_name is None or name is None or value is None:
+    if trait_name is None or name is None:
         return None
     return Observation(
         verbatimTraitName=trait_name,
@@ -127,6 +156,34 @@ def _cited(
     return Citation(text=needle, evidence=[TextRange(block_id=block_id, start=start, end=end)])
 
 
+def _span_gap(span: tuple[int, int], anchor: tuple[int, int]) -> int:
+    """Character distance between ``span`` and ``anchor`` (0 if they overlap)."""
+    return max(0, anchor[0] - span[1], span[0] - anchor[1])
+
+
+def _cited_nearest(
+    block_text: str,
+    block_id: str,
+    quote_start: int,
+    quote_end: int,
+    needle: str,
+    anchor: tuple[int, int],
+) -> Citation | None:
+    """Cite ``needle`` inside the quote, choosing the unique occurrence closest to ``anchor``."""
+    spans = _token_spans(block_text, quote_start, quote_end, needle)
+    if not spans:
+        return None
+    if len(spans) == 1:
+        start, end = spans[0]
+        return Citation(text=needle, evidence=[TextRange(block_id=block_id, start=start, end=end)])
+    best_gap = min(_span_gap(span, anchor) for span in spans)
+    closest = [span for span in spans if _span_gap(span, anchor) == best_gap]
+    if len(closest) != 1:
+        return None
+    start, end = closest[0]
+    return Citation(text=needle, evidence=[TextRange(block_id=block_id, start=start, end=end)])
+
+
 def _quotation(block_text: str | None, block_id: str, quotation: str) -> Citation | None:
     if block_text is None:
         return None
@@ -137,13 +194,13 @@ def _quotation(block_text: str | None, block_id: str, quotation: str) -> Citatio
     return Citation(text=quotation, evidence=[TextRange(block_id=block_id, start=start, end=end)])
 
 
-def _unique_token_span(
+def _token_spans(
     block_text: str, quote_start: int, quote_end: int, needle: str
-) -> tuple[int, int] | None:
+) -> list[tuple[int, int]]:
     if needle == "":
-        return None
+        return []
     haystack = block_text[quote_start:quote_end]
-    found: int | None = None
+    spans: list[tuple[int, int]] = []
     search_pos = 0
     while True:
         index = haystack.find(needle, search_pos)
@@ -151,16 +208,19 @@ def _unique_token_span(
             break
         abs_start = quote_start + index
         abs_end = abs_start + len(needle)
-
         if _is_boundary_left(block_text, abs_start) and _is_boundary_right(block_text, abs_end):
-            if found is not None:
-                return None  # Ambiguous: occurs more than once on a token boundary
-            found = abs_start
+            spans.append((abs_start, abs_end))
         search_pos = index + 1
+    return spans
 
-    if found is None:
+
+def _unique_token_span(
+    block_text: str, quote_start: int, quote_end: int, needle: str
+) -> tuple[int, int] | None:
+    spans = _token_spans(block_text, quote_start, quote_end, needle)
+    if len(spans) != 1:
         return None
-    return found, found + len(needle)
+    return spans[0]
 
 
 def _unique_span(haystack: str, needle: str, origin: int) -> tuple[int, int] | None:
