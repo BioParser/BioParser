@@ -2,6 +2,9 @@
 #   docker build -f docker/mineru.Dockerfile --target cpu -t bioparser-mineru:cpu .
 #   docker build -f docker/mineru.Dockerfile --target gpu -t bioparser-mineru:gpu .
 #
+# APPLY_PATCHES=0 skips the patch step. The install and the model download stay in earlier
+# layers, so a baseline tag and a patched tag share them. The parity harness uses that.
+#
 # cpu: mineru with ONNX small models, serving the Basic tier (layout, OCR, formula and table
 # models, no VLM). gpu: mineru[full], torch small models plus MinerU's VLM on vLLM, serving
 # the Advanced tier and below (Standard included). Each target builds its venv in a throwaway
@@ -39,31 +42,33 @@ FROM build AS cpu-build
 # The mineru and docvortex pins are checked against MINERU_VERSION and DOCVORTEX_VERSION.
 # mineru takes any docvortex 0.6.x, the library that builds its middle.json: pinned so a new
 # build gives the output the fixtures were made with.
-COPY docker/patches/patchkit /tmp/patches/patchkit
-COPY docker/patches/mineru /tmp/patches/mineru
 # FastAPI 0.165 native telemetry calls opentelemetry._logs.get_logger with positional
 # version and provider arguments. opentelemetry-api 1.46.0 broke that (keyword-only);
 # 1.46.1 restored it. Skip 1.46.0 so /v1/health does not return 500 on the CPU image.
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && uv pip install --python /opt/mineru/bin/python "mineru==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1" \
-    && /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages
+    && uv pip install --python /opt/mineru/bin/python "mineru==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1"
 
 # g=u gives OpenShift's random UID (group 0) the owner's access.
 RUN /opt/mineru/bin/mineru-models-download --tier basic --small-backend onnx -s huggingface \
     && /opt/mineru/bin/mineru-kit models verify --tier basic --small-backend onnx \
     && chmod -R g=u /home/mineru
 
+# After the model download, so a baseline build and a patched build share those layers.
+COPY docker/patches/patchkit /tmp/patches/patchkit
+COPY docker/patches/mineru /tmp/patches/mineru
+ARG APPLY_PATCHES=1
+RUN if [ "$APPLY_PATCHES" = 1 ]; then \
+      /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages; \
+    fi
+
 FROM build AS gpu-build
 
 # full = torch and vLLM. vLLM pins its torch, so no torch index is chosen here: the PyPI
 # wheels (vLLM 0.30, torch 2.13) are CUDA 13 builds and need an NVIDIA driver for CUDA 13.
-COPY docker/patches/patchkit /tmp/patches/patchkit
-COPY docker/patches/mineru /tmp/patches/mineru
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && uv pip install --python /opt/mineru/bin/python "mineru[full]==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1" \
-    && /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages
+    && uv pip install --python /opt/mineru/bin/python "mineru[full]==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1"
 
 # Fail the build if torch is not a CUDA build or vLLM does not import.
 RUN /opt/mineru/bin/python -c "import torch, vllm; assert torch.version.cuda, torch.__version__"
@@ -73,6 +78,14 @@ RUN /opt/mineru/bin/mineru-models-download --tier standard --small-backend torch
     && /opt/mineru/bin/mineru-kit models verify --tier standard --small-backend torch \
         --vlm-engine vllm \
     && chmod -R g=u /home/mineru
+
+# After the model download, so a baseline build and a patched build share those layers.
+COPY docker/patches/patchkit /tmp/patches/patchkit
+COPY docker/patches/mineru /tmp/patches/mineru
+ARG APPLY_PATCHES=1
+RUN if [ "$APPLY_PATCHES" = 1 ]; then \
+      /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages; \
+    fi
 
 #-------------------------------------------
 
