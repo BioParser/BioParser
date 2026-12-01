@@ -658,6 +658,17 @@
   overflow-wrap: anywhere;
 }
 
+.results-field-evidence {
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 /* Remarks can hold line breaks. */
 .results-field-value {
   white-space: pre-line;
@@ -754,6 +765,8 @@
 
 /* The value and the unit differ by line style and weight as well as by color. */
 mark.evidence-value,
+mark.evidence-field,
+mark.evidence-passage,
 mark.evidence-unit {
   padding: 0 0.125em;
   border-radius: 2px;
@@ -761,13 +774,15 @@ mark.evidence-unit {
   text-underline-offset: 0.2em;
 }
 
-mark.evidence-value {
+mark.evidence-value,
+mark.evidence-field {
   background: var(--color-mark-value);
   font-weight: 600;
   text-decoration: underline solid 2px var(--color-mark-value-line);
 }
 
-mark.evidence-unit {
+mark.evidence-unit,
+mark.evidence-passage {
   background: var(--color-mark-unit);
   text-decoration: underline dashed 1px var(--color-mark-unit-line);
 }
@@ -838,12 +853,14 @@ mark.evidence-unit {
   mix-blend-mode: multiply;
 }
 
-.pdf-highlight-value {
+.pdf-highlight-value,
+.pdf-highlight-field {
   background: #fc06;
   border-bottom: 2px solid #a60;
 }
 
-.pdf-highlight-unit {
+.pdf-highlight-unit,
+.pdf-highlight-passage {
   background: #4af4;
   border-bottom: 2px dashed #27b;
 }

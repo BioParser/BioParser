@@ -37,6 +37,18 @@ function renderAt(path: string): ReturnType<typeof createMemoryRouter> {
 }
 
 describe("JobDetailPage evidence", () => {
+  it("opens a field from its URL and removes both selections on close", async () => {
+    const router = renderAt("/jobs/job-1?observation=0&field=sex&other=1");
+    await screen.findByRole("heading", { name: "Evidence for observation 1: Sex" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(router.state.location.search).toBe("?other=1");
+  });
+
+  it("ignores an unsupported field in the URL", async () => {
+    renderAt("/jobs/job-1?observation=0&field=constructor");
+    await screen.findByRole("heading", { name: "Evidence for observation 1" });
+  });
+
   it("opens the evidence view for ?observation", async () => {
     renderAt("/jobs/job-1?observation=0");
     await screen.findByRole("heading", { name: "Evidence for observation 1" });

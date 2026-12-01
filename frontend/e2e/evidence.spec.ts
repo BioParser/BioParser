@@ -5,6 +5,47 @@ import { DONE, mockApi } from "./mockApi.ts";
 // leave the page where it is: a long table puts the row far below the top of the page.
 test.use({ viewport: { width: 1280, height: 800 } });
 
+test("field evidence supports keyboard selection, browser history and focus return", async ({
+  page,
+}) => {
+  await mockApi(page);
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  await page.goto(`/ui/jobs/${DONE}`);
+  await page.getByRole("button", { name: /fields of observation 1$/ }).click();
+  const field = page.getByRole("button", {
+    name: "Show evidence for Scientific name of observation 1",
+    exact: true,
+  });
+  await expect(field).toBeVisible();
+  expect(
+    requests.some((path) => path.endsWith("/artifacts/parser") || path.endsWith("/file")),
+  ).toBe(false);
+  await expect(page.getByRole("button", { name: /Show evidence for References/ })).toHaveCount(0);
+  await field.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/observation=0&field=scientificName$/);
+  await expect(
+    page.getByRole("heading", { name: "Evidence for observation 1: Scientific name" }),
+  ).toBeFocused();
+  await expect(page.locator(".evidence-quote mark.evidence-passage")).toHaveText(
+    "Apodemus sylvaticus",
+  );
+  await expect(page.locator(".pdf-highlight-passage")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(field).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`/jobs/${DONE}$`));
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Evidence for observation 1: Scientific name" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Show evidence for observation 1", exact: true }).click();
+  await expect(page).toHaveURL(/\?observation=0$/);
+  await expect(page.locator(".evidence-quote mark.evidence-value")).toHaveText("21.5");
+  await expect(page.locator(".pdf-highlight-value")).toHaveCount(1);
+  expect(requests.filter((path) => path.endsWith("/artifacts/extraction"))).toHaveLength(1);
+});
+
 test("selecting a row keeps the page where it is", async ({ page }) => {
   await mockApi(page, { count: 30 });
   await page.goto(`/ui/jobs/${DONE}`);
