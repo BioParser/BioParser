@@ -4,7 +4,11 @@ import logging
 from dataclasses import dataclass
 
 from bioparser.extract.backend.default.locate import cited_observations
-from bioparser.extract.backend.default.schema import Extraction
+from bioparser.extract.backend.default.schema import (
+    BlockExtraction,
+    Extraction,
+    ModelObservation,
+)
 from bioparser.extract.errors import ExtractionFailedError, ExtractorProcessError
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, EXTRACTOR_VERSIONS
@@ -24,23 +28,25 @@ LOGGER = logging.getLogger(__name__)
 # Dropping references to cut tokens
 SKIP_ROLES = frozenset({BlockRole.REFERENCE, BlockRole.HEADER, BlockRole.FOOTER})
 
+# Cut a block at most this many times after it hits the token limit. Then fail the job.
+_MAX_SPLITS = 3
+
 # TODO: Change SYSTEM_PROMPT for ETS
-SYSTEM_PROMPT = """You extract mammal trait measurements from scientific text.
+SYSTEM_PROMPT = """You extract mammal trait measurements stated explicitly in the text.
 
-Return only measurements stated explicitly in the text. For each one:
-- Set evidence_block_id to the block id shown in brackets before the block (without the brackets).
-- Set quotation to the exact sentence or passage from that block containing the measurement.
-- Set taxon to the printed scientific name as it appears in the text.
-- Set trait_name to the printed trait name as it appears in the text (e.g. "body mass", "tail length", "HB").
-- Set value to the exact printed number token from the text, keeping any thousands separators or decimal commas (e.g. "1,234" or "2,5"). Do not reformat as a float or use scientific notation.
-- Set unit to the exact printed unit token as it appears in the text (e.g. "g", "kg", "grams", "mm"), or null if the measurement has no unit.
+For every measurement in the text, copy the EXACT words and numbers as printed (never paraphrase, normalize, or fix spelling):
+- quotation: the exact sentence from the text containing that measurement, copied verbatim.
+- taxon: the exact organism or species name as printed in quotation.
+- trait_name: the exact word or phrase in quotation naming the measured trait (copy verbatim; do not substitute a synonym).
+- value: the exact printed number token (e.g. "12.5", "1,234", "2,5"). Do not convert or include letters.
+- unit: the exact printed unit token immediately after or next to value (e.g. "g", "kg", "mm", "cm", "m"). Leave empty only if no unit is printed.
 
-If the text contains no measurements, return an empty observations list."""
+Every extracted field must appear verbatim inside quotation. Extract every measurement even when one sentence mentions multiple traits or species. If there are no measurements, return an empty observations list."""
 
 
 @dataclass(frozen=True, slots=True)
 class Prompt:
-    """Text sent to the model, and the blocks that text was built from."""
+    """Text sent to the model, and the block slice that text came from."""
 
     text: str
     blocks: dict[str, str]
@@ -48,16 +54,16 @@ class Prompt:
 
 @dataclass(frozen=True, slots=True)
 class ModelResult:
-    """One model call: the prompt it was shown, and the payload it returned."""
+    """All per-block prompts shown to the model and the combined payload it returned."""
 
     output: Extraction
-    prompt: Prompt
+    prompts: list[Prompt]
 
 
-async def render_prompt(artifact: ParserArtifact, *, vllm: VLLMService) -> Prompt:
-    """Eligible text blocks, joined for one model call.
+def eligible_blocks(artifact: ParserArtifact) -> list[tuple[str, str]]:
+    """Text blocks that could contain a measurement (both letters and digits).
 
-    References, headers, and footers are omitted. Tables are omitted.
+    References, headers, footers, and tables are omitted.
     """
     eligible: list[tuple[str, str]] = []
     for page in artifact.pages:
@@ -69,42 +75,88 @@ async def render_prompt(artifact: ParserArtifact, *, vllm: VLLMService) -> Promp
             text = block.content.text.strip()
             if not text:
                 continue
+            if not (any(ch.isalpha() for ch in text) and any(ch.isdigit() for ch in text)):
+                continue
             eligible.append((block.block_id, text))
+    return eligible
 
-    parts = [f"[{block_id}] {text}" for block_id, text in eligible]
-    kept_count = await vllm.fit_prefix(parts, system_prompt=SYSTEM_PROMPT)
-    # No eligible block fits. An empty extraction would look like a paper with
-    # no measurements. TODO: A finished extractor covers the whole paper or fails.
-    # This one keeps a shorter prefix, because the current window rejects most papers.
-    if eligible and kept_count == 0:
-        raise VLLMContextLengthError("the prompt does not fit in the context window")
-    if kept_count < len(eligible):
-        LOGGER.warning(
-            "extraction prompt kept %s of %s eligible blocks",
-            kept_count,
-            len(eligible),
-        )
-    kept = eligible[:kept_count]
-    return Prompt(
-        text="\n\n".join(parts[:kept_count]),
-        blocks={block_id: text for block_id, text in kept},
-    )
+
+def _split_once(text: str) -> tuple[str, str] | None:
+    """Split ``text`` into two smaller pieces near the midpoint on whitespace."""
+    if " " not in text.strip():
+        return None
+    mid = len(text) // 2
+    cut = text.rfind(" ", 0, mid + 1)
+    if cut <= 0:
+        cut = text.find(" ")
+    if cut <= 0 or cut >= len(text) - 1:
+        return None
+    left = text[:cut].strip()
+    right = text[cut + 1 :].strip()
+    if not left or not right:
+        return None
+    return left, right
+
+
+async def block_prompts(artifact: ParserArtifact, *, vllm: VLLMService) -> list[Prompt]:
+    """Build one prompt per eligible block piece that fits in the context window."""
+    prompts: list[Prompt] = []
+    for block_id, text in eligible_blocks(artifact):
+        queue = [text]
+        while queue:
+            piece = queue.pop(0)
+            kept = await vllm.fit_prefix([piece], system_prompt=SYSTEM_PROMPT)
+            if kept > 0:
+                prompts.append(Prompt(text=piece, blocks={block_id: piece}))
+                continue
+            split = _split_once(piece)
+            if split is None:
+                raise VLLMContextLengthError("the prompt does not fit in the context window")
+            left, right = split
+            queue[:0] = [left, right]
+    return prompts
 
 
 async def extract_observations(
     vllm: VLLMService,
     artifact: ParserArtifact,
 ) -> ModelResult:
-    prompt = await render_prompt(artifact, vllm=vllm)
-    if not prompt.text:
-        return ModelResult(output=Extraction(), prompt=prompt)
+    prompts = await block_prompts(artifact, vllm=vllm)
+    if not prompts:
+        return ModelResult(output=Extraction(), prompts=[])
 
-    parsed = await vllm.generate_model(
-        prompt.text,
-        Extraction,
-        system_prompt=SYSTEM_PROMPT,
-    )
-    return ModelResult(output=parsed, prompt=prompt)
+    observations: list[ModelObservation] = []
+    for prompt in prompts:
+        block_id, piece_text = next(iter(prompt.blocks.items()))
+        queue: list[tuple[str, int]] = [(piece_text, 0)]
+        while queue:
+            piece, depth = queue.pop(0)
+            try:
+                parsed = await vllm.generate_model(
+                    piece,
+                    BlockExtraction,
+                    system_prompt=SYSTEM_PROMPT,
+                )
+            except VLLMTruncatedError:
+                split = _split_once(piece) if depth < _MAX_SPLITS else None
+                if split is None:
+                    raise
+                LOGGER.warning("extraction split a block piece that ran to the token limit")
+                queue[:0] = [(split[0], depth + 1), (split[1], depth + 1)]
+                continue
+
+            for item in parsed.observations:
+                observations.append(
+                    ModelObservation(
+                        taxon=item.taxon,
+                        trait_name=item.trait_name,
+                        value=item.value,
+                        unit=item.unit.strip() or None,
+                        evidence_block_id=block_id,
+                        quotation=item.quotation,
+                    )
+                )
+    return ModelResult(output=Extraction(observations=observations), prompts=prompts)
 
 
 @dataclass(frozen=True, slots=True)
