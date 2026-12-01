@@ -76,6 +76,8 @@ from .errors import (
     http_error,
 )
 from .job_responses import (
+    cancelled_body,
+    cancelled_body_full,
     job_body,
     job_body_full,
     job_ets_rows,
@@ -83,11 +85,11 @@ from .job_responses import (
 from .middleware import TypedRequestBodyLimitMiddleware
 from .schema import (
     AcceptedJobResponse,
+    CancelJobResponse,
     CreateJobRequest,
     DocumentMetadataResponse,
     EtsRowsResponse,
     HealthResponse,
-    JobStatusFullResponse,
     JobStatusResponse,
     ReadinessResponse,
     ReadinessUnavailableResponse,
@@ -820,7 +822,7 @@ async def delete_job(request: Request, job_id: str) -> Response:
 @app.post(
     "/api/jobs/{job_id}/cancel",
     dependencies=[Depends(require_api_key)],
-    response_model=JobStatusFullResponse,
+    response_model=CancelJobResponse,
     responses={
         401: error_response(UNAUTHORIZED),
         404: error_response(JOB_NOT_FOUND),
@@ -830,11 +832,18 @@ async def delete_job(request: Request, job_id: str) -> Response:
         503: error_response(DATABASE_UNAVAILABLE),
     },
 )
-async def cancel_job(request: Request, job_id: str) -> JobStatusFullResponse:
+async def cancel_job(
+    request: Request,
+    job_id: str,
+    detail: Literal["ets", "full"] = "ets",
+) -> CancelJobResponse:
     """Cancel a job that is `queued`, `parsing`, `parsed` or `extracting`.
 
-    The job becomes `cancelled`, a final status, and the body is the job as
-    `?detail=full` returns it. The check and the write are one statement, so a job
+    The job becomes `cancelled`, a final status. The body is the job as
+    `GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the
+    status the job had when it was cancelled. The stored record does not change, so a
+    client can apply these fields to the job it already has. `?detail=full` adds the
+    stored record, as on the reads. The check and the write are one statement, so a job
     that finishes at the same moment keeps its result and the cancel is `409`. Work
     that is already running is not stopped: its result is not recorded. A parser
     artifact stored before or after the cancel stays and can be reused.
@@ -853,7 +862,9 @@ async def cancel_job(request: Request, job_id: str) -> JobStatusFullResponse:
         raise http_error(409, JOB_ALREADY_FINISHED)
     LOGGER.info("job cancelled", extra=fields)
     state, display_name, title = await _read_job(request, parsed_job_id)
-    return job_body_full(state, display_name, title)
+    if detail == "full":
+        return cancelled_body_full(state, display_name, title)
+    return cancelled_body(state)
 
 
 @app.get(

@@ -189,8 +189,11 @@ export interface paths {
          * Cancel Job
          * @description Cancel a job that is `queued`, `parsing`, `parsed` or `extracting`.
          *
-         *     The job becomes `cancelled`, a final status, and the body is the job as
-         *     `?detail=full` returns it. The check and the write are one statement, so a job
+         *     The job becomes `cancelled`, a final status. The body is the job as
+         *     `GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the
+         *     status the job had when it was cancelled. The stored record does not change, so a
+         *     client can apply these fields to the job it already has. `?detail=full` adds the
+         *     stored record, as on the reads. The check and the write are one statement, so a job
          *     that finishes at the same moment keeps its result and the cancel is `409`. Work
          *     that is already running is not stopped: its result is not recorded. A parser
          *     artifact stored before or after the cancel stays and can be reused.
@@ -1931,7 +1934,9 @@ export interface operations {
     };
     cancel_job_api_jobs__job_id__cancel_post: {
         parameters: {
-            query?: never;
+            query?: {
+                detail?: "ets" | "full";
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -1946,7 +1951,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobFullResponse"] | components["schemas"]["CancelledJobFullResponse"];
+                    "application/json": components["schemas"]["CancelledJobResponse"] | components["schemas"]["CancelledJobFullResponse"];
                 };
             };
             /** @description Unauthorized */

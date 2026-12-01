@@ -12,7 +12,7 @@ import {
 import { EvidenceView } from "../evidence/EvidenceView";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
 import { jobQueryKey } from "../evidence/usePdfDocument";
-import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
+import { cancelledJob, isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
 import { JobResults } from "../results/JobResults";
 import { resultsQueryKey } from "../results/useJobResults";
 import { EditDocumentTitle } from "./EditDocumentTitle";
@@ -282,9 +282,13 @@ function CancelJob({
   // render's props: they also run after this component has gone.
   const cancel = useMutation({
     mutationFn: (id: string) => cancelJob(id),
-    onSuccess: (job, id) => {
-      // The response is the job as the page reads it, so the page shows it without a reload.
-      queryClient.setQueryData(jobQueryKey(id), job);
+    onSuccess: (cancel, id) => {
+      // The response is the short job. The record does not change on a cancel, so the page
+      // applies the response to the job it has and shows it without a reload. With no job in
+      // the cache, it loads the job again.
+      const job = queryClient.getQueryData<JobStatusFullResponse>(jobQueryKey(id));
+      if (job) queryClient.setQueryData(jobQueryKey(id), cancelledJob(job, cancel));
+      else void queryClient.invalidateQueries({ queryKey: jobQueryKey(id), exact: true });
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
     },
     onError: (error, id) => {

@@ -137,6 +137,8 @@ JobStatusResponse = (
     | CancelledJobFullResponse
 )
 JobStatusFullResponse = JobFullResponse | FailedJobFullResponse | CancelledJobFullResponse
+# The body of a cancel: the short job, or the stored record too for `?detail=full`.
+CancelJobResponse = CancelledJobResponse | CancelledJobFullResponse
 
 
 class DocumentMetadataResponse(BaseModel):

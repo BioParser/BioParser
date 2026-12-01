@@ -88,6 +88,8 @@ def _failed_stage(state: JobState) -> FailedStage:
 
 
 def _cancelled_stage(state: JobState) -> CancelledStage:
+    if state.status != "cancelled":
+        raise ValueError(f"Job is {state.status}, not cancelled")
     stage = state.cancelled_stage
     if stage is None:
         raise ValueError("Cancelled job is missing cancelled_stage")
@@ -104,9 +106,7 @@ def job_body(state: JobState) -> JobStatusResponse:
             failed_stage=_failed_stage(state),
         )
     if state.status == "cancelled":
-        return CancelledJobResponse(
-            job_id=state.job_id, status="cancelled", cancelled_stage=_cancelled_stage(state)
-        )
+        return cancelled_body(state)
     return JobResponse(job_id=state.job_id, status=state.status, **_waiting(state))
 
 
@@ -122,13 +122,27 @@ def job_body_full(
             **_record(state, display_name, title),
         )
     if state.status == "cancelled":
-        return CancelledJobFullResponse(
-            status="cancelled",
-            cancelled_stage=_cancelled_stage(state),
-            **_record(state, display_name, title),
-        )
+        return cancelled_body_full(state, display_name, title)
     return JobFullResponse(
         status=state.status, **_waiting(state), **_record(state, display_name, title)
+    )
+
+
+def cancelled_body(state: JobState) -> CancelledJobResponse:
+    """A cancelled job as `job_body` returns it. Any other status is a `ValueError`."""
+    return CancelledJobResponse(
+        job_id=state.job_id, status="cancelled", cancelled_stage=_cancelled_stage(state)
+    )
+
+
+def cancelled_body_full(
+    state: JobState, display_name: str | None, title: str | None
+) -> CancelledJobFullResponse:
+    """A cancelled job as `job_body_full` returns it. Any other status is a `ValueError`."""
+    return CancelledJobFullResponse(
+        status="cancelled",
+        cancelled_stage=_cancelled_stage(state),
+        **_record(state, display_name, title),
     )
 
 

@@ -418,21 +418,21 @@ Cancel a job that has not finished. A `queued`, `parsing`, `parsed`, or `extract
 becomes `cancelled`. Nothing can follow `cancelled`, and the job can be deleted like a
 `done` or `failed` one.
 
-**Success — `200 OK`**, with the job as `GET /api/jobs/{job_id}?detail=full` returns it:
+**Success — `200 OK`**, with the job as `GET /api/jobs/{job_id}` returns it:
 
 ```json
 {
   "job_id": "b3f1c2a4-8d7e-4a65-9e31-123456789abc",
   "status": "cancelled",
-  "cancelled_stage": "parsing",
-  "created_at": "2026-11-28T10:00:00Z",
-  "display_name": "paper.pdf",
-  "parser": "mineru",
-  "extractor": "default",
-  "document_checksum": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  "cancelled_stage": "parsing"
 }
 ```
 
+- `cancelled_stage` is the status the job had when it was cancelled. The stored record
+  does not change on a cancel, so a client that has already read the job can apply
+  `status` and `cancelled_stage` to it.
+- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and
+  `document_checksum`, as on `GET /api/jobs/{job_id}?detail=full`.
 - The status check and the write are one statement. A worker that records a result at
   the same moment either lands first, and a `done` or `failed` job then gets `409`, or
   finds the job cancelled and does not record its result.
@@ -450,7 +450,7 @@ becomes `cancelled`. Nothing can follow `cancelled`, and the job can be deleted 
 | 401 | missing or invalid API key (`unauthorized`) |
 | 404 | no job with that id (`job_not_found`), including a deleted one |
 | 409 | the job is already `done`, `failed`, or `cancelled` (`job_already_finished`); the row stays |
-| 422 | `job_id` is not a version 4 UUID (`invalid_job_id`) |
+| 422 | `job_id` is not a version 4 UUID (`invalid_job_id`), or `detail` is not `ets` or `full`; the row stays |
 | 500 | the stored job state is unreadable (`job_state_unreadable`) |
 | 503 | the database is unavailable (`database_unavailable`) |
 
@@ -721,7 +721,8 @@ for the OpenAPI docs' `responses=` examples:
   `JobFullResponse` adds the stored record for `?detail=full`. `FailedJobResponse`
   carries `error` and `failed_stage`, and `FailedJobFullResponse` adds the record.
   `CancelledJobResponse` carries `cancelled_stage`, and `CancelledJobFullResponse` adds
-  the record. `POST /api/jobs/{job_id}/cancel` returns one of the three full shapes.
+  the record. `POST /api/jobs/{job_id}/cancel` returns `CancelledJobResponse`, or
+  `CancelledJobFullResponse` for `?detail=full`.
   None of these include ETS rows.
   `EtsRowsResponse` is `GET /api/jobs/{job_id}/ets`.
   `POST /api/extractions` and `POST /api/documents/{checksum}/jobs` return

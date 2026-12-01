@@ -876,7 +876,7 @@ def test_the_delete_route_is_documented() -> None:
 
 
 @pytest.mark.parametrize("status", ACTIVE_STATUSES)
-def test_an_unfinished_job_is_cancelled_and_returned_in_full(
+def test_an_unfinished_job_is_cancelled_and_returned_short(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
     status: JobStatus,
@@ -889,14 +889,51 @@ def test_an_unfinished_job_is_cancelled_and_returned_in_full(
     response = client.post(f"/api/jobs/{state.job_id}/cancel")
 
     assert response.status_code == 200
+    assert response.json() == {
+        "job_id": str(state.job_id),
+        "status": "cancelled",
+        "cancelled_stage": status,
+    }
+    assert response.json() == client.get(f"/api/jobs/{state.job_id}").json()
+    stored = jobs.states[str(state.job_id)]
+    assert stored.status == "cancelled"
+    assert stored.parse_result_ref == state.parse_result_ref
+
+
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_an_unfinished_job_is_cancelled_and_returned_in_full_for_detail_full(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+    status: JobStatus,
+) -> None:
+    jobs = stub_api_adapters[1]
+    _add_document(jobs)
+    state = _job(status)
+    jobs.states[str(state.job_id)] = state
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel?detail=full")
+
+    assert response.status_code == 200
     body = CancelledJobFullResponse.model_validate(response.json())
     assert body.status == "cancelled"
     assert body.cancelled_stage == status
     assert body.display_name == "paper.pdf"
     assert response.json() == client.get(f"/api/jobs/{state.job_id}?detail=full").json()
-    stored = jobs.states[str(state.job_id)]
-    assert stored.status == "cancelled"
-    assert stored.parse_result_ref == state.parse_result_ref
+    assert jobs.states[str(state.job_id)].status == "cancelled"
+
+
+def test_cancel_refuses_an_unknown_detail(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    jobs = stub_api_adapters[1]
+    state = _job("queued")
+    jobs.states[str(state.job_id)] = state
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel?detail=record")
+
+    assert response.status_code == 422
+    assert jobs.states[str(state.job_id)] == state
 
 
 @pytest.mark.parametrize("status", FINISHED_STATUSES)
@@ -987,10 +1024,12 @@ def test_the_cancel_route_is_documented() -> None:
     examples = operation["responses"]["409"]["content"]["application/json"]["examples"]
     assert set(examples) == {"job_already_finished"}
     assert operation["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"] == [
-        {"$ref": "#/components/schemas/JobFullResponse"},
-        {"$ref": "#/components/schemas/FailedJobFullResponse"},
+        {"$ref": "#/components/schemas/CancelledJobResponse"},
         {"$ref": "#/components/schemas/CancelledJobFullResponse"},
     ]
+    detail = next(p for p in operation["parameters"] if p["name"] == "detail")
+    assert detail["in"] == "query"
+    assert detail["schema"]["enum"] == ["ets", "full"]
 
 
 # --- job artifacts for the UI -------------------------------------------------
