@@ -19,11 +19,12 @@ from stubs import (
 
 from bioparser.artifact_paths import (
     ARTIFACT_PATH_MAX_LENGTH,
+    ARTIFACT_PATH_MAX_SEGMENT_LENGTH,
     extract_result_path,
     parse_result_path,
 )
 from bioparser.db.engine import DatabaseUnavailableError
-from bioparser.extract.backend.default.extractor import extract_observations, render_prompt
+from bioparser.extract.backend.default.extractor import block_prompts, extract_observations
 from bioparser.extract.backend.default.locate import cited_observations
 from bioparser.extract.backend.default.schema import Extraction, ModelObservation
 from bioparser.extract.backend.factory import get_extractor
@@ -74,7 +75,7 @@ JOB_ID = UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34")
 PARSE_REF = "6b1f0c2a-7d44-4e1a-9c3b-2f8e5a0d6c11"
 PDF_CHECKSUM = "a" * 64
 RESULT_PATH = extract_result_path(
-    PARSE_REF, "default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME], str(JOB_ID)
+    PARSE_REF, ["default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME], str(JOB_ID)]
 )
 QUOTE = "Mus musculus adult body mass averaged 12.5 kg in the sampled population."
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -89,7 +90,6 @@ def _stub() -> StubVLLMService:
                 "trait_name": "body mass",
                 "value": "12.5",
                 "unit": "kg",
-                "evidence_block_id": "b0",
                 "quotation": QUOTE,
             }
         ]
@@ -174,8 +174,21 @@ def _real_extract(
 
 
 class _CallableExtractor:
-    def __init__(self, extract: Callable[[ParserArtifact], Awaitable[ExtractionArtifact]]) -> None:
+    def __init__(
+        self,
+        extract: Callable[[ParserArtifact], Awaitable[ExtractionArtifact]],
+        *,
+        segments: list[str] | Callable[[JobState], list[str]] | None = None,
+    ) -> None:
         self._extract = extract
+        self._segments = segments
+
+    def artifact_path_segments(self, job: JobState) -> list[str]:
+        if callable(self._segments):
+            return self._segments(job)
+        if self._segments is not None:
+            return list(self._segments)
+        return [job.extractor, EXTRACTOR_VERSIONS[job.extractor], str(job.job_id)]
 
     async def extract(self, artifact: ParserArtifact) -> ExtractionArtifact:
         return await self._extract(artifact)
@@ -305,7 +318,6 @@ def test_an_unlocated_observation_is_not_stored() -> None:
                 "trait_name": "body mass",
                 "value": "12.5",
                 "unit": "kg",
-                "evidence_block_id": "b0",
                 "quotation": "not in the paper",
             }
         ]
@@ -372,14 +384,28 @@ def test_a_rejected_request_is_permanent() -> None:
     assert jobs.state.claims("extracting") == 1
 
 
-def test_a_long_paper_keeps_the_prefix_that_fits() -> None:
-    paper = _parser_artifact()
-    second = (
+def test_block_prompts_splits_oversized_blocks_and_skips_non_measurement_blocks() -> None:
+    paper = _parser_artifact("Adult mass 12.5 kg and tail 8.0 cm")
+    no_digits = (
         paper.pages[0]
         .blocks[0]
-        .model_copy(update={"block_id": "b1", "order": 1, "content": TextContent(text="later")})
+        .model_copy(
+            update={"block_id": "b1", "order": 1, "content": TextContent(text="Methods text only")}
+        )
     )
-    paper.pages[0].blocks.append(second)
+    reference = (
+        paper.pages[0]
+        .blocks[0]
+        .model_copy(
+            update={
+                "block_id": "b2",
+                "order": 2,
+                "role": BlockRole.REFERENCE,
+                "content": TextContent(text="Mus musculus 1999"),
+            }
+        )
+    )
+    paper.pages[0].blocks.extend([no_digits, reference])
 
     class ShortFit(StubVLLMService):
         async def fit_prefix(
@@ -391,46 +417,15 @@ def test_a_long_paper_keeps_the_prefix_that_fits() -> None:
             max_tokens: int | None = None,
             enable_thinking: bool = False,
         ) -> int:
-            return 1
+            return 1 if len(parts[0]) <= 20 else 0
 
-    prompt = asyncio.run(render_prompt(paper, vllm=cast(VLLMService, ShortFit())))
+    prompts = asyncio.run(block_prompts(paper, vllm=cast(VLLMService, ShortFit())))
 
-    assert prompt.text == f"[b0] {QUOTE}"
-    assert prompt.blocks == {"b0": QUOTE}
-
-
-def test_a_short_prefix_is_logged_without_the_text(caplog: pytest.LogCaptureFixture) -> None:
-    paper = _parser_artifact()
-    second = (
-        paper.pages[0]
-        .blocks[0]
-        .model_copy(update={"block_id": "b1", "order": 1, "content": TextContent(text="later")})
-    )
-    paper.pages[0].blocks.append(second)
-
-    class ShortFit(StubVLLMService):
-        async def fit_prefix(
-            self,
-            parts: list[str],
-            *,
-            system_prompt: str | None = None,
-            separator: str = "\n\n",
-            max_tokens: int | None = None,
-            enable_thinking: bool = False,
-        ) -> int:
-            return 1
-
-    with caplog.at_level(logging.WARNING, logger="bioparser.extract.backend.default.extractor"):
-        asyncio.run(render_prompt(paper, vllm=cast(VLLMService, ShortFit())))
-
-    assert [record.getMessage() for record in caplog.records] == [
-        "extraction prompt kept 1 of 2 eligible blocks"
-    ]
-    assert QUOTE not in caplog.text
-    assert "later" not in caplog.text
+    assert [prompt.text for prompt in prompts] == ["Adult mass 12.5", "kg and tail 8.0 cm"]
+    assert all(list(prompt.blocks) == ["b0"] for prompt in prompts)
 
 
-def test_eligible_text_that_does_not_fit_is_a_context_length_error() -> None:
+def test_unsplittable_eligible_text_is_a_context_length_error() -> None:
     class NoneFit(StubVLLMService):
         async def fit_prefix(
             self,
@@ -444,7 +439,7 @@ def test_eligible_text_that_does_not_fit_is_a_context_length_error() -> None:
             return 0
 
     with pytest.raises(VLLMContextLengthError, match="context window"):
-        asyncio.run(render_prompt(_parser_artifact(), vllm=cast(VLLMService, NoneFit())))
+        asyncio.run(block_prompts(_parser_artifact("12.5kg"), vllm=cast(VLLMService, NoneFit())))
 
 
 def test_a_paper_with_no_eligible_text_stays_empty() -> None:
@@ -453,10 +448,85 @@ def test_a_paper_with_no_eligible_text_stays_empty() -> None:
         paper.pages[0].blocks[0].model_copy(update={"role": BlockRole.REFERENCE})
     )
 
-    prompt = asyncio.run(render_prompt(paper, vllm=cast(VLLMService, StubVLLMService())))
+    prompts = asyncio.run(block_prompts(paper, vllm=cast(VLLMService, StubVLLMService())))
 
-    assert prompt.text == ""
-    assert prompt.blocks == {}
+    assert prompts == []
+
+
+def test_per_block_extraction_attaches_block_ids_and_splits_on_truncation() -> None:
+    first = "Mus musculus body mass averaged 12.5 kg and tail length averaged 42.5 mm."
+    second = "Vulpes vulpes reached 5.8 kg in winter."
+    paper = _parser_artifact(first)
+    paper.pages[0].blocks.append(
+        paper.pages[0]
+        .blocks[0]
+        .model_copy(update={"block_id": "b1", "order": 1, "content": TextContent(text=second)})
+    )
+
+    class _SplittingVLLM(StubVLLMService):
+        async def generate_model(
+            self,
+            prompt: str,
+            response_model: type[BaseModel],
+            *,
+            system_prompt: str,
+            max_tokens: int | None = None,
+        ) -> BaseModel:
+            self.prompts.append(prompt)
+            self.system_prompts.append(system_prompt)
+            if prompt == first:
+                raise VLLMTruncatedError("cut off")
+            if "12.5" in prompt:
+                return response_model.model_validate(
+                    {
+                        "observations": [
+                            {
+                                "taxon": "Mus musculus",
+                                "trait_name": "body mass",
+                                "value": "12.5",
+                                "unit": "kg",
+                                "quotation": prompt,
+                            }
+                            for _ in range(5)
+                        ]
+                    }
+                )
+            if "42.5" in prompt:
+                return response_model.model_validate(
+                    {
+                        "observations": [
+                            {
+                                "taxon": "Mus musculus",
+                                "trait_name": "tail length",
+                                "value": "42.5",
+                                "unit": "mm",
+                                "quotation": prompt,
+                            }
+                            for _ in range(4)
+                        ]
+                    }
+                )
+            return response_model.model_validate(
+                {
+                    "observations": [
+                        {
+                            "taxon": "Vulpes vulpes",
+                            "trait_name": "reached",
+                            "value": "5.8",
+                            "unit": "",
+                            "quotation": prompt,
+                        }
+                    ]
+                }
+            )
+
+    vllm = _SplittingVLLM()
+    result = asyncio.run(extract_observations(cast(VLLMService, vllm), paper))
+
+    assert len(result.output.observations) == 10
+    assert [obs.evidence_block_id for obs in result.output.observations] == ["b0"] * 9 + ["b1"]
+    assert result.output.observations[-1].unit is None
+    assert len(vllm.prompts) == 4
 
 
 def test_vllm_down_leaves_the_job_parsed(caplog: pytest.LogCaptureFixture) -> None:
@@ -490,6 +560,8 @@ def test_vllm_down_leaves_the_job_parsed(caplog: pytest.LogCaptureFixture) -> No
     assert jobs.state is not None
     assert jobs.state.status == "parsed"
     assert jobs.state.claims("extracting") == 0
+    assert jobs.state.waiting_for == "extractor"
+    assert jobs.state.waiting_since == jobs.now
 
 
 def test_postgres_unreachable_defers_without_claiming() -> None:
@@ -529,7 +601,8 @@ def test_postgres_unreachable_on_claim_defers_without_claiming() -> None:
 
 
 def test_vllm_answering_still_extracts() -> None:
-    jobs = StubJobs(_parsed())
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(_parsed().with_changes(waiting_for="extractor", waiting_since=since))
     storage = _storage()
     vllm = _stub()
     handler = ExtractJobHandler(
@@ -545,6 +618,8 @@ def test_vllm_answering_still_extracts() -> None:
 
     assert jobs.state is not None
     assert jobs.state.status == "done"
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
     assert vllm.prompts
 
 
@@ -656,7 +731,8 @@ def test_deferral_expiry_marks_an_extracting_job_failed() -> None:
 
 
 def test_deferral_expiry_while_still_parsed_keeps_the_parser_artifact() -> None:
-    jobs = StubJobs(_parsed())
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(_parsed().with_changes(waiting_for="extractor", waiting_since=since))
     handler = _handler(jobs, _storage(), _real_extract(_stub()))
     asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
     asyncio.run(handler.aclose())
@@ -666,6 +742,8 @@ def test_deferral_expiry_while_still_parsed_keeps_the_parser_artifact() -> None:
     assert jobs.state.error_code == "deferral_expired"
     assert jobs.state.failed_stage == "parsed"
     assert jobs.state.parse_result_ref == PARSE_REF
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
 
 
 def test_on_failed_records_timeout_and_keeps_the_parser_artifact() -> None:
@@ -700,7 +778,7 @@ def test_second_job_with_the_same_parser_artifact_extracts_again() -> None:
     assert second.state is not None
     assert second.state.status == "done"
     assert second.state.extract_result_ref == extract_result_path(
-        PARSE_REF, "default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME], str(other_id)
+        PARSE_REF, ["default", EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME], str(other_id)]
     )
     assert second.state.extract_result_ref != RESULT_PATH
 
@@ -726,7 +804,7 @@ def test_an_invalid_stored_extraction_fails_without_calling_the_model() -> None:
 
 
 def test_a_parse_path_that_cannot_take_an_extraction_is_internal_error() -> None:
-    suffix = f"/extracted/default/2/{JOB_ID}"
+    suffix = f"/extracted/default/{EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]}/{JOB_ID}"
     ref = "/".join(("a" * 200, "b" * 200, "c" * 93))
     assert len(ref) <= ARTIFACT_PATH_MAX_LENGTH
     assert len(ref) + len(suffix) > ARTIFACT_PATH_MAX_LENGTH
@@ -749,8 +827,8 @@ def test_a_parse_path_that_cannot_take_an_extraction_is_internal_error() -> None
 def test_two_mineru_tiers_get_two_extractions() -> None:
     basic_text = "Mus musculus basic tier body mass recorded 12.5 kg."
     standard_text = "Mus musculus standard tier body mass recorded 40.0 kg."
-    basic_ref = parse_result_path(PDF_CHECKSUM, "mineru", "2", "basic")
-    standard_ref = parse_result_path(PDF_CHECKSUM, "mineru", "2", "standard")
+    basic_ref = parse_result_path(PDF_CHECKSUM, ["mineru", "2", "basic"])
+    standard_ref = parse_result_path(PDF_CHECKSUM, ["mineru", "2", "standard"])
     storage = _storage()
     storage.payloads[basic_ref] = _parser_artifact(basic_text).model_dump_json().encode()
     storage.payloads[standard_ref] = _parser_artifact(standard_text).model_dump_json().encode()
@@ -782,8 +860,8 @@ def test_two_mineru_tiers_get_two_extractions() -> None:
     asyncio.run(handler.aclose())
 
     version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
-    basic_path = extract_result_path(basic_ref, "default", version, str(JOB_ID))
-    standard_path = extract_result_path(standard_ref, "default", version, str(other_id))
+    basic_path = extract_result_path(basic_ref, ["default", version, str(JOB_ID)])
+    standard_path = extract_result_path(standard_ref, ["default", version, str(other_id)])
     assert basic.state is not None and standard.state is not None
     assert basic.state.extract_result_ref == basic_path
     assert standard.state.extract_result_ref == standard_path
@@ -817,7 +895,7 @@ def test_worker_runs_the_extractor_named_on_the_job(monkeypatch: pytest.MonkeyPa
 
     def extractor_factory(name: str) -> Extractor:
         seen.append(name)
-        return _CallableExtractor(extract)
+        return _CallableExtractor(extract, segments=["other", "4", str(JOB_ID)])
 
     handler = ExtractJobHandler(
         database_url="postgresql://unused",
@@ -831,7 +909,7 @@ def test_worker_runs_the_extractor_named_on_the_job(monkeypatch: pytest.MonkeyPa
     assert seen == ["other"]
     assert jobs.state is not None
     assert jobs.state.extract_result_ref == extract_result_path(
-        PARSE_REF, "other", "4", str(JOB_ID)
+        PARSE_REF, ["other", "4", str(JOB_ID)]
     )
 
 
@@ -901,11 +979,11 @@ def test_registered_extractor_stores_the_resolved_version() -> None:
 
     version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
     assert seen == [DEFAULT_EXTRACTOR_NAME]
-    assert version == "2"
+    assert version == "3"
     assert jobs.state is not None
     assert jobs.state.status == "done"
     assert jobs.state.extract_result_ref == extract_result_path(
-        PARSE_REF, DEFAULT_EXTRACTOR_NAME, version, str(JOB_ID)
+        PARSE_REF, [DEFAULT_EXTRACTOR_NAME, version, str(JOB_ID)]
     )
     assert vllm.prompts
 
@@ -923,13 +1001,20 @@ def test_artifact_path_uses_the_version_resolved_for_the_run(
     async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
         return _artifact([], extractor_version="4")
 
-    handler = _handler(jobs, storage, extract)
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(
+            extract, segments=[DEFAULT_EXTRACTOR_NAME, "4", str(JOB_ID)]
+        ),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
     asyncio.run(handler.handle(_message()))
     asyncio.run(handler.aclose())
 
     assert jobs.state is not None
     assert jobs.state.extract_result_ref == extract_result_path(
-        PARSE_REF, DEFAULT_EXTRACTOR_NAME, "4", str(JOB_ID)
+        PARSE_REF, [DEFAULT_EXTRACTOR_NAME, "4", str(JOB_ID)]
     )
 
 
@@ -956,6 +1041,9 @@ def test_an_extractor_that_cannot_run_is_internal_error() -> None:
     storage = _storage()
 
     class _Down:
+        def artifact_path_segments(self, job: JobState) -> list[str]:
+            return [DEFAULT_EXTRACTOR_NAME, EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]]
+
         async def extract(self, artifact: ParserArtifact) -> ExtractionArtifact:
             raise ExtractorBackendUnavailableError("cannot run")
 
@@ -1051,3 +1139,234 @@ def test_queue_time_limit_fails_the_job_as_timeout_without_retry() -> None:
     assert jobs.state.status == "failed"
     assert jobs.state.error_code == "timeout"
     assert jobs.state.failed_stage == "extracting"
+
+
+def test_extractor_configuration_is_appended_to_result_path() -> None:
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+    version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        return _artifact([])
+
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(
+            extract, segments=[DEFAULT_EXTRACTOR_NAME, version, str(JOB_ID), "prompt-v2"]
+        ),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "done"
+    assert jobs.state.extract_result_ref == f"{RESULT_PATH}/prompt-v2"
+
+
+def test_too_long_extractor_configuration_is_hashed_on_result_path() -> None:
+    segments = [
+        DEFAULT_EXTRACTOR_NAME,
+        EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+        "a" * 180,
+        "b" * 180,
+        "c" * 180,
+    ]
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        return _artifact([])
+
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(extract, segments=segments),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "done"
+    assert jobs.state.extract_result_ref == extract_result_path(PARSE_REF, segments)
+    assert len(jobs.state.extract_result_ref) <= ARTIFACT_PATH_MAX_LENGTH
+
+
+@pytest.mark.parametrize(
+    "bad_segments",
+    [
+        [
+            DEFAULT_EXTRACTOR_NAME,
+            EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+            "x" * (ARTIFACT_PATH_MAX_SEGMENT_LENGTH + 1),
+        ],
+        [
+            DEFAULT_EXTRACTOR_NAME,
+            EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+            "bad segment",
+            "a" * 180,
+            "b" * 180,
+            "c" * 180,
+        ],
+    ],
+)
+def test_overlong_or_illegal_extractor_segment_is_internal_error(
+    bad_segments: list[str],
+) -> None:
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        raise AssertionError("model was called")
+
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(extract, segments=bad_segments),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
+def test_short_illegal_extractor_configuration_is_internal_error() -> None:
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+    version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        raise AssertionError("model was called")
+
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(
+            extract, segments=[DEFAULT_EXTRACTOR_NAME, version, "bad segment"]
+        ),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
+def test_empty_extractor_segments_is_internal_error() -> None:
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        raise AssertionError("model was called")
+
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: _CallableExtractor(extract, segments=[]),
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
+def test_job_scoped_extractor_segments_create_per_job_artifact() -> None:
+    storage = _storage()
+    version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
+    calls = 0
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        nonlocal calls
+        calls += 1
+        return _artifact([])
+
+    extractor = _CallableExtractor(
+        extract,
+        segments=lambda job: [job.extractor, version, str(job.job_id)],
+    )
+
+    first = StubJobs(_parsed())
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: extractor,
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    other_id = UUID("9d0c6a52-1b7e-4c3f-a2d8-5e6f7a8b9c01")
+    second = StubJobs(_parsed().with_changes(job_id=other_id))
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: extractor,
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(ExtractJobMessage(job_id=other_id)))
+    asyncio.run(handler.aclose())
+
+    assert calls == 2
+    assert first.state is not None and second.state is not None
+    assert first.state.extract_result_ref == extract_result_path(
+        PARSE_REF, [DEFAULT_EXTRACTOR_NAME, version, str(JOB_ID)]
+    )
+    assert second.state.extract_result_ref == extract_result_path(
+        PARSE_REF, [DEFAULT_EXTRACTOR_NAME, version, str(other_id)]
+    )
+
+
+def test_shared_extractor_segments_reuse_stored_artifact() -> None:
+    storage = _storage()
+    version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
+    calls = 0
+
+    async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        nonlocal calls
+        calls += 1
+        return _artifact([])
+
+    extractor = _CallableExtractor(
+        extract,
+        segments=lambda job: [job.extractor, version],
+    )
+
+    first = StubJobs(_parsed())
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: extractor,
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    other_id = UUID("9d0c6a52-1b7e-4c3f-a2d8-5e6f7a8b9c01")
+    second = StubJobs(_parsed().with_changes(job_id=other_id))
+    handler = ExtractJobHandler(
+        database_url="postgresql://unused",
+        storage=storage,
+        extractor_factory=lambda _name: extractor,
+        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
+    )
+    asyncio.run(handler.handle(ExtractJobMessage(job_id=other_id)))
+    asyncio.run(handler.aclose())
+
+    expected = extract_result_path(PARSE_REF, [DEFAULT_EXTRACTOR_NAME, version])
+    assert calls == 1
+    assert first.state is not None and second.state is not None
+    assert first.state.extract_result_ref == expected
+    assert second.state.extract_result_ref == expected

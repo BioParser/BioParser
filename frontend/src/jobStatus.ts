@@ -1,4 +1,4 @@
-import type { JobStatus } from "./api/client";
+import type { JobStatus, JobStatusFullResponse } from "./api/client";
 
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   queued: "Queued",
@@ -8,3 +8,27 @@ export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   done: "Done",
   failed: "Failed",
 };
+
+type WaitingJob = Extract<JobStatusFullResponse, { waiting_for: unknown }>;
+export type WaitingService = NonNullable<WaitingJob["waiting_for"]>;
+
+// The service a deferred job waits for. The parse worker checks only MinerU, and the
+// extract worker checks the vLLM server that runs the extraction model.
+export const WAITING_SERVICE_NAMES: Record<WaitingService, string> = {
+  parser: "MinerU",
+  extractor: "the extraction model",
+};
+
+// What the job is waiting for, or null when it is not waiting.
+export function waitingFor(job: JobStatusFullResponse): { service: string; since: string } | null {
+  if (job.status === "failed" || !job.waiting_for || !job.waiting_since) return null;
+  return { service: WAITING_SERVICE_NAMES[job.waiting_for], since: job.waiting_since };
+}
+
+// The status shown in a job list. A waiting job says only Waiting: its page names the
+// service and since when, and the progress column still shows its stage.
+export function jobStatusLabel(job: JobStatusFullResponse): string {
+  return waitingFor(job) ? WAITING_LABEL : JOB_STATUS_LABELS[job.status];
+}
+
+export const WAITING_LABEL = "Waiting";

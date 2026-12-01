@@ -67,6 +67,10 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
     fields: ["measurementDeterminedDate", "eventDate"],
     text: (label) => `${label} can be read day first or month first. The printed text is kept.`,
   },
+  date_mismatch: {
+    fields: ["year", "month", "day"],
+    text: (label) => `${label} disagrees with the event date. The stored value is kept.`,
+  },
 };
 
 // Codes that are listed under a row but do not flag it, each with the short text the Flag
@@ -76,6 +80,7 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
 // levels for the whole catalogue are #290.
 const INFORMATIONAL: Record<string, string> = {
   "not_verified:scientificName": "Name not verified",
+  "not_verified:taxonRank": "Rank not verified",
 };
 
 // Whether this code makes its row flagged.
@@ -91,6 +96,8 @@ export function informationalLabel(code: string): string | null {
 // Codes with a line of their own: a code that names several columns, or a field the adapter
 // treats differently from the other fields of its kind.
 const COMBINED: Record<string, string> = {
+  "not_verified:taxonRank":
+    "The taxon rank is inferred from the printed scientific name. No taxonomy lookup has confirmed it.",
   "not_in_vocabulary:basisOfRecord":
     "The basis of record is not one of the accepted values. The column is left empty.",
   "not_in_vocabulary:aggregateMeasure":

@@ -46,6 +46,8 @@
   --color-status-running: #1f4f8a;
   --color-status-parsed-bg: #e8eaf6;
   --color-status-parsed: #3a4785;
+  --color-status-waiting-bg: #f6edcf;
+  --color-status-waiting: #6b4f00;
   --color-status-done-bg: #dff0e5;
   --color-status-done: #1c6b4f;
   --color-status-failed-bg: #fbe7da;
@@ -130,6 +132,8 @@
     --color-status-running: #a9c8f0;
     --color-status-parsed-bg: #262b48;
     --color-status-parsed: #b7bff0;
+    --color-status-waiting-bg: #362c0e;
+    --color-status-waiting: #ebcd7a;
     --color-status-done-bg: #173326;
     --color-status-done: #8fd4b0;
     --color-status-failed-bg: #3d2112;

@@ -11,6 +11,7 @@ from bioparser.ets.notices import (
     AmbiguousDate,
     BoundsReversed,
     DateField,
+    DateMismatch,
     NotACalendarDay,
     NotADate,
     Notice,
@@ -72,6 +73,7 @@ class Assessment(BaseModel):
 
     warnings: tuple[Notice, ...]
     scientific_name: str | None
+    taxon_rank: str | None
     trait_value: str | None
     trait_unit: str | None
     sex: str | None
@@ -109,7 +111,9 @@ def assess(observation: Observation) -> Assessment:
     )
     if scientific_name is not None:
         warnings.append(NotVerified())
-    cited["taxonRank"] = None
+    taxon_rank = _infer_taxon_rank(cited["verbatimScientificName"])
+    if taxon_rank is not None:
+        warnings.append(NotVerified(field="taxonRank"))
 
     # A trait list publishes the standardized value and its unit.
     trait_value = None
@@ -132,10 +136,38 @@ def assess(observation: Observation) -> Assessment:
     if parsed_min is not None and parsed_max is not None and parsed_min > parsed_max:
         warnings.append(BoundsReversed())
 
-    # A calendar day is written as YYYY-MM-DD. Year, month, and day stay separate.
+    # Dates keep their reported precision: YYYY, YYYY-MM, or YYYY-MM-DD.
+    # Missing year, month, and day columns are filled only at that precision.
     year = _parse_integer(observation.year, "year", warnings, low=1000, high=9999)
     month = _parse_integer(observation.month, "month", warnings, low=1, high=12)
     day = _parse_integer(observation.day, "day", warnings, low=1, high=31)
+    event_date = _parse_date(observation.eventDate, "eventDate", warnings)
+
+    parsed_event_date = None if event_date is None else parse_date(event_date)
+    if parsed_event_date is not None:
+        parts = parsed_event_date.split("-")
+
+        if year is None:
+            year = parts[0]
+            if not 1000 <= int(year) <= 9999:
+                warnings.append(OutOfRange(field="year"))
+        elif (stored_year := parse_integer(year)) is not None and stored_year != int(parts[0]):
+            warnings.append(DateMismatch(field="year"))
+
+        if len(parts) >= 2:
+            if month is None:
+                month = parts[1]
+            elif (stored_month := parse_integer(month)) is not None and stored_month != int(
+                parts[1]
+            ):
+                warnings.append(DateMismatch(field="month"))
+
+        if len(parts) == 3:
+            if day is None:
+                day = parts[2]
+            elif (stored_day := parse_integer(day)) is not None and stored_day != int(parts[2]):
+                warnings.append(DateMismatch(field="day"))
+
     parsed_year = None if year is None else parse_integer(year)
     parsed_month = None if month is None else parse_integer(month)
     parsed_day = None if day is None else parse_integer(day)
@@ -144,7 +176,7 @@ def assess(observation: Observation) -> Assessment:
             datetime(parsed_year, parsed_month, parsed_day)
         except ValueError:
             warnings.append(NotACalendarDay())
-    event_date = _parse_date(observation.eventDate, "eventDate", warnings)
+
     measurement_determined_date = _parse_date(
         observation.measurementDeterminedDate, "measurementDeterminedDate", warnings
     )
@@ -165,6 +197,7 @@ def assess(observation: Observation) -> Assessment:
     return Assessment(
         warnings=tuple(warnings),
         scientific_name=scientific_name,
+        taxon_rank=taxon_rank,
         trait_value=trait_value,
         trait_unit=trait_unit,
         sex=sex,
@@ -187,6 +220,40 @@ def assess(observation: Observation) -> Assessment:
         occurrence_id=occurrence_id,
         cited=cited,
     )
+
+
+def _infer_taxon_rank(name: str | None) -> str | None:
+    if name is None:
+        return None
+
+    normalized = name.strip().lower()
+    words = normalized.split()
+    word_count = len(words)
+    if any(word in {"sp.", "spp.", "cf.", "aff."} for word in words):
+        return None
+
+    if "(" in normalized or ")" in normalized:
+        return None
+    if word_count >= 2 and words[-1].endswith("."):
+        return None
+    if word_count == 1:
+        if normalized.endswith("oidea"):
+            return "superfamily"
+        if normalized.endswith("idae"):
+            return "family"
+        if normalized.endswith("inae"):
+            return "subfamily"
+        if normalized.endswith("ini"):
+            return "tribe"
+        if normalized.endswith("ina"):
+            return "subtribe"
+        return "genus"
+
+    if word_count == 2:
+        return "species"
+    if word_count == 3:
+        return "subspecies"
+    return None
 
 
 def _cited(value: CitationOrCorrection | None) -> str | None:

@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      # No container uses the Kubernetes API.
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: bioparser-config
+                  key: POSTGRES_USER
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: bioparser-config
+                  key: POSTGRES_DB
+            # The image reads the password from this file only when postgres-data is empty.
+            # Then Postgres keeps the password in its data: see manifests/README.md to rotate it.
+            - name: POSTGRES_PASSWORD_FILE
+              value: "/etc/bioparser/secrets/postgres_password"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 5
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql
+            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at that
+            # path, and it drops a pod volume there. A directory, not subPath: Kubernetes changes
+            # the file after a change of the Secret, and the rotation in the README waits for it.
+            - name: secrets
+              mountPath: /etc/bioparser/secrets
+              readOnly: true
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: postgres-data
+        # Only the password of the superuser. migrate gives bioparser_app its password.
+        # Mode 0440: the container user of OKD is in the group.
+        - name: secrets
+          secret:
+            secretName: bioparser-secret
+            defaultMode: 0440
+            items:
+              - key: POSTGRES_PASSWORD
+                path: postgres_password

@@ -17,6 +17,7 @@ from bioparser.extract.backend.mendel.schema import ModelObservation, parse_meas
 from bioparser.extract.errors import ExtractionFailedError, ExtractorProcessError
 from bioparser.extract.models import ExtractionArtifact, Observation
 from bioparser.extractor_names import EXTRACTOR_VERSIONS, MENDEL_EXTRACTOR_NAME
+from bioparser.jobs import JobState
 from bioparser.parser.models import BlockRole, ParserArtifact, TextContent
 from bioparser.services.vllm import VLLMService
 from bioparser.services.vllm.vllm import (
@@ -238,6 +239,13 @@ class MendelExtractor:
     """The extractor registered as ``mendel``."""
 
     vllm: VLLMService
+
+    def artifact_path_segments(self, job: JobState) -> list[str]:
+        return [
+            MENDEL_EXTRACTOR_NAME,
+            EXTRACTOR_VERSIONS[MENDEL_EXTRACTOR_NAME],
+            str(job.job_id),
+        ]
 
     async def extract(self, artifact: ParserArtifact) -> ExtractionArtifact:
         try:

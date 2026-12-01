@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -26,6 +27,8 @@ _COLUMNS = {
     "extract_result_ref": ("YES", "character varying", 512),
     "error_code": ("YES", "text", None),
     "failed_stage": ("YES", "text", None),
+    "waiting_for": ("YES", "text", None),
+    "waiting_since": ("YES", "timestamp with time zone", None),
     "parsing_claims": ("NO", "integer", None),
     "extracting_claims": ("NO", "integer", None),
     "created_at": ("NO", "timestamp with time zone", None),
@@ -40,6 +43,7 @@ _CHECKS = {
     "jobs_extracting_claims_check",
     "jobs_deleted_at_check",
     "jobs_failed_stage_check",
+    "jobs_waiting_check",
 }
 _DOCUMENTS_COLUMNS = {
     "checksum": ("NO", "character varying", 64),
@@ -52,6 +56,11 @@ _DOCUMENTS_CHECKS = {
     "documents_checksum_hex_check",
     "documents_size_bytes_check",
 }
+
+
+def test_migrations_have_one_head() -> None:
+    scripts = ScriptDirectory.from_config(alembic_config("postgresql://localhost/bioparser"))
+    assert len(scripts.get_heads()) == 1
 
 
 def test_sync_url_selects_psycopg() -> None:

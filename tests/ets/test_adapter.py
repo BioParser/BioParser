@@ -92,7 +92,7 @@ def test_a_located_observation_becomes_one_ets_row() -> None:
     assert dumped["individualCount"] == "25"
     assert dumped["measurementValue_min"] is None
     assert dumped["dispersion"] is None
-    assert dumped["warnings"] == ""
+    assert dumped["warnings"] == "not_verified:taxonRank"
     assert "evidence" not in dumped
     assert "trait" not in dumped
     aliases = {field.alias or name for name, field in EtsRow.model_fields.items()}
@@ -123,7 +123,7 @@ def test_a_stored_name_is_copied_and_not_verified() -> None:
     assert row.scientificName == "Mus musculus"
     assert row.taxonID is None
     assert row.verbatimScientificName == "M. musculus"
-    assert row.warnings == "not_verified:scientificName"
+    assert row.warnings == "not_verified:scientificName | not_verified:taxonRank"
 
 
 def test_a_stored_trait_part_does_not_fill_the_standardized_columns() -> None:
@@ -204,9 +204,9 @@ def test_sex_tries_the_reading_before_the_printed_word() -> None:
     fallback_row = to_ets(_artifact(fallback), references=_DOCUMENT_ID).rows[0]
 
     assert preferred_row.sex == "male"
-    assert preferred_row.warnings == ""
+    assert preferred_row.warnings == "not_verified:taxonRank"
     assert fallback_row.sex == "male"
-    assert fallback_row.warnings == ""
+    assert fallback_row.warnings == "not_verified:taxonRank"
 
 
 def test_a_country_code_is_written_in_uppercase() -> None:
@@ -224,7 +224,7 @@ def test_an_occurrence_id_can_be_read_from_a_wider_phrase() -> None:
     row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
 
     assert row.occurrenceID == "145732"
-    assert row.taxonRank is None
+    assert row.taxonRank == "species"
 
 
 def test_a_vocabulary_miss_leaves_the_column_empty() -> None:
@@ -310,7 +310,7 @@ def test_a_written_date_accepts_prose_and_other_separators() -> None:
     assert parse_date("Aug. 5. 2020") == "2020-08-05"
     assert parse_date("8\u2013Mar\u20131963") == "1963-03-08"
     assert parse_date("  8 Mar 1963  ") == "1963-03-08"
-    assert parse_date("March 1963") is None
+    assert parse_date("March 1963") == "1963-03"
     assert parse_date("8\u201310 March 1963") is None
 
 
@@ -331,7 +331,7 @@ def test_a_zero_padded_number_keeps_its_spelling() -> None:
     assert row.month == "03"
     assert row.day == "08"
     assert row.individualCount == "03"
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_an_empty_observation_list_returns_no_rows() -> None:
@@ -438,7 +438,7 @@ def test_a_missing_unit_stays_empty() -> None:
     row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
 
     assert row.verbatimTraitUnit is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_negative_age_is_parsed_and_reversed_bounds_are_kept() -> None:
@@ -522,7 +522,7 @@ def test_an_impossible_day_stays_and_a_leap_day_is_kept() -> None:
     assert (bad.year, bad.month, bad.day) == ("2021", "2", "31")
     assert "not_a_date:year,month,day" in bad.warnings
     assert (good.year, good.month, good.day) == ("2020", "2", "29")
-    assert good.warnings == ""
+    assert good.warnings == "not_verified:taxonRank"
 
 
 def test_a_range_and_a_dispersion_stay_printed() -> None:
@@ -540,7 +540,7 @@ def test_a_range_and_a_dispersion_stay_printed() -> None:
     assert row.measurementValue_min == "10"
     assert row.measurementValue_max == "14"
     assert row.statisticalMethod == "mean ± SD, range"
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_missing_method_stays_empty() -> None:
@@ -550,7 +550,7 @@ def test_a_missing_method_stays_empty() -> None:
 
     assert row.dispersion == "0.2"
     assert row.statisticalMethod is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_missing_count_and_dispersion_stay_empty() -> None:
@@ -560,7 +560,7 @@ def test_a_missing_count_and_dispersion_stay_empty() -> None:
 
     assert row.individualCount is None
     assert row.dispersion is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_decimal_keeps_the_printed_spelling() -> None:
@@ -575,7 +575,7 @@ def test_a_decimal_keeps_the_printed_spelling() -> None:
     assert row.measurementValue_min == "0.20"
     assert row.measurementValue_max == "10"
     assert row.dispersion == "0.00"
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_a_minimum_stays_printed() -> None:
@@ -585,7 +585,7 @@ def test_a_minimum_stays_printed() -> None:
 
     assert row.measurementValue_min == "1.5"
     assert row.measurementValue_max is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_an_empty_maximum_stays_empty() -> None:
@@ -597,12 +597,54 @@ def test_an_empty_maximum_stays_empty() -> None:
     assert row.measurementValue_max is None
     assert row.statisticalMethod is None
     assert row.dispersion is None
-    assert row.warnings == ""
+    assert row.warnings == "not_verified:taxonRank"
 
 
 def test_an_empty_document_id_is_rejected() -> None:
     with pytest.raises(ValueError, match="references is empty"):
         to_ets(_artifact(_observation()), references="")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_rank"),
+    [
+        ("Muroidea", "superfamily"),
+        ("Muridae", "family"),
+        ("Murinae", "subfamily"),
+        ("Murini", "tribe"),
+        ("Murina", "subtribe"),
+        ("Mus", "genus"),
+        ("Mus musculus", "species"),
+        ("M. musculus", "species"),
+        ("Mus musculus domesticus", "subspecies"),
+        ("Mus musculus domesticus extra", None),
+        ("Martes foina", "species"),
+        ("Macaca nemestrina", "species"),
+        ("Marmosa murina", "species"),
+        ("Sicista betulina", "species"),
+        ("MURIDAE", "family"),
+        ("Muridae ", "family"),
+        ("Mus sp.", None),
+        ("Mus spp.", None),
+        ("Myotis cf. myotis", None),
+        ("Myotis aff. myotis", None),
+        ("Microtus (Terricola) subterraneus", None),
+        ("Mus musculus L.", None),
+    ],
+)
+def test_taxon_rank_is_inferred_from_the_printed_name(name: str, expected_rank: str | None) -> None:
+    observation = _observation(
+        verbatimScientificName=_cited(name),
+    )
+    before = observation.model_dump()
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert row.taxonRank == expected_rank
+    assert row.warnings == ("not_verified:taxonRank" if expected_rank is not None else "")
+    assert assess(observation).taxon_rank == expected_rank
+    assert row.verbatimScientificName == name
+    assert observation.model_dump() == before
 
 
 @pytest.mark.parametrize("field", ["eventDate", "measurementDeterminedDate"])
@@ -629,4 +671,126 @@ def test_date_warnings_distinguish_ambiguous_and_invalid_dates(
     row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
 
     assert getattr(row, field) == expected
-    assert row.warnings == (f"{warning}:{field}" if warning else "")
+    assert row.warnings == "not_verified:taxonRank" + (f" | {warning}:{field}" if warning else "")
+
+
+def test_parse_partial_dates() -> None:
+    assert parse_date("1971") == "1971"
+    assert parse_date("1906-06") == "1906-06"
+    assert parse_date("1906-06-15") == "1906-06-15"
+    assert parse_date("0000") is None
+    assert parse_date("1906-00") is None
+    assert parse_date("1906-13") is None
+
+
+@pytest.mark.parametrize("field", ["eventDate", "measurementDeterminedDate"])
+@pytest.mark.parametrize("interpreted", [False, True])
+@pytest.mark.parametrize(
+    ("date", "expected_parts"),
+    [
+        ("1971", ("1971", None, None)),
+        ("1906-06", ("1906", "06", None)),
+        ("15 June 1906", ("1906", "06", "15")),
+    ],
+)
+def test_dates_fill_only_event_parts_at_the_reported_precision(
+    field: str, interpreted: bool, date: str, expected_parts: tuple[str | None, ...]
+) -> None:
+    value = _read(date, "date reported in the paper", start=80) if interpreted else _cited(date)
+    observation = _observation(**{field: value})
+    artifact = _artifact(observation)
+    before = artifact.model_dump()
+
+    row = to_ets(artifact, references=_DOCUMENT_ID).rows[0]
+
+    assert getattr(row, field) == ("1906-06-15" if date == "15 June 1906" else date)
+    assert (row.year, row.month, row.day) == (
+        expected_parts if field == "eventDate" else (None, None, None)
+    )
+    assert row.warnings == "not_verified:taxonRank"
+    assert artifact.model_dump() == before
+
+
+@pytest.mark.parametrize(
+    ("date", "stored", "warnings"),
+    [
+        ("1971", ("1972", "6", "15"), "date_mismatch:year"),
+        ("1971", ("1971", "6", "15"), ""),
+        ("1906-06", ("1907", "7", "15"), "date_mismatch:year | date_mismatch:month"),
+        ("1906-06", ("1906", "6", "15"), ""),
+        (
+            "1906-06-15",
+            ("1907", "7", "16"),
+            "date_mismatch:year | date_mismatch:month | date_mismatch:day",
+        ),
+        ("1906-06-15", ("1906", "6", "015"), ""),
+    ],
+)
+def test_event_date_keeps_stored_parts_and_warns_only_at_its_precision(
+    date: str, stored: tuple[str, str, str], warnings: str
+) -> None:
+    observation = _observation(
+        eventDate=_cited(date),
+        **{
+            field: _cited(value)
+            for field, value in zip(("year", "month", "day"), stored, strict=True)
+        },
+    )
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert (row.year, row.month, row.day) == stored
+    assert row.eventDate == date
+    assert row.warnings == "not_verified:taxonRank" + (f" | {warnings}" if warnings else "")
+
+
+@pytest.mark.parametrize("date", ["0000", "1906-00", "1906-13", "08/03/1963"])
+def test_invalid_or_ambiguous_event_date_does_not_fill_parts(date: str) -> None:
+    observation = _observation(eventDate=_cited(date))
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert row.eventDate == date
+    assert (row.year, row.month, row.day) == (None, None, None)
+    kind = "ambiguous_date" if date == "08/03/1963" else "not_a_date"
+    assert row.warnings == f"not_verified:taxonRank | {kind}:eventDate"
+
+
+@pytest.mark.parametrize(
+    ("date", "day", "warnings"),
+    [
+        ("2023-02", "31", "not_a_date:year,month,day"),
+        ("2023-02", "29", "not_a_date:year,month,day"),
+        ("2024-02", "29", ""),
+    ],
+)
+def test_completed_event_parts_are_checked_as_a_calendar_day(
+    date: str, day: str, warnings: str
+) -> None:
+    observation = _observation(eventDate=_cited(date), day=_cited(day))
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert (row.year, row.month, row.day) == (date[:4], "02", day)
+    assert row.warnings == "not_verified:taxonRank" + (f" | {warnings}" if warnings else "")
+
+
+def test_event_date_fills_missing_parts_beside_a_conflicting_stored_part() -> None:
+    observation = _observation(eventDate=_cited("1906-06-15"), month=_cited("07"))
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert (row.year, row.month, row.day) == ("1906", "07", "15")
+    assert row.warnings == "not_verified:taxonRank | date_mismatch:month"
+
+
+def test_measurement_date_does_not_conflict_with_event_parts() -> None:
+    observation = _observation(
+        eventDate=_cited("1906-06-15"), measurementDeterminedDate=_cited("1971-08")
+    )
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert (row.year, row.month, row.day) == ("1906", "06", "15")
+    assert row.measurementDeterminedDate == "1971-08"
+    assert row.warnings == "not_verified:taxonRank"

@@ -67,6 +67,10 @@ def _record(state: JobState, display_name: str | None, title: str | None) -> dic
     }
 
 
+def _waiting(state: JobState) -> dict[str, Any]:
+    return {"waiting_for": state.waiting_for, "waiting_since": state.waiting_since}
+
+
 def _error(state: JobState) -> SafeError:
     if state.error_code is None:
         raise ValueError("Failed job is missing error_code")
@@ -89,7 +93,7 @@ def job_body(state: JobState) -> JobStatusResponse:
             error=_error(state),
             failed_stage=_failed_stage(state),
         )
-    return JobResponse(job_id=state.job_id, status=state.status)
+    return JobResponse(job_id=state.job_id, status=state.status, **_waiting(state))
 
 
 def job_body_full(
@@ -103,7 +107,9 @@ def job_body_full(
             failed_stage=_failed_stage(state),
             **_record(state, display_name, title),
         )
-    return JobFullResponse(status=state.status, **_record(state, display_name, title))
+    return JobFullResponse(
+        status=state.status, **_waiting(state), **_record(state, display_name, title)
+    )
 
 
 def _ets_rows(payload: bytes, references: str, job_id: object) -> EtsRowsResponse:

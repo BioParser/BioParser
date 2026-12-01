@@ -16,6 +16,8 @@ const stored: JobStatusFullResponse = {
   extractor: "default",
   created_at: "2026-11-28T12:00:00Z",
   status: "done",
+  waiting_for: null,
+  waiting_since: null,
 };
 const peer = { ...stored, job_id: "peer" };
 const other = { ...stored, job_id: "other", document_checksum: "b".repeat(64), title: "Other PDF" };

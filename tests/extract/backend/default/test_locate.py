@@ -355,3 +355,84 @@ def test_fixture_with_no_measurement_produces_no_observation() -> None:
         quotation="Mus musculus body mass weighed 12.5 g",
     )
     assert cited_observations(Extraction(observations=[observation]), paper) == []
+
+
+def test_compound_sentence_locates_nearest_repeated_trait_unit_and_taxon() -> None:
+    sentence = (
+        "Adult Vulpes vulpes averaged a body mass of 5.8 kg, "
+        "whereas Lynx lynx reached a mean body mass of 19.4 kg."
+    )
+    paper = _paper(sentence)
+    first = ModelObservation(
+        taxon="Vulpes vulpes",
+        trait_name="body mass",
+        value="5.8",
+        unit="kg",
+        evidence_block_id="b0",
+        quotation=sentence,
+    )
+    second = ModelObservation(
+        taxon="Lynx lynx",
+        trait_name="body mass",
+        value="19.4",
+        unit="kg",
+        evidence_block_id="b0",
+        quotation=sentence,
+    )
+
+    located = cited_observations(Extraction(observations=[first, second]), paper)
+
+    assert len(located) == 2
+    reject_mismatched_ranges(located, paper)
+    first_loc, second_loc = located
+
+    assert first_loc.verbatimTraitValue is not None
+    assert first_loc.verbatimTraitUnit is not None
+    assert second_loc.verbatimTraitValue is not None
+    assert second_loc.verbatimTraitUnit is not None
+    assert first_loc.verbatimTraitValue.text == "5.8"
+    assert second_loc.verbatimTraitValue.text == "19.4"
+    assert first_loc.verbatimTraitName.evidence[0].start < sentence.index("whereas")
+    assert first_loc.verbatimTraitUnit.evidence[0].start < sentence.index("whereas")
+    assert second_loc.verbatimTraitName.evidence[0].start > sentence.index("whereas")
+    assert second_loc.verbatimTraitUnit.evidence[0].start > sentence.index("whereas")
+
+
+def test_compound_sentence_repeated_taxon_picks_nearest_occurrence() -> None:
+    sentence = (
+        "Adult Sorex araneus body mass 8.4 g; "
+        "meanwhile, in southern Finland, Sorex araneus tail length averaged 42.5 mm."
+    )
+    paper = _paper(sentence)
+    mass = ModelObservation(
+        taxon="Sorex araneus",
+        trait_name="body mass",
+        value="8.4",
+        unit="g",
+        evidence_block_id="b0",
+        quotation=sentence,
+    )
+    tail = ModelObservation(
+        taxon="Sorex araneus",
+        trait_name="tail length",
+        value="42.5",
+        unit="mm",
+        evidence_block_id="b0",
+        quotation=sentence,
+    )
+
+    located = cited_observations(Extraction(observations=[mass, tail]), paper)
+
+    assert len(located) == 2
+    reject_mismatched_ranges(located, paper)
+    assert located[0].verbatimScientificName is not None
+    assert located[1].verbatimScientificName is not None
+    assert located[0].verbatimScientificName.evidence[0].start == sentence.index("Sorex araneus")
+    assert located[1].verbatimScientificName.evidence[0].start == sentence.rindex("Sorex araneus")
+
+
+def test_equidistant_repeated_trait_drops_observation() -> None:
+    sentence = "Mus musculus mass 12.5 mass in adults."
+    paper = _paper(sentence)
+
+    assert _locate_all(paper, quotation=sentence, trait_name="mass", unit=None) == []
