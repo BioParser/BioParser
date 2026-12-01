@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -30,6 +31,10 @@ SECOND_PDF_HASH = sha256_bytes(SECOND_PDF)
     ("title", "expected"),
     [
         ('  Darwin\'s "paper"\x00\n  ', 'Darwin\'s "paper"'),
+        ("On the Origin\nof Species", "On the Origin of Species"),
+        ("Title\tSubtitle", "Title Subtitle"),
+        ("Title  Subtitle", "Title Subtitle"),
+        ("\u200b\ufeff", None),
         (" \t\n ", None),
         ("a" * 500, "a" * 500),
     ],
@@ -79,6 +84,11 @@ def test_reupload_keeps_or_replaces_title(client: TestClient, endpoint: str) -> 
     ("title", "expected"),
     [
         ('  Darwin\'s "paper"\x00\n  ', 'Darwin\'s "paper"'),
+        ("On the Origin\nof Species", "On the Origin of Species"),
+        ("Title\tSubtitle", "Title Subtitle"),
+        ("Title  Subtitle", "Title Subtitle"),
+        ("\ud800abc", "abc"),
+        ("\u200b\ufeff", None),
         (None, None),
         (" \t\n ", None),
         ("a" * 500, "a" * 500),
@@ -90,7 +100,11 @@ def test_patch_document_title(client: TestClient, title: str | None, expected: s
         files={"file": ("sample.pdf", MINIMAL_PDF, "application/pdf")},
         data={"title": "Original title"},
     ).json()
-    response = client.patch(f"/api/documents/{MINIMAL_PDF_HASH}", json={"title": title})
+    response = client.patch(
+        f"/api/documents/{MINIMAL_PDF_HASH}",
+        content=json.dumps({"title": title}),
+        headers={"Content-Type": "application/json"},
+    )
     assert response.status_code == 200
     assert response.json() == {**uploaded, "title": expected}
     assert client.get(f"/api/documents/{MINIMAL_PDF_HASH}").json()["title"] == expected

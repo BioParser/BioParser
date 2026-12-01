@@ -106,11 +106,14 @@ def validate_pdf_content(content: bytes) -> None:
 
 
 def sanitize_title(title: str | None) -> str | None:
-    """Trim a title, remove control characters and validate its length."""
+    """Normalize title whitespace, remove control characters and validate its length."""
     if title is None:
         return None
 
-    cleaned = "".join(char for char in title if unicodedata.category(char) != "Cc").strip()
+    kept = "".join(
+        char for char in title if char.isspace() or not unicodedata.category(char).startswith("C")
+    )
+    cleaned = " ".join(kept.split())
 
     if not cleaned:
         return None

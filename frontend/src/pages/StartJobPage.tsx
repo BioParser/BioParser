@@ -350,6 +350,9 @@ export function StartJobPage() {
                     maxLength={500}
                     value={row.title}
                     disabled={sending || row.result !== null}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.preventDefault();
+                    }}
                     onChange={(event) => {
                       const title = event.currentTarget.value;
                       setRows((current) =>

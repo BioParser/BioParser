@@ -48,6 +48,39 @@ test("Start a job with files in the list", async ({ page }) => {
   await expectNoSidewaysScroll(page);
 });
 
+test("Enter in an upload title does not start jobs", async ({ page }) => {
+  await mockApi(page);
+  let uploads = 0;
+  await page.route("**/api/documents", (route) => {
+    uploads += 1;
+    return route.fulfill({
+      status: 400,
+      json: { detail: { code: "invalid_pdf", message: "Test upload rejected" } },
+    });
+  });
+  await page.goto("/ui/jobs/new");
+  await page.getByLabel("Add PDF files").setInputFiles(
+    ["a.pdf", "b.pdf"].map((name) => ({
+      name,
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.7\n"),
+    })),
+  );
+  const first = page.getByRole("textbox", { name: "Title for a.pdf", exact: true });
+  const second = page.getByRole("textbox", { name: "Title for b.pdf", exact: true });
+  await first.fill("First paper");
+  await first.press("Enter");
+  await expect(first).toBeEnabled();
+  await second.fill("Second paper");
+  await second.press("Enter");
+  await expect(second).toBeEnabled();
+  await expect(first).toHaveValue("First paper");
+  await expect(second).toHaveValue("Second paper");
+  expect(uploads).toBe(0);
+  await page.getByRole("button", { name: "Start jobs", exact: true }).click();
+  await expect.poll(() => uploads).toBe(2);
+});
+
 test("a queued job", async ({ page }) => {
   await mockApi(page);
   await page.goto(`/ui/jobs/${QUEUED}`);
