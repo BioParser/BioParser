@@ -794,3 +794,25 @@ def test_measurement_date_does_not_conflict_with_event_parts() -> None:
     assert (row.year, row.month, row.day) == ("1906", "06", "15")
     assert row.measurementDeterminedDate == "1971-08"
     assert row.warnings == "not_verified:taxonRank"
+
+
+def test_associated_references_maps_to_ets_row() -> None:
+    observation = _observation(associatedReferences=_cited("Smith 1990", start=40))
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert row.references == _DOCUMENT_ID
+    assert row.associatedReferences == "Smith 1990"
+
+
+def test_taxon_rank_uses_scientific_name_when_verbatim_name_is_absent_or_open() -> None:
+    observation = _observation(
+        verbatimScientificName=None,
+        scientificName=_read("Myotis ater", "M. ater", start=0),
+    )
+
+    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+
+    assert row.scientificName == "Myotis ater"
+    assert row.taxonRank == "species"
+    assert row.warnings == "not_verified:scientificName | not_verified:taxonRank"

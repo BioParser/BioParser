@@ -97,5 +97,6 @@ def _row(
             "measurementID": measurement_id,
             "warnings": " | ".join(format_warning(warning) for warning in verdict.warnings),
             "references": references,
+            "associatedReferences": verdict.cited["associatedReferences"],
         }
     )

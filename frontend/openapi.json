@@ -3427,6 +3427,17 @@
             "minLength": 1,
             "title": "References"
           },
+          "associatedReferences": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Associatedreferences"
+          },
           "eventID": {
             "anyOf": [
               {
@@ -5109,6 +5120,31 @@
               }
             ],
             "title": "Occurrenceremarks"
+          },
+          "associatedReferences": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Citation"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Correction"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "citation": "#/components/schemas/Citation",
+                    "correction": "#/components/schemas/Correction"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Associatedreferences"
           }
         },
         "additionalProperties": false,
@@ -5527,6 +5563,28 @@
           "end": {
             "type": "integer",
             "title": "End"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row"
+          },
+          "column": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column"
           }
         },
         "additionalProperties": false,
@@ -5537,7 +5595,7 @@
           "end"
         ],
         "title": "TextRange",
-        "description": "Half-open character range in one parser block.\n\n``start`` and ``end`` are Unicode code points, the same indexes as a Python\n``str``. ``end`` is greater than ``start``."
+        "description": "Half-open character range in one parser block or table cell.\n\n``start`` and ``end`` are Unicode code points, the same indexes as a Python\n``str``. ``end`` is greater than ``start``. When ``row`` and ``column`` are\nset, the range slices the matching cell of a ``TableContent`` block."
       },
       "UpdateDocumentRequest": {
         "properties": {

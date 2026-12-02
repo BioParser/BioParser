@@ -42,6 +42,17 @@ def test_an_empty_range_is_rejected() -> None:
         TextRange(block_id="b0", start=4, end=4)
 
 
+def test_table_cell_range_requires_both_non_negative_coordinates() -> None:
+    cell = TextRange(block_id="t0", start=0, end=4, row=1, column=2)
+    assert (cell.row, cell.column) == (1, 2)
+    with pytest.raises(ValidationError):
+        TextRange(block_id="t0", start=0, end=4, row=1)
+    with pytest.raises(ValidationError):
+        TextRange(block_id="t0", start=0, end=4, column=2)
+    with pytest.raises(ValidationError):
+        TextRange(block_id="t0", start=0, end=4, row=-1, column=0)
+
+
 def test_empty_text_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Citation(text="", evidence=[TextRange(block_id="b0", start=0, end=1)])

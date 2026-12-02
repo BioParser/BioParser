@@ -713,6 +713,28 @@
   white-space: pre-line;
 }
 
+.results-field-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.results-field-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.results-field-textarea {
+  resize: vertical;
+  min-height: 2.5rem;
+}
+
 .results-field-warning {
   display: block;
   color: var(--color-warning);
