@@ -12,7 +12,7 @@ import {
 import { EvidenceView } from "../evidence/EvidenceView";
 import { type EvidenceField, parseEvidenceField } from "../evidence/fieldEvidence";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
-import { jobQueryKey } from "../evidence/usePdfDocument";
+import { jobQueryKey } from "../job/query";
 import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
 import { formatDuration, isoDuration, jobTimes } from "../jobTiming";
 import { JobResults } from "../results/JobResults";

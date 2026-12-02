@@ -1,33 +1,8 @@
-import { type QueryClient, type QueryKey, skipToken, useQuery } from "@tanstack/react-query";
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { retryArtifact } from "../api/artifacts";
 import { ApiError, getDocumentFile, getJob, type JobStatusResponse } from "../api/client";
-import { retryArtifact } from "./useEvidenceArtifacts";
-
-// The same key as the job page, so a job it has loaded is not fetched again.
-export function jobQueryKey(jobId: string) {
-  return ["job", jobId] as const;
-}
-
-export function pdfQueryKey(checksum: string) {
-  return ["documents", checksum, "pdf"] as const;
-}
-
-function isPdfQueryKey(key: QueryKey): boolean {
-  return key.length === 3 && key[0] === "documents" && key[2] === "pdf";
-}
-
-// pdf.js starts a worker for each opened document, and only destroying its loading task ends
-// it. React Query removes a PDF once no observation has shown it for gcTime, or at once on
-// clear() when the API key is forgotten; its worker is ended with it.
-export function destroyPdfsOnRemove(queryClient: QueryClient): () => void {
-  return queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== "removed" || !isPdfQueryKey(event.query.queryKey)) {
-      return;
-    }
-    const pdf = event.query.state.data as PDFDocumentProxy | undefined;
-    void pdf?.loadingTask.destroy();
-  });
-}
+import { jobQueryKey } from "../job/query";
+import { pdfQueryKey } from "./cache";
 
 function documentChecksumOf(job: JobStatusResponse): string {
   if (!("document_checksum" in job)) {
@@ -45,8 +20,8 @@ export function retryDocument(failureCount: number, error: Error): boolean {
   return retryArtifact(failureCount, error);
 }
 
-// The job's PDF, opened with pdf.js. It is fetched and opened once per document and reused
-// for every observation; nothing loads while `enabled` is false.
+// The job's PDF, opened with pdf.js. It is fetched and opened once per document.
+// Nothing loads while `enabled` is false.
 export function usePdfDocument(jobId: string, enabled: boolean) {
   const checksum = useQuery({
     queryKey: jobQueryKey(jobId),

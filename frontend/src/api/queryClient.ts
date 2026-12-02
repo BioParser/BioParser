@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { destroyPdfsOnRemove } from "../evidence/usePdfDocument";
+import { destroyPdfsOnRemove } from "../pdf/cache";
 import { getApiKey, subscribeToApiKey } from "./apiKey";
 import { ApiError } from "./client";
 
