@@ -1,6 +1,6 @@
 import type { components } from "../api/schema";
 import { type EvidenceField, fieldEvidence } from "./fieldEvidence";
-import { boxesForRange, type TextLine } from "./glyphBoxes";
+import { boxesForRange, type TextLine } from "../inspector/glyphBoxes";
 
 type Schemas = components["schemas"];
 export type ParserArtifact = Schemas["ParserArtifact"];

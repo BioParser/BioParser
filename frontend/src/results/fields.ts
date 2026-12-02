@@ -4,9 +4,7 @@ import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
 import { namedFields } from "./warnings";
 
 // The 19 row-level measurement and curator columns from docs/annotation.md (dataset
-// bibliographicCitation is stored once on the dataset and appended on CSV export). Always
-// shown in an expanded row's field list so empty columns remain visible and editable before
-// CSV/JSON export.
+// bibliographicCitation is stored once on the dataset and appended on CSV export).
 export const ANNOTATION_COLUMNS = [
   "verbatimTraitName",
   "scientificName",
@@ -79,9 +77,9 @@ export function applyRowEdits(row: EtsRow, edits: RowEdits | undefined): EtsRow 
   return updated;
 }
 
-// The row's fields in ETS column order: the annotation.md row columns (even when empty), every
-// other column with a value, and any empty column named by a warning. `warnings` is left out:
-// each field shows the codes that name it, and otherCodes() lists the rest.
+// The row's fields in ETS column order: a column with a value, and an empty column a warning
+// names. `warnings` is left out: each field shows the codes that name it, and otherCodes()
+// lists the rest.
 export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
   const byColumn = new Map<string, string[]>();
   for (const code of codes) {
@@ -101,9 +99,14 @@ export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
     }
     const value = fieldText(row[column]);
     const named = byColumn.get(column) ?? [];
-    const editable = ANNOTATION_SET.has(column);
-    if (value !== null || named.length > 0 || editable) {
-      fields.push({ column, label: FIELD_LABELS[column], value, codes: named, editable });
+    if (value !== null || named.length > 0) {
+      fields.push({
+        column,
+        label: FIELD_LABELS[column],
+        value,
+        codes: named,
+        editable: ANNOTATION_SET.has(column),
+      });
     }
   }
   return fields;
