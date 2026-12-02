@@ -48,6 +48,39 @@ test("Start a job with files in the list", async ({ page }) => {
   await expectNoSidewaysScroll(page);
 });
 
+test("Enter in an upload title does not start jobs", async ({ page }) => {
+  await mockApi(page);
+  let uploads = 0;
+  await page.route("**/api/documents", (route) => {
+    uploads += 1;
+    return route.fulfill({
+      status: 400,
+      json: { detail: { code: "invalid_pdf", message: "Test upload rejected" } },
+    });
+  });
+  await page.goto("/ui/jobs/new");
+  await page.getByLabel("Add PDF files").setInputFiles(
+    ["a.pdf", "b.pdf"].map((name) => ({
+      name,
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.7\n"),
+    })),
+  );
+  const first = page.getByRole("textbox", { name: "Title for a.pdf", exact: true });
+  const second = page.getByRole("textbox", { name: "Title for b.pdf", exact: true });
+  await first.fill("First paper");
+  await first.press("Enter");
+  await expect(first).toBeEnabled();
+  await second.fill("Second paper");
+  await second.press("Enter");
+  await expect(second).toBeEnabled();
+  await expect(first).toHaveValue("First paper");
+  await expect(second).toHaveValue("Second paper");
+  expect(uploads).toBe(0);
+  await page.getByRole("button", { name: "Start jobs", exact: true }).click();
+  await expect.poll(() => uploads).toBe(2);
+});
+
 test("a queued job", async ({ page }) => {
   await mockApi(page);
   await page.goto(`/ui/jobs/${QUEUED}`);
@@ -59,6 +92,26 @@ test("a failed job", async ({ page }) => {
   await mockApi(page);
   await page.goto(`/ui/jobs/${FAILED}`);
   await expect(page.getByText("Job failed:")).toBeVisible();
+  await expectNoSidewaysScroll(page);
+});
+
+test("editing a document title", async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/ui/jobs/${QUEUED}`);
+  await page.getByRole("button", { name: "Edit title" }).click();
+  const input = page.getByRole("textbox", { name: "Title", exact: true });
+  await expect(input).toBeFocused();
+  const title = "A-long-document-title-".repeat(12);
+  await input.fill(title);
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit title" })).toBeFocused();
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("button", { name: "Edit title" }).click();
+  await input.fill("");
+  await input.press("Enter");
+  await expect(page.getByRole("heading", { name: LONG_NAME, exact: true })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
