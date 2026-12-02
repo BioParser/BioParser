@@ -10,6 +10,20 @@ import { routes } from "./routes";
 // Vitest globals are off, so Testing Library cannot register its cleanup by itself.
 afterEach(cleanup);
 
+beforeEach(() => {
+  // The job page asks how wide the window is. jsdom has no matchMedia.
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   clearApiKey("forgotten");

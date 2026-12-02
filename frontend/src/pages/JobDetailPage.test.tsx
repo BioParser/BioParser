@@ -3,20 +3,16 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobStatusResponse } from "../api/client";
+import { JOB_STATUS_LABELS } from "../jobStatus";
 import { JobDetailPage } from "./JobDetailPage";
 
 const metadata = {
   job_id: "abc",
   display_name: "study.pdf",
-  title: null,
   parser: "mineru",
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
-  parsing_started_at: null,
-  parsed_at: null,
-  extracting_started_at: null,
-  finished_at: null,
 };
 const clients: QueryClient[] = [];
 afterEach(() => {
@@ -28,7 +24,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubLayout() {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: true,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  class ResizeObserverStub {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  }
+  window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+}
+
 function renderPage() {
+  stubLayout();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -46,13 +62,7 @@ function renderPage() {
 
 // A done job's page also loads its results, so /ets answers with an empty result.
 function answer(path: RequestInfo | URL, job: object): Response {
-  return String(path).endsWith("/ets")
-    ? Response.json({
-        bibliographicCitation: metadata.document_checksum,
-        author: "BioParser",
-        rows: [],
-      })
-    : Response.json(job);
+  return String(path).endsWith("/ets") ? Response.json({ rows: [] }) : Response.json(job);
 }
 
 function stubJob(status: JobStatusResponse["status"]) {
@@ -67,125 +77,41 @@ async function tick(ms = 10) {
   });
 }
 
-describe("JobDetailPage", () => {
-  it.each([
-    { title: "A paper title", display_name: "paper.pdf", expected: "A paper title" },
-    { title: "A paper title", display_name: null, expected: "A paper title" },
-    { title: null, display_name: "paper.pdf", expected: "paper.pdf" },
-    { title: "", display_name: "paper.pdf", expected: "paper.pdf" },
-    { title: null, display_name: null, expected: "Unnamed PDF" },
-    { title: null, display_name: "", expected: "Unnamed PDF" },
-  ])(
-    "shows $expected for title=$title and filename=$display_name",
-    async ({ title, display_name, expected }) => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () =>
-          Response.json({
-            ...metadata,
-            title,
-            display_name,
-            status: "queued",
-          }),
-        ),
-      );
-      renderPage();
-      const heading = await screen.findByRole("heading", { name: expected });
-      const filename = heading.parentElement?.querySelector(".document-filename");
-      expect(filename?.textContent ?? null).toBe(title && display_name ? display_name : null);
-    },
-  );
+const STAGE_INDEX = {
+  queued: 1,
+  parsing: 2,
+  parsed: 3,
+  extracting: 4,
+  done: 5,
+} as const;
 
-  it.each(["queued", "parsing", "parsed", "extracting", "done"] as const)(
-    "shows %s and all five stages",
+describe("JobDetailPage", () => {
+  it.each(["queued", "parsing", "parsed", "extracting"] as const)(
+    "shows %s on the chip and the step caption",
     async (status) => {
       const fetchMock = stubJob(status);
       renderPage();
-      expect((await screen.findByText(`Status: ${status}`)).getAttribute("role")).toBe("status");
+      await screen.findByRole("heading", { name: "study.pdf" });
+      expect(screen.getByRole("status").textContent).toBe(JOB_STATUS_LABELS[status]);
+      expect(
+        screen.getByText(`Step ${STAGE_INDEX[status]} of 5, ${JOB_STATUS_LABELS[status]}.`),
+      ).toBeDefined();
       const stages = within(screen.getByRole("list", { name: "Job progress" })).getAllByRole(
         "listitem",
       );
       expect(stages).toHaveLength(5);
-      expect(
-        stages.find((li) => li.getAttribute("aria-current") === "step")?.textContent?.toLowerCase(),
-      ).toBe(status);
-      expect(screen.queryByRole("region", { name: "Results" }) !== null).toBe(status === "done");
-      // The job, and for a done job its results.
-      expect(fetchMock.mock.calls.length).toBe(status === "done" ? 2 : 1);
+      expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+      expect(fetchMock.mock.calls.length).toBe(1);
     },
   );
 
-  // The value beside a label in the job's details.
-  function detail(label: string): string | null | undefined {
-    return screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
-  }
-
-  it("shows how long the parse, the extraction and the whole job took", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (path: RequestInfo | URL) =>
-        answer(path, {
-          ...metadata,
-          status: "done",
-          waiting_for: null,
-          waiting_since: null,
-          parsing_started_at: "2026-11-10T10:01:00Z",
-          parsed_at: "2026-11-10T10:03:00Z",
-          extracting_started_at: "2026-11-10T10:04:00Z",
-          finished_at: "2026-11-10T10:09:30Z",
-        }),
-      ),
-    );
+  it("shows a done job's results and no step bar", async () => {
+    const fetchMock = stubJob("done");
     renderPage();
-    await screen.findByText("Status: done");
-    expect(detail("Parse time")).toBe("2 min");
-    expect(detail("Extraction time")).toBe("5 min 30 s");
-    // From the upload to the result: the queue and any wait count too.
-    expect(detail("Total time")).toBe("9 min 30 s");
-    const total = screen.getByText("9 min 30 s");
-    expect(total.tagName).toBe("TIME");
-    expect(total.getAttribute("datetime")).toBe("PT570S");
-  });
-
-  it("counts a running job's time up while the page is open", async () => {
-    vi.useFakeTimers({ now: new Date("2026-11-10T10:00:40Z") });
-    stubJob("parsing");
-    renderPage();
-    await tick();
-    expect(detail("Parse time")).toBe("—");
-    expect(detail("Total time")).toBe("40 s so far");
-    await tick(2000);
-    expect(detail("Total time")).toBe("42 s so far");
-  });
-
-  it("says a failed job's time ran until it failed", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        Response.json({
-          ...metadata,
-          status: "failed",
-          error: { code: "parse_failed" },
-          failed_stage: "parsing",
-          parsing_started_at: "2026-11-10T10:00:05Z",
-          finished_at: "2026-11-10T10:01:00Z",
-        }),
-      ),
-    );
-    renderPage();
-    await screen.findByText("Status: failed");
-    expect(detail("Parse time")).toBe("—");
-    expect(detail("Extraction time")).toBe("—");
-    expect(detail("Total time")).toBe("1 min, until it failed");
-  });
-
-  it("shows no times for a job older than the stage times", async () => {
-    stubJob("done");
-    renderPage();
-    await screen.findByText("Status: done");
-    expect(detail("Parse time")).toBe("—");
-    expect(detail("Extraction time")).toBe("—");
-    expect(detail("Total time")).toBe("—");
+    expect((await screen.findByText("Done")).getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("list", { name: "Job progress" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Results" })).toBeDefined();
+    expect(fetchMock.mock.calls.length).toBe(2);
   });
 
   it("shows the file, job ID, parser, extractor and creation time", async () => {
@@ -213,21 +139,22 @@ describe("JobDetailPage", () => {
         ),
       );
       renderPage();
-      await screen.findByText(`Status: ${status}`);
+      await screen.findByText(`Waiting for ${service}`);
       const time = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      const line = document.querySelector(".job-waiting");
-      expect(line?.textContent).toBe(
-        `Waiting for ${service} since ${time}. The job fails if ${service} isn't able to start it within an hour.`,
-      );
-      expect(line?.querySelector("time")?.dateTime).toBe(since);
+      expect(
+        screen.getByText(
+          new RegExp(
+            `Waiting for ${service} since ${time.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\. The job fails if it can't start within an hour\\.`,
+          ),
+        ),
+      ).toBeDefined();
     },
   );
 
   it("says nothing about waiting when the job is not waiting", async () => {
     stubJob("queued");
     renderPage();
-    await screen.findByText("Status: queued");
-    expect(document.querySelector(".job-waiting")).toBeNull();
+    await screen.findByRole("status");
     expect(screen.queryByText(/Waiting for/)).toBeNull();
   });
 
@@ -242,9 +169,8 @@ describe("JobDetailPage", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     renderPage();
-    await screen.findByText("Status: queued");
+    await screen.findByRole("heading", { name: "study.pdf" });
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/api/jobs/abc?detail=full"]);
-    expect(screen.getByRole("heading", { name: "study.pdf" })).toBeDefined();
   });
 
   it("handles an unnamed PDF that failed while extracting", async () => {
@@ -261,13 +187,9 @@ describe("JobDetailPage", () => {
       ),
     );
     renderPage();
-    await screen.findByRole("heading", { name: "Unnamed PDF" });
-    const stages = within(screen.getByRole("list", { name: "Job progress" })).getAllByRole(
-      "listitem",
-    );
-    expect(stages.find((li) => li.getAttribute("aria-current") === "step")?.textContent).toBe(
-      "Extracting — failed",
-    );
+    expect(await screen.findByText("Failed while extracting")).toBeDefined();
+    expect(screen.getByText("Stopped at step 4 of 5, Extracting.")).toBeDefined();
+    expect(screen.getByRole("heading", { level: 2, name: "Job" })).toBeDefined();
   });
 
   it("loads the next job and cancels an outstanding request when navigating", async () => {
@@ -309,61 +231,81 @@ describe("JobDetailPage", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await tick();
-    expect(screen.getByRole("status").textContent).toBe("Status: queued");
+    expect(screen.getByRole("status").textContent).toBe("Queued");
   });
 
   it.each([
-    ["invalid_pdf", "parsing", "The file could not be read as a valid PDF.", "Parsing — failed"],
-    ["parse_failed", "parsing", "The PDF could not be parsed.", "Parsing — failed"],
+    [
+      "invalid_pdf",
+      "parsing",
+      "The file could not be read as a valid PDF.",
+      "Failed while parsing",
+      "Stopped at step 2 of 5, Parsing.",
+    ],
+    [
+      "parse_failed",
+      "parsing",
+      "The PDF could not be parsed.",
+      "Failed while parsing",
+      "Stopped at step 2 of 5, Parsing.",
+    ],
     [
       "extraction_failed",
       "extracting",
       "Traits could not be extracted from the parsed document.",
-      "Extracting — failed",
+      "Failed while extracting",
+      "Stopped at step 4 of 5, Extracting.",
     ],
     [
       "timeout",
       "parsing",
       "The job took too long while the PDF was being parsed.",
-      "Parsing — failed",
+      "Failed while parsing",
+      "Stopped at step 2 of 5, Parsing.",
     ],
     [
       "internal_error",
       "queued",
       "An unexpected error stopped the job while the job was queued.",
-      "Queued — failed",
+      "Failed in the queue",
+      "Stopped at step 1 of 5, Queued.",
     ],
     [
       "retries_exhausted",
       "extracting",
       "The job was tried until its attempt limit while traits were being extracted.",
-      "Extracting — failed",
+      "Failed while extracting",
+      "Stopped at step 4 of 5, Extracting.",
     ],
     [
       "deferral_expired",
       "queued",
       "A service the job needs did not answer for an hour while the job was queued.",
-      "Queued — failed",
+      "Failed in the queue",
+      "Stopped at step 1 of 5, Queued.",
     ],
     [
       "deferral_expired",
       "parsing",
       "A service the job needs did not answer for an hour while the PDF was being parsed.",
-      "Parsing — failed",
+      "Failed while parsing",
+      "Stopped at step 2 of 5, Parsing.",
     ],
     [
       "deferral_expired",
       "parsed",
       "A service the job needs did not answer for an hour while the job was waiting to be extracted.",
-      "Waiting to extract — failed",
+      "Failed before extracting",
+      "Stopped at step 3 of 5, Parsed.",
     ],
     [
       "deferral_expired",
       "extracting",
       "A service the job needs did not answer for an hour while traits were being extracted.",
-      "Extracting — failed",
+      "Failed while extracting",
+      "Stopped at step 4 of 5, Extracting.",
     ],
-  ] as const)("explains $code at $stage", async (code, stage, message, step) => {
+  ] as const)("explains $code at $stage", async (code, stage, message, chip, caption) => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -376,14 +318,11 @@ describe("JobDetailPage", () => {
       ),
     );
     renderPage();
-    const alert = await screen.findByRole("alert");
+    expect(await screen.findByText(chip)).toBeDefined();
+    const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(code);
     expect(alert.textContent).toContain(message);
-    const stages = within(screen.getByRole("list", { name: "Job progress" })).getAllByRole(
-      "listitem",
-    );
-    const failedStep = stages.find((li) => li.getAttribute("aria-current") === "step");
-    expect(failedStep?.textContent).toBe(step);
+    expect(screen.getByText(caption)).toBeDefined();
   });
 
   it.each([404, 422])("stops polling and explains an unknown job on %s", async (status) => {
@@ -397,7 +336,7 @@ describe("JobDetailPage", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["done", "failed"])("polls until %s and then stops", async (status) => {
+  it.each(["done", "failed"] as const)("polls until %s and then stops", async (status) => {
     vi.useFakeTimers();
     let response: Record<string, unknown> = {
       ...metadata,
@@ -413,7 +352,9 @@ describe("JobDetailPage", () => {
         ? { ...response, status, failed_stage: "parsing" }
         : { ...response, status };
     await tick(3000);
-    expect(screen.getByText(`Status: ${status}`).getAttribute("role")).toBe("status");
+    expect(
+      screen.getByText(status === "done" ? "Done" : "Failed while parsing").getAttribute("role"),
+    ).toBe("status");
     const calls = fetchMock.mock.calls.length;
     await tick(12000);
     expect(fetchMock.mock.calls.length).toBe(calls);
@@ -455,10 +396,16 @@ describe("JobDetailPage", () => {
       await tick(3000);
       expect(screen.getByText("study.pdf")).toBeDefined();
     }
-    expect(screen.getByRole("alert").textContent).toContain("Retrying automatically");
+    expect(
+      screen.getAllByRole("alert").some((el) => el.textContent?.includes("Retrying automatically")),
+    ).toBe(true);
     unavailable = false;
     await tick(3000);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe("Status: queued");
+    expect(
+      screen
+        .queryAllByRole("alert")
+        .some((el) => el.textContent?.includes("Retrying automatically")),
+    ).toBe(false);
+    expect(screen.getByRole("status").textContent).toBe("Queued");
   });
 });

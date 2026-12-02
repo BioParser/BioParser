@@ -31,12 +31,11 @@ test("the API key page with a stored key", async ({ page }) => {
 test("the dashboard", async ({ page }) => {
   await withApiKey(page);
   await page.goto("/ui/");
-  await expect(page.getByRole("table")).toBeVisible();
-  await expect(page.getByText("Up").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Jobs" })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
-test("Start a job with files in the list", async ({ page }) => {
+test("the start job page", async ({ page }) => {
   await withApiKey(page);
   await page.goto("/ui/jobs/new");
   const pdf = (name: string, content = "%PDF-1.7\n") => ({
@@ -104,22 +103,22 @@ test("Enter in an upload title does not start jobs", async ({ page }) => {
 test("a queued job", async ({ page }) => {
   await withApiKey(page);
   await page.goto(`/ui/jobs/${IDS.queued}`);
-  await expect(page.getByText("Status: queued")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("Queued");
   await expectNoSidewaysScroll(page);
 });
 
 test("a failed job", async ({ page }) => {
   await withApiKey(page);
   await page.goto(`/ui/jobs/${IDS.failedParsing}`);
-  await expect(page.getByText("Job failed:")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("Failed while parsing");
   await expectNoSidewaysScroll(page);
 });
 
 test("editing a document title", async ({ page }) => {
   await withApiKey(page);
-  // Use a finished job (which does not poll) so the test exercises the cache update itself.
-  await page.goto(`/ui/jobs/${IDS.done}`);
-  await page.getByRole("button", { name: "Edit title" }).click();
+  await page.goto(`/ui/jobs/${IDS.queued}`);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Edit PDF title" }).click();
   const input = page.getByRole("textbox", { name: "Title", exact: true });
   await expect(input).toBeFocused();
   const title = "A-long-document-title-".repeat(12);
@@ -127,14 +126,13 @@ test("editing a document title", async ({ page }) => {
   await expectNoSidewaysScroll(page);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Edit title" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "More actions" })).toBeFocused();
   await expectNoSidewaysScroll(page);
-  await page.getByRole("button", { name: "Edit title" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Edit PDF title" }).click();
   await input.fill("");
   await input.press("Enter");
-  await expect(
-    page.getByRole("heading", { name: "done, table cells.pdf", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "queued.pdf", exact: true })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
@@ -158,32 +156,17 @@ test("a done job's results", async ({ page }) => {
 test("the question before a job is deleted", async ({ page }) => {
   await withApiKey(page);
   await page.goto(`/ui/jobs/${IDS.done}`);
-  await page.getByRole("button", { name: "Delete job" }).click();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete job" }).click();
   await expect(page.getByText(/Delete this job\?/)).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
-test("the evidence view with the PDF page", async ({ page }) => {
+test("the inspector with the PDF page", async ({ page }) => {
   await withApiKey(page);
-  await page.goto(`/ui/jobs/${IDS.done}?observation=0`);
-  await expect(page.locator('.pdf-page-frame[data-state="drawn"]')).toBeVisible();
-  await expectNoSidewaysScroll(page);
-});
-
-test("field evidence at phone width", async ({ page }) => {
-  await withApiKey(page);
-  await page.goto(`/ui/jobs/${IDS.done}`);
-  await page.getByRole("button", { name: /fields of observation 1$/ }).click();
-  const field = page.getByRole("button", {
-    name: "Show evidence for Verbatim scientific name of observation 1",
-    exact: true,
-  });
-  await field.click();
-  await expect(page.locator('.pdf-page-frame[data-state="drawn"]')).toBeVisible();
-  await expect(page.locator(".evidence-quote mark.evidence-field")).toBeInViewport();
-  await expectNoSidewaysScroll(page);
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(field).toBeFocused();
+  await page.goto(`/ui/jobs/${IDS.done}?inspect=1&pane=parse`);
+  await expect(page.getByRole("region", { name: "Inspector" })).toBeVisible();
+  await expect(page.locator(".insp-scroll")).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 

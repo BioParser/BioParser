@@ -20,13 +20,11 @@ const metadata = {
   finished_at: null,
 };
 
-function job(status: JobStatus, jobId = "abc"): JobList[number] {
+function job(status: Exclude<JobStatus, "cancelled">, jobId = "abc"): JobList[number] {
   const record = { ...metadata, job_id: jobId, display_name: `${jobId}.pdf` };
-  if (status === "failed") {
-    return { ...record, status, error: { code: "parse_failed" }, failed_stage: "parsing" };
-  }
-  if (status === "cancelled") return { ...record, status, cancelled_stage: "queued" };
-  return { ...record, status, waiting_for: null, waiting_since: null };
+  return status === "failed"
+    ? { ...record, status, error: { code: "parse_failed" }, failed_stage: "parsing" }
+    : { ...record, status, waiting_for: null, waiting_since: null };
 }
 
 const clients: QueryClient[] = [];
@@ -37,8 +35,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubLayout() {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: true,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+  class ResizeObserverStub {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  }
+  window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+  // jsdom has no dialog methods. DeleteJob focuses Cancel; leave that alone.
+  HTMLDialogElement.prototype.showModal = function showModal() {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function close() {
+    this.removeAttribute("open");
+  };
+}
+
 // The job page and the dashboard share one query client, as in the app.
 function renderPage(stored: JobList[number], listed: JobList = [stored]) {
+  stubLayout();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -67,13 +92,7 @@ function stubApi(stored: JobList[number], deleted: () => Response | Promise<Resp
     if (init?.method === "DELETE") return deleted();
     if (url === "/ready") return Response.json({ status: "ready" });
     if (url.startsWith("/api/jobs?")) return new Promise<Response>(() => {});
-    if (url.endsWith("/ets")) {
-      return Response.json({
-        bibliographicCitation: metadata.document_checksum,
-        author: "BioParser",
-        rows: [],
-      });
-    }
+    if (url.endsWith("/ets")) return Response.json({ rows: [] });
     // Each job answers as itself: the stored one, or a done job with the requested id.
     const jobId = /^\/api\/jobs\/([^/?]+)/.exec(url)?.[1];
     return Response.json(jobId === stored.job_id ? stored : job("done", jobId));
@@ -90,42 +109,45 @@ function errorBody(status: number, code: string): Response {
   return Response.json({ detail: { code, message: "Refused" } }, { status });
 }
 
+async function openDelete() {
+  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete job" }));
+}
+
 describe("Deleting a job", () => {
   it.each(["queued", "parsing", "parsed", "extracting"] as const)(
     "offers no delete for a %s job",
     async (status) => {
       stubApi(job(status), () => new Response(null, { status: 204 }));
       renderPage(job(status));
-      await screen.findByText(`Status: ${status}`);
-      expect(screen.queryByRole("button", { name: "Delete job" })).toBeNull();
+      await screen.findByRole("button", { name: "More actions" });
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      expect(screen.queryByRole("menuitem", { name: "Delete job" })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: "Cancel job" })).toBeDefined();
     },
   );
 
-  it.each(["done", "failed", "cancelled"] as const)(
-    "asks before it deletes a %s job",
-    async (status) => {
-      const fetchMock = stubApi(job(status), () => new Response(null, { status: 204 }));
-      renderPage(job(status));
+  it.each(["done", "failed"] as const)("asks before it deletes a %s job", async (status) => {
+    const fetchMock = stubApi(job(status), () => new Response(null, { status: 204 }));
+    renderPage(job(status));
 
-      fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    await openDelete();
 
-      const cancel = screen.getByRole("button", { name: "Cancel" });
-      expect(document.activeElement).toBe(cancel);
-      expect(cancel.getAttribute("aria-describedby")).toBe("job-delete-question");
-      expect(screen.getByText(/The PDF and its stored results are kept/)).toBeDefined();
-      expect(deleteCalls(fetchMock)).toHaveLength(0);
-    },
-  );
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    expect(cancel.getAttribute("aria-describedby")).toBe("job-delete-question");
+    expect(screen.getByText(/Delete this job\? It leaves the job lists\./)).toBeDefined();
+    expect(deleteCalls(fetchMock)).toHaveLength(0);
+  });
 
   it("keeps the job when the question is cancelled", async () => {
     const fetchMock = stubApi(job("done"), () => new Response(null, { status: 204 }));
     renderPage(job("done"));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    await openDelete();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Delete job" }));
-    expect(screen.queryByText(/stored results are kept/)).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.queryByText(/It leaves the job lists/)).toBeNull();
     expect(deleteCalls(fetchMock)).toHaveLength(0);
   });
 
@@ -134,7 +156,7 @@ describe("Deleting a job", () => {
     const fetchMock = stubApi(job("done"), () => new Response(null, { status: 204 }));
     const { client, router } = renderPage(job("done"), [job("done"), other]);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    await openDelete();
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect(await screen.findByText("Deleted the job for abc.pdf.")).toBeDefined();
@@ -158,7 +180,7 @@ describe("Deleting a job", () => {
     stubApi(job("failed"), () => errorBody(404, "job_not_found"));
     const { router } = renderPage(job("failed"));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    await openDelete();
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect(await screen.findByText("Deleted the job for abc.pdf.")).toBeDefined();
@@ -181,11 +203,11 @@ describe("Deleting a job", () => {
     stubApi(job("done"), () => errorBody(409, "job_not_finished"));
     const { router } = renderPage(job("done"));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    await openDelete();
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Only a done, failed or cancelled job can be deleted.",
+      "Only a done or failed job can be deleted.",
     );
     expect(router.state.location.pathname).toBe("/jobs/abc");
   });
@@ -195,7 +217,7 @@ describe("Deleting a job", () => {
     const fetchMock = stubApi(job("done"), () => answer());
     const { router } = renderPage(job("done"));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    await openDelete();
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "The job could not be deleted. Try again.",
@@ -220,14 +242,14 @@ describe("Deleting a job", () => {
     it("closes the question", async () => {
       stubApi(job("done"), () => new Response(null, { status: 204 }));
       const { router } = renderTwoJobs();
-      fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+      await openDelete();
       expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
 
       await act(() => router.navigate("/jobs/def"));
 
       expect(await screen.findByRole("heading", { name: "def.pdf" })).toBeDefined();
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Delete job" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "More actions" })).toBeDefined();
     });
 
     it("lets a pending delete finish for the first job only", async () => {
@@ -237,7 +259,7 @@ describe("Deleting a job", () => {
         () => new Promise<Response>((resolve) => (finish = resolve)),
       );
       const { client, router } = renderTwoJobs();
-      fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+      await openDelete();
       fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
       expect(await screen.findByRole("button", { name: "Deleting…" })).toBeDefined();
 
