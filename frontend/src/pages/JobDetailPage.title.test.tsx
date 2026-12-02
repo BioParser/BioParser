@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobList, JobStatusFullResponse } from "../api/client";
-import { jobQueryKey } from "../evidence/usePdfDocument";
+import { jobQueryKey } from "../job/query";
 import { DashboardPage } from "./DashboardPage";
 import { JobDetailPage } from "./JobDetailPage";
 
@@ -34,6 +34,16 @@ function mount(
   save: (title: string | null) => Response | Promise<Response> = (title) =>
     Response.json({ checksum: stored.document_checksum, title: title?.trim() || null }),
 ) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
   let records: JobList = [stored, peer, other];
   const fetchMock = vi.fn<typeof fetch>(async (path, init) => {
     const url = String(path);
@@ -85,14 +95,16 @@ function mount(
 }
 
 async function edit(title: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "Edit title" }));
+  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Edit PDF title" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: title } });
 }
 
 describe("Editing a document title", () => {
   it("focuses the labelled field and explains that all jobs share the title", async () => {
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit title" }));
+    fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit PDF title" }));
     const input = screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("Original title");
@@ -106,20 +118,32 @@ describe("Editing a document title", () => {
     await edit("Discard this");
     if (action === "Cancel") fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     else fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit title" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions" }));
     expect(screen.getByRole("heading", { name: "Original title" })).toBeDefined();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Edit title" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit PDF title" }));
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("Original title");
+  });
+
+  it("starts from the filename when the document has no title", async () => {
+    const { client } = mount();
+    await screen.findByRole("heading", { name: "Original title" });
+    act(() => client.setQueryData(jobQueryKey("first"), { ...stored, title: null }));
+    await screen.findByRole("heading", { name: "paper.pdf" });
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit PDF title" }));
+    expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe(
+      "paper.pdf",
+    );
   });
 
   it("shows the saved title on the job page, other jobs and cached dashboards", async () => {
     const { client, router, fetchMock } = mount();
     await edit("  Darwin's paper  ");
     fireEvent.submit(screen.getByRole("textbox").closest("form") as HTMLFormElement);
-    await screen.findByText("Title saved.");
-    expect(screen.getByRole("heading", { name: "Darwin's paper" })).toBeDefined();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit title" }));
+    expect(await screen.findByRole("heading", { name: "Darwin's paper" })).toBeDefined();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions" }));
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
     expect(patch?.[0]).toBe(`/api/documents/${stored.document_checksum}`);
     expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ title: "  Darwin's paper  " });
@@ -141,8 +165,7 @@ describe("Editing a document title", () => {
     const { fetchMock } = mount();
     await edit(title);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Title saved.");
-    expect(screen.getByRole("heading", { name: "paper.pdf" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "paper.pdf" })).toBeDefined();
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
     expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ title: null });
   });
@@ -161,7 +184,8 @@ describe("Editing a document title", () => {
       "The title could not be saved. Try again.",
     );
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("Keep my draft");
-    expect(screen.getByRole("heading", { name: "Original title" })).toBeDefined();
+    expect(screen.getByRole("region", { name: "Original title" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Keep my draft" })).toBeNull();
     fails = false;
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("heading", { name: "Keep my draft" });
@@ -182,6 +206,7 @@ describe("Editing a document title", () => {
     fireEvent.submit(form);
     await screen.findByRole("button", { name: "Saving…" });
     expect(input.matches(":disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Saving…" }).matches(":disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(true);
     fireEvent.submit(form);
     fireEvent.keyDown(input, { key: "Escape" });
@@ -189,7 +214,7 @@ describe("Editing a document title", () => {
     await act(async () =>
       finish(Response.json({ checksum: stored.document_checksum, title: "New title" })),
     );
-    await screen.findByText("Title saved.");
+    expect(await screen.findByRole("heading", { name: "New title" })).toBeDefined();
   });
 
   it("keeps the draft when polling refreshes the job", async () => {
@@ -197,7 +222,8 @@ describe("Editing a document title", () => {
     await edit("My unsaved title");
     act(() => client.setQueryData(jobQueryKey("first"), { ...stored, title: "Refreshed title" }));
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("My unsaved title");
-    expect(await screen.findByRole("heading", { name: "Refreshed title" })).toBeDefined();
+    expect(await screen.findByRole("region", { name: "Refreshed title" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Refreshed title" })).toBeNull();
   });
 
   it("cancels an older in-flight job read so it cannot overwrite a saved title", async () => {
@@ -216,7 +242,7 @@ describe("Editing a document title", () => {
     });
     await waitFor(() => expect(readSignal).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Title saved.");
+    expect(await screen.findByRole("heading", { name: "New title" })).toBeDefined();
     expect(readSignal?.aborted).toBe(true);
     await act(async () => finishRead(Response.json(stored)));
     expect(screen.getByRole("heading", { name: "New title" })).toBeDefined();
@@ -238,7 +264,8 @@ describe("Editing a document title", () => {
     await screen.findByRole("button", { name: "Saving…" });
     await act(() => router.navigate("/jobs/other"));
     await screen.findByRole("heading", { name: "Other PDF" });
-    fireEvent.click(screen.getByRole("button", { name: "Edit title" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Edit PDF title" }));
     await act(async () =>
       finish(Response.json({ checksum: stored.document_checksum, title: "Saved after leaving" })),
     );
@@ -248,7 +275,7 @@ describe("Editing a document title", () => {
       ),
     );
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("Other PDF");
-    expect(screen.queryByText("Title saved.")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Saved after leaving" })).toBeNull();
     expect(router.state.location.pathname).toBe("/jobs/other");
   });
 });

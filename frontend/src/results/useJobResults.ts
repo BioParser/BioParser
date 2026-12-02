@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
+import { retryArtifact } from "../api/artifacts";
 import { getJobEts } from "../api/client";
-import { retryArtifact } from "../evidence/useEvidenceArtifacts";
 
 // Not under ["job", ...] or ["jobs", ...]: the job poll and the dashboard must not load the
 // rows again. A done job's rows never change, because its extraction artifact never changes.

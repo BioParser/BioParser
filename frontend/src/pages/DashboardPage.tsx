@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError, getReadiness, type JobList, type JobStatus, listJobs } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
+import type { DeletedJobState } from "../job/DeleteJob";
 import {
   isFinished,
   JOB_STATUS_LABELS,
@@ -9,7 +10,6 @@ import {
   WAITING_LABEL,
   waitingFor,
 } from "../jobStatus";
-import type { DeletedJobState } from "./JobDetailPage";
 
 const INTERVAL = 5000;
 const IDLE_INTERVAL = 30000;
