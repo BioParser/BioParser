@@ -11,7 +11,7 @@ import {
 } from "../api/client";
 import { EvidenceView } from "../evidence/EvidenceView";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
-import { jobQueryKey } from "../evidence/usePdfDocument";
+import { jobQueryKey } from "../job/query";
 import { cancelledJob, isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
 import { JobResults } from "../results/JobResults";
 import { resultsQueryKey } from "../results/useJobResults";

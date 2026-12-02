@@ -1,7 +1,7 @@
 import { ApiError } from "../api/client";
+import { usePdfDocument } from "../pdf/usePdfDocument";
 import { type Outline, type PageHighlight, PdfPage } from "./PdfPage";
 import type { QuotedBlock } from "./quotation";
-import { usePdfDocument } from "./usePdfDocument";
 
 interface PageOfBlocks {
   pageNumber: number;

@@ -15,7 +15,7 @@ const scrollIntoView = vi.fn<Element["scrollIntoView"]>();
 // pdf.js needs a real browser. Its pages are tested in PdfPage.test.tsx; here the PDF opens
 // and its pages wait for a width that jsdom never reports.
 const openPdf = vi.hoisted(() => vi.fn());
-vi.mock("./pdfjs", () => ({ openPdf }));
+vi.mock("../pdf/pdfjs", () => ({ openPdf }));
 
 class NoResizeObserver {
   observe() {}

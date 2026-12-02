@@ -13,6 +13,7 @@ export type JobStatusResponse =
 export type DocumentMetadataResponse = Schemas["DocumentMetadataResponse"];
 export type CreateJobRequest = Schemas["CreateJobRequest"];
 export type UploadLimitsResponse = Schemas["UploadLimitsResponse"];
+export type Observation = Schemas["Observation"];
 export type ParserArtifact = Schemas["ParserArtifact"];
 export type ParseProblem = Schemas["ParseProblem"];
 export type ExtractionArtifact = Schemas["ExtractionArtifact"];
