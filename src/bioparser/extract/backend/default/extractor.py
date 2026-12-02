@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from bioparser.extract.backend.default.config import DefaultExtractorConfig
 from bioparser.extract.backend.default.locate import cited_observations
 from bioparser.extract.backend.default.schema import (
     BlockExtraction,
@@ -164,6 +165,7 @@ class DefaultExtractor:
     """The extractor registered as ``default``."""
 
     vllm: VLLMService
+    config: DefaultExtractorConfig = field(default_factory=DefaultExtractorConfig)
 
     def artifact_path_segments(self, job: JobState) -> list[str]:
         return [
