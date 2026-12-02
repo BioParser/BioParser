@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EtsRow } from "../api/client";
 import { ETS_COLUMNS } from "./etsColumns";
 import { FIELD_LABELS } from "./fieldLabels";
-import { ANNOTATION_COLUMNS, applyRowEdits, otherCodes, rowFields } from "./fields";
+import { applyRowEdits, otherCodes, rowFields } from "./fields";
 
 function row(overrides: Partial<EtsRow> = {}): EtsRow {
   return {
@@ -30,15 +30,13 @@ describe("FIELD_LABELS", () => {
 });
 
 describe("rowFields", () => {
-  it("includes all annotation columns plus filled columns in ETS order, without warnings", () => {
+  it("lists filled columns in ETS order, without warnings or empty columns", () => {
     const fields = rowFields(row({ occurrenceRemarks: "last", traitID: "first" }), []);
     const columns = fields.map((field) => field.column);
     expect(columns[0]).toBe("traitID");
     expect(columns.at(-1)).toBe("occurrenceRemarks");
-    for (const col of ANNOTATION_COLUMNS) {
-      expect(columns).toContain(col);
-    }
     expect(columns).not.toContain("warnings");
+    expect(columns).not.toContain("measurementMethod");
     expect(fields[0]).toEqual({
       column: "traitID",
       label: "Trait ID",
@@ -46,26 +44,18 @@ describe("rowFields", () => {
       codes: [],
       editable: false,
     });
-    expect(fields.find((field) => field.column === "measurementMethod")).toEqual({
-      column: "measurementMethod",
-      label: "Measurement method",
-      value: null,
-      codes: [],
-      editable: true,
-    });
   });
 
-  it("keeps empty annotation columns visible while hiding other empty ETS columns", () => {
+  it("leaves out an empty column, including a blank annotation column", () => {
     const fields = rowFields(
       row({ sex: null, lifeStage: "", habitat: " \n ", references: null }),
       [],
     );
     const columns = fields.map((field) => field.column);
-    expect(columns).toContain("sex");
-    expect(columns).toContain("lifeStage");
-    expect(columns).toContain("measurementMethod");
-    expect(columns).toContain("references");
-    expect(fields.find((field) => field.column === "references")?.value).toBeNull();
+    expect(columns).not.toContain("sex");
+    expect(columns).not.toContain("lifeStage");
+    expect(columns).not.toContain("measurementMethod");
+    expect(columns).not.toContain("references");
     expect(columns).not.toContain("habitat");
   });
 
@@ -91,8 +81,12 @@ describe("rowFields", () => {
   it("ignores a code that names no ETS column", () => {
     const fields = rowFields(row(), ["new_kind:notAColumn", "no_colon"]);
     expect(fields.every((field) => field.codes.length === 0)).toBe(true);
-    // 20 annotation columns + measurementID.
-    expect(fields).toHaveLength(ANNOTATION_COLUMNS.length + 1);
+    expect(fields.map((field) => field.column)).toEqual([
+      "verbatimTraitName",
+      "verbatimScientificName",
+      "measurementID",
+      "references",
+    ]);
   });
 
   it("applies in-browser row edits cleanly", () => {
