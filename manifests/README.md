@@ -14,6 +14,8 @@ oc apply -f manifests/bioparser-configmap.yaml
 
 The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files.
 
+Because the OKD `vllm-server` manifest runs vLLM on CPU (`--max-num-seqs 1`), the example ConfigMap sets `BIOPARSER_EXTRACT_SAMPLES: "0"` so the default extraction path uses its single-pass greedy fast path. If you point `BIOPARSER_VLLM_BASE_URL` at a GPU vLLM server (`--max-num-seqs 8`, `--max-model-len 32768`), set `BIOPARSER_EXTRACT_SAMPLES: "8"` and `BIOPARSER_EXTRACT_MIN_VOTES: "5"` for full consensus voting.
+
 ### Secrets (Secret)
 
 All secrets are in the Secret `bioparser-secret`. The containers read them from files. No secret is in an environment variable, a command line, the ConfigMap or Git. Each container mounts only the keys that it uses:
@@ -48,7 +50,7 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
    OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
    BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
    ```
-2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. If the file is empty, vLLM uses no token.
+2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The default model `bioparser/bioparser-qwen3.5-4b-b4v6` is a private Hugging Face repository and requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
 3. Make the Secret. The command line holds the file names, not the values.
    ```sh
    oc create secret generic bioparser-secret \

@@ -35,6 +35,7 @@ from bioparser.parser.models import (
     ParserInfo,
     TextContent,
 )
+from bioparser.services.vllm import CompletionSample
 from bioparser.storage import (
     ArtifactAlreadyExistsError,
     ArtifactMetadata,
@@ -351,15 +352,83 @@ class StubVLLMService:
         self,
         observations: list[dict[str, Any]] | None = None,
         reply: str | None = None,
+        *,
+        max_model_len: int = 32_768,
+        p_no: float = 0.0,
     ) -> None:
         self.observations = observations
         self.reply = reply
+        self.max_model_len = max_model_len
+        self.p_no = p_no
         self.prompts: list[str] = []
         self.system_prompts: list[str] = []
         self.up = True
 
     async def ping(self) -> bool:
         return self.up
+
+    async def get_max_model_len(self) -> int:
+        return self.max_model_len
+
+    async def tokenize_chat(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        enable_thinking: bool = False,
+    ) -> list[int]:
+        del enable_thinking
+        self.prompts.append(prompt)
+        self.system_prompts.append(system_prompt or "")
+        return [1] * max(1, (len(prompt) + len(system_prompt or "")) // 4)
+
+    async def tokenize_text(self, text: str) -> list[int]:
+        return [2] * max(1, len(text) // 4 + 1)
+
+    async def first_token_probability(
+        self,
+        prompt_tokens: Sequence[int],
+        token: str,
+        *,
+        timeout: float | None = None,
+    ) -> float:
+        del prompt_tokens, token, timeout
+        return self.p_no
+
+    def _completion_suffix(self) -> str:
+        if self.observations is not None:
+            lines: list[str] = []
+            for obs in self.observations:
+                parts = [
+                    f"taxon={obs['taxon']}" if obs.get("taxon") else "",
+                    f"trait={obs['trait_name']}" if obs.get("trait_name") else "",
+                    f"unit={obs['unit']}" if obs.get("unit") else "",
+                    f"value={obs['value']}" if obs.get("value") else "",
+                ]
+                joined = "\t".join(p for p in parts if p)
+                if joined:
+                    lines.append(f"ref=Study, 2026\t{joined}")
+            full = "\n".join(lines) + ("\n" if lines else "")
+            return full.removeprefix("ref")
+        if self.reply is not None:
+            return self.reply
+        return "=Study, 2026\ttaxon=Mus musculus\ttrait=body mass\tunit=g\tvalue=12.5\n"
+
+    async def sample_completions(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        n: int = 1,
+        temperature: float = 0.0,
+        max_tokens: int = 20_000,
+        seed: int = 0,
+        min_p: float = 0.0,
+        top_p: float = 1.0,
+        timeout: float | None = None,
+    ) -> list[CompletionSample]:
+        del prompt_tokens, temperature, max_tokens, seed, min_p, top_p, timeout
+        suffix = self._completion_suffix()
+        return [CompletionSample(text=suffix, truncated=False) for _ in range(n)]
 
     async def fit_prefix(
         self,

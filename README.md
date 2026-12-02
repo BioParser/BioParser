@@ -30,6 +30,10 @@ Prerequisites: Docker with Compose v2. The default stack uses an NVIDIA GPU and 
    python3 src/bioparser/scripts/generate_secrets.py
 ```
 
+   Write a Hugging Face **read** token with access to the private default model
+   `bioparser/bioparser-qwen3.5-4b-b4v6` into `secrets/hf_token` (or set `VLLM_MODEL=Qwen/Qwen3.5-4B`
+   in `.env` for public smoke testing without access).
+
    The `COMPOSE_FILE` line in `.env` selects the GPU stack. For CPU, change it to:
 
 ```sh
@@ -44,7 +48,7 @@ Prerequisites: Docker with Compose v2. The default stack uses an NVIDIA GPU and 
 
    `bash bioparser-compose up` starts this same stack plus a hot-reload overlay. It does not change `.env`. Port 8080 still serves the UI built into the API image, and that copy does not pick up frontend edits. Open `http://localhost:5173/ui/` for UI work. Details: [docs/docker-compose.md](docs/docker-compose.md#dev-overlay).
 
-   The first run is slow: the MinerU service downloads its models during its image build, and vLLM downloads the model set in `VLLM_MODEL` (default `Qwen/Qwen3-0.6B`). The extractor image does not download a model; it calls the vLLM service. The API starts after `redis` and `postgres` are healthy and `migrate` has created the `bioparser_app` login and the `jobs` table. `migrate` waits for `postgres`. The parser worker starts after `mineru` and Redis do. The extractor worker starts after `vllm` and Redis do. The API and both workers log in as `bioparser_app` with `secrets/postgres_app_password`. `migrate` logs in as the `bioparser` superuser with `secrets/postgres_password` and sets the `bioparser_app` password. An existing `postgres-data` volume picks up `bioparser_app` on the next start. Removing that volume recreates the cluster.
+   The first run is slow: the MinerU service downloads its models during its image build, and vLLM downloads the model set in `VLLM_MODEL` (default `bioparser/bioparser-qwen3.5-4b-b4v6`). The extractor image does not download a model; it calls the vLLM service. The API starts after `redis` and `postgres` are healthy and `migrate` has created the `bioparser_app` login and the `jobs` table. `migrate` waits for `postgres`. The parser worker starts after `mineru` and Redis do. The extractor worker starts after `vllm` and Redis do. The API and both workers log in as `bioparser_app` with `secrets/postgres_app_password`. `migrate` logs in as the `bioparser` superuser with `secrets/postgres_password` and sets the `bioparser_app` password. An existing `postgres-data` volume picks up `bioparser_app` on the next start. Removing that volume recreates the cluster.
 
 3. Check the API:
 
@@ -71,6 +75,14 @@ Stop with `Ctrl+C` or `docker compose down`.
 | MinerU, Redis, Postgres, Loki, Alloy, docker-api | not published (internal network only) |
 
 Published ports bind to `127.0.0.1` only. Ports, environment variables, log queries, and `test_prompt`: [docs/docker-compose.md](docs/docker-compose.md).
+
+## Default extraction path
+
+`POST /api/extractions` uses the `default` extraction path (`extractor="default"`, artifact version `4`, stored at `<parse_ref>/extracted/default/4/<job_id>`). It runs the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` model served by vLLM and outputs grounded observations targeting the 20 ETS columns defined in [docs/annotation.md](docs/annotation.md):
+
+- **Document blocking & gating:** Renders MinerU text and HTML tables into cleaned document blocks (36,000-character budget with `<context>` headers for multi-part papers) and skips non-measurement blocks using a 1-token `P("no")` abstention gate (`BIOPARSER_EXTRACT_DECISION_THRESHOLD=0.50`).
+- **GPU vs CPU mode:** The GPU Compose stack (`docker-compose.gpu.yml`) runs 8 sampled passes with 5-vote value and context consensus (`BIOPARSER_EXTRACT_SAMPLES=8`, `BIOPARSER_EXTRACT_MIN_VOTES=5`, `temperature=1.0`, `min_p=0.2`). The CPU Compose stack (`docker-compose.cpu.yml`) and OKD CPU ConfigMap default to `BIOPARSER_EXTRACT_SAMPLES=0` (single-pass greedy fast path).
+- **Deterministic grounding:** Links each extracted record back to exact table cells (`row`, `column`) or text spans in the `ParserArtifact`, resolves abbreviated taxa and table headers, discards ungrounded values, and maps verified observations to ETS v0.10 rows via the [ETS adapter](docs/ets-adapter.md).
 
 ## Running on an OKD-cluster (kubernetes)
 
@@ -188,7 +200,10 @@ Run them on all files: `uv run pre-commit run --all-files`.
 
 ## Documentation
 
+- [Annotation guide](docs/annotation.md): 20 ETS columns, annotation rules, and default extraction path
 - [Architecture](docs/architecture.md): target design, components, data contracts
+- [Extraction artifact](docs/extraction-artifact.md): grounded observation schema and table-cell citations
+- [ETS adapter](docs/ets-adapter.md): mapping grounded observations to ETS v0.10 rows
 - [API](docs/api.md): HTTP contract, current scope, module layout
 - [Docker Compose](docs/docker-compose.md): services, environment variables, logs, `test_prompt`
 - [Local PDF parser](docs/parser.md): parser backends and the dev viewer
