@@ -1,0 +1,134 @@
+from bioparser.extract.backend.default.postprocess import refine_linked_items
+from bioparser.extract.backend.default.table_grid import LinkedItem, build_table_grids
+from bioparser.parser.models import (
+    PARSER_ARTIFACT_SCHEMA_VERSION,
+    BlockKind,
+    BlockRole,
+    ContentBlock,
+    Page,
+    ParserArtifact,
+    ParserInfo,
+    TableCell,
+    TableContent,
+    TextContent,
+)
+
+
+def _table_artifact() -> ParserArtifact:
+    return ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="a" * 64,
+        parser=ParserInfo(name="mineru", version="5", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="c0",
+                        order=0,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.CAPTION,
+                        content=TextContent(
+                            text="Table 1. Adult measurements (mean ± SD) of Myotis ater."
+                        ),
+                    ),
+                    ContentBlock(
+                        block_id="t0",
+                        order=1,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Trait"),
+                                TableCell(row=0, column=1, text="M. ater (♀)"),
+                                TableCell(row=1, column=0, text="FA (mm)"),
+                                TableCell(row=1, column=1, text="37.4 ± 0.8"),
+                            ]
+                        ),
+                    ),
+                ],
+            )
+        ],
+    )
+
+
+def test_refine_linked_items_restores_verbatim_names_derives_scientific_name_and_context() -> None:
+    artifact = _table_artifact()
+    grids = build_table_grids(artifact)
+    full_text = "Myotis ater was captured in Borneo. Table 1. Adult measurements (mean ± SD)."
+    item = LinkedItem(
+        record={
+            "verbatimScientificName": "Myotis ater",
+            "verbatimTraitName": "Forearm length (FA)",
+            "verbatimTraitValue": "37.4",
+            "dispersion": "0.8",
+            "verbatimTraitUnit": "mm",
+            "sex": "Male",
+            "lifeStage": "Juvenile",
+            "associatedReferences": "Original study",
+        },
+        block_id="t0",
+        table_id="t0",
+        cells=((1, 1),),
+    )
+    refined = refine_linked_items([item, item], grids, full_text)
+    assert len(refined) == 1
+    rec = refined[0].record
+    assert rec["verbatimTraitName"] == "FA"
+    assert rec["verbatimScientificName"] == "M. ater"
+    assert rec["scientificName"] == "Myotis ater"
+    assert rec["sex"] == "Female"
+    assert rec["lifeStage"] == "Adult"
+    assert rec["statisticalMethod"] == "SD"
+    assert "associatedReferences" not in rec
+
+
+def test_correct_table_taxa_fixes_column_taxon_drift_and_strips_unitless() -> None:
+    artifact = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="a" * 64,
+        parser=ParserInfo(name="mineru", version="5", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="t0",
+                        order=0,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Trait"),
+                                TableCell(row=0, column=1, text="N. macrotis"),
+                                TableCell(row=1, column=0, text="Ratio"),
+                                TableCell(row=1, column=1, text="1.45"),
+                            ]
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    grids = build_table_grids(artifact)
+    item = LinkedItem(
+        record={
+            "verbatimScientificName": "Nyctinomops femorosaccus",
+            "verbatimTraitName": "Ratio",
+            "verbatimTraitValue": "1.45",
+            "verbatimTraitUnit": "UNITLESS",
+        },
+        block_id="t0",
+        table_id="t0",
+        cells=((1, 1),),
+    )
+    refined = refine_linked_items(
+        [item], grids, "Nyctinomops macrotis and Nyctinomops femorosaccus."
+    )
+    assert refined[0].record["verbatimScientificName"] == "N. macrotis"
+    assert refined[0].record["scientificName"] == "Nyctinomops macrotis"
+    assert "verbatimTraitUnit" not in refined[0].record

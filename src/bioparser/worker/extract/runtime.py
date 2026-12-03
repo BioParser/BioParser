@@ -29,9 +29,10 @@ def build_worker(
         max_retries=settings.extract_max_retries,
     )
     vllm = VLLMService()
+    default_config = settings.default_extractor_config()
 
     def extractor_factory(name: str) -> Extractor:
-        return get_extractor(name, vllm=vllm)
+        return get_extractor(name, vllm=vllm, default_config=default_config)
 
     handler = ExtractJobHandler(
         database_url=str(settings.database_url),
