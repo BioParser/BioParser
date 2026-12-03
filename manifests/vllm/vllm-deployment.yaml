@@ -19,7 +19,7 @@ spec:
           image: vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
           command: ["/bin/sh", "-c"]
           args: [
-            "vllm serve Qwen/Qwen3.5-4B --dtype bfloat16 --max-model-len 20000 --kv-cache-memory-bytes 2147483648 --max-num-seqs 1 --enforce-eager --language-model-only"
+            "vllm serve bioparser/bioparser-qwen3.5-4b-b4v6 --dtype bfloat16 --max-model-len 20000 --kv-cache-memory-bytes 2147483648 --max-num-seqs 1 --enforce-eager --language-model-only --enable-prefix-caching"
           ]
           env:
             - name: HOME
