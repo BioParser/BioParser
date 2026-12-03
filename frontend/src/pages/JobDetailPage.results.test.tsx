@@ -52,8 +52,17 @@ function stubApi(ets: () => Response) {
   vi.stubGlobal("fetch", fetchMock);
 }
 
+const DATASET_CITATION = "a".repeat(64);
+const DATASET_AUTHOR = "BioParser";
+
 function stubRows(rows: EtsRow[]) {
-  stubApi(() => Response.json({ rows }));
+  stubApi(() =>
+    Response.json({
+      bibliographicCitation: DATASET_CITATION,
+      author: DATASET_AUTHOR,
+      rows,
+    }),
+  );
 }
 
 function renderPage(path = `/jobs/${JOB_ID}`) {
@@ -122,7 +131,7 @@ describe("JobDetailPage results", () => {
     const cells = within(rows[0])
       .getAllByRole("cell")
       .map((cell) => cell.textContent);
-    expect(cells).toEqual(["1", "Mus musculus", "body mass", "21.5 g", "None", "▸ 21 fields"]);
+    expect(cells).toEqual(["1", "Mus musculus", "body mass", "21.5 g", "None", "▸ 20 fields"]);
     // No scientificName: the printed name is shown.
     expect(within(rows[1]).getByText("Sorex sp.")).toBeDefined();
     expect(fetchMock).toHaveBeenCalledWith(`/api/jobs/${JOB_ID}/ets`, expect.anything());
@@ -287,7 +296,7 @@ describe("JobDetailPage results", () => {
     expect(router.state.location.search).toBe("?observation=0");
   });
 
-  it("lists all 20 annotation columns plus filled ETS columns in order when expanded", async () => {
+  it("lists all annotation columns plus filled ETS columns in order when expanded", async () => {
     stubRows([
       etsRow({
         traitID: "T1",
@@ -302,7 +311,7 @@ describe("JobDetailPage results", () => {
     ]);
     renderPage();
     const [row] = await bodyRows();
-    const toggle = within(row).getByRole("button", { name: "24 fields of observation 1" });
+    const toggle = within(row).getByRole("button", { name: "23 fields of observation 1" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(fieldList(1)).toBeNull();
 
@@ -324,7 +333,6 @@ describe("JobDetailPage results", () => {
     expect(fields.get("Individual count")).toBe("Empty");
     expect(fields.get("Measurement method")).toBe("Empty");
     expect(fields.get("Measurement accuracy")).toBe("Empty");
-    expect(fields.get("Associated references")).toBe("Empty");
     // Non-annotation empty columns stay hidden unless named by a warning.
     expect(fields.get("Age")).toBe("Empty⚑ The age is not a number. The printed text is kept.");
     expect(fields.get("Measurement remarks")).toBe("line 1\nline 2");
@@ -460,6 +468,8 @@ describe("JobDetailPage results", () => {
       const path = String(input);
       if (path.endsWith("/ets")) {
         return Response.json({
+          bibliographicCitation: DATASET_CITATION,
+          author: DATASET_AUTHOR,
           rows: [etsRow({ warnings: "not_numeric:age" }), etsRow({ measurementID: "2" })],
         });
       }
@@ -513,11 +523,13 @@ describe("JobDetailPage results", () => {
       "scientificName",
       "verbatimScientificName",
     ]);
+    expect(header.slice(-2)).toEqual(["bibliographicCitation", "author"]);
     expect(text).toContain('"Sorex ""araneus"", juv."');
     expect(text).toContain('"line 1\nline 2"');
     expect(text).toContain("Åland");
     expect(text).toContain('"not_a_date:year,month,day | not_numeric:age"');
     expect(text).toContain(",true,");
+    expect(text).toContain(`,${DATASET_CITATION},${DATASET_AUTHOR}\r\n`);
     expect(text.endsWith("\r\n")).toBe(true);
   });
 
@@ -530,7 +542,11 @@ describe("JobDetailPage results", () => {
     const { name, type, text } = await savedText(0);
     expect(name).toBe(`study-${JOB_ID}.json`);
     expect(type).toBe("application/json");
-    expect(JSON.parse(text)).toEqual({ rows });
+    expect(JSON.parse(text)).toEqual({
+      bibliographicCitation: DATASET_CITATION,
+      author: DATASET_AUTHOR,
+      rows,
+    });
   });
 
   it("says the results cannot be read on artifact_invalid, and offers no downloads", async () => {
@@ -554,7 +570,11 @@ describe("JobDetailPage results", () => {
     let available = false;
     stubApi(() =>
       available
-        ? Response.json({ rows: [etsRow()] })
+        ? Response.json({
+            bibliographicCitation: DATASET_CITATION,
+            author: DATASET_AUTHOR,
+            rows: [etsRow()],
+          })
         : Response.json(
             { detail: { code: "storage_unavailable", message: "Artifact storage unavailable" } },
             { status: 503 },

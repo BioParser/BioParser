@@ -182,10 +182,11 @@ def test_cpu_fast_path_uses_greedy_prefix_and_grounds_table_and_text_to_ets() ->
     assert table_obs.verbatimTraitValue.evidence[0].block_id == "p1-t0"
     assert table_obs.verbatimTraitValue.evidence[0].row == 1
     assert table_obs.verbatimTraitValue.evidence[0].column == 1
-    assert isinstance(text_obs.associatedReferences, Citation)
-    assert text_obs.associatedReferences.text == "Jones, 2020"
+    assert isinstance(text_obs.references, Citation)
+    assert text_obs.references.text == "Jones, 2020"
 
-    ets = to_ets(extracted, references="Smith, 2026")
+    ets = to_ets(extracted, bibliographic_citation="Smith, 2026")
+    assert ets.bibliographicCitation == "Smith, 2026"
     assert len(ets.rows) == 2
     assert ets.rows[0].verbatimScientificName == "Mus musculus"
     assert ets.rows[0].taxonRank == "species"
@@ -197,8 +198,8 @@ def test_cpu_fast_path_uses_greedy_prefix_and_grounds_table_and_text_to_ets() ->
     assert ets.rows[0].lifeStage == "Adult"
     assert ets.rows[0].measurementDeterminedBy == "A. Smith"
     assert ets.rows[0].verbatimLocality == "Finland"
-    assert ets.rows[0].associatedReferences is None
-    assert ets.rows[1].associatedReferences == "Jones, 2020"
+    assert ets.rows[0].references is None
+    assert ets.rows[1].references == "Jones, 2020"
 
 
 def test_gpu_consensus_voting_keeps_majority_and_drops_rare_hallucinations() -> None:

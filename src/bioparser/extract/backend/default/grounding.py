@@ -260,7 +260,7 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
         measurementValueMin=vmin,
         measurementValueMax=vmax,
         verbatimLocality=_cite_text(rec.get("verbatimLocality", ""), all_srcs),
-        associatedReferences=_cite_text(rec.get("associatedReferences", ""), all_srcs),
+        references=_cite_text(rec.get("associatedReferences", ""), all_srcs),
     )
 
 

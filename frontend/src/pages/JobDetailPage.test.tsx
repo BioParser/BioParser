@@ -42,7 +42,13 @@ function renderPage() {
 
 // A done job's page also loads its results, so /ets answers with an empty result.
 function answer(path: RequestInfo | URL, job: object): Response {
-  return String(path).endsWith("/ets") ? Response.json({ rows: [] }) : Response.json(job);
+  return String(path).endsWith("/ets")
+    ? Response.json({
+        bibliographicCitation: metadata.document_checksum,
+        author: "BioParser",
+        rows: [],
+      })
+    : Response.json(job);
 }
 
 function stubJob(status: JobStatusResponse["status"]) {

@@ -63,7 +63,7 @@ _CITED: dict[str, TextField] = {
     "verbatimLocality": "verbatimLocality",
     "country": "country",
     "occurrenceRemarks": "occurrenceRemarks",
-    "associatedReferences": "associatedReferences",
+    "references": "references",
 }
 
 
@@ -99,7 +99,7 @@ class Assessment(BaseModel):
 
 
 def assess(observation: Observation) -> Assessment:
-    """Run the quality rules once. measurementID and references are not decided here."""
+    """Run the quality rules once. measurementID is not decided here."""
     warnings: list[Notice] = []
 
     # Free-text columns. A correction contributes its interpretation. A citation contributes its text.

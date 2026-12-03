@@ -63,7 +63,13 @@ function stubApi(stored: JobList[number], deleted: () => Response | Promise<Resp
     if (init?.method === "DELETE") return deleted();
     if (url === "/ready") return Response.json({ status: "ready" });
     if (url.startsWith("/api/jobs?")) return new Promise<Response>(() => {});
-    if (url.endsWith("/ets")) return Response.json({ rows: [] });
+    if (url.endsWith("/ets")) {
+      return Response.json({
+        bibliographicCitation: metadata.document_checksum,
+        author: "BioParser",
+        rows: [],
+      });
+    }
     // Each job answers as itself: the stored one, or a done job with the requested id.
     const jobId = /^\/api\/jobs\/([^/?]+)/.exec(url)?.[1];
     return Response.json(jobId === stored.job_id ? stored : job("done", jobId));

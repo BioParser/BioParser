@@ -146,19 +146,22 @@ def cancelled_body_full(
     )
 
 
-def _ets_rows(payload: bytes, references: str, job_id: object) -> EtsRowsResponse:
+def _ets_rows(payload: bytes, bibliographic_citation: str, job_id: object) -> EtsRowsResponse:
     """Map one stored artifact into the public ETS body."""
     try:
         artifact = ExtractionArtifact.model_validate_json(payload)
-        result = to_ets(artifact, references=references)
+        result = to_ets(artifact, bibliographic_citation=bibliographic_citation)
     except ValueError as exc:
         _raise_invalid(exc, job_id)
-    return EtsRowsResponse(rows=result.rows)
+    return EtsRowsResponse(
+        bibliographicCitation=result.bibliographicCitation,
+        author=result.author,
+        rows=result.rows,
+    )
 
 
 async def job_ets_rows(request: Request, state: JobState) -> EtsRowsResponse:
     """The ETS rows of a done job. A missing or invalid artifact is a safe 500."""
-    checksum = state.document_checksum
     ref = state.extract_result_ref
     if ref is None:
         LOGGER.error("done job has no extraction artifact", extra={"job_id": str(state.job_id)})
@@ -167,7 +170,7 @@ async def job_ets_rows(request: Request, state: JobState) -> EtsRowsResponse:
     storage = cast(ArtifactStorage, request.app.state.artifact_storage)
     try:
         payload = await storage.retrieve(ref)
-        return await asyncio.to_thread(_ets_rows, payload, checksum, state.job_id)
+        return await asyncio.to_thread(_ets_rows, payload, state.document_checksum, state.job_id)
     except (ArtifactNotFoundError, StoragePayloadError) as exc:
         LOGGER.error("job artifact missing or invalid", extra=log_fields | error_fields(exc))
         raise http_error(500, ARTIFACT_INVALID) from exc

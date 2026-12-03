@@ -50,7 +50,13 @@ function mount(
     if (url === "/ready") return Response.json({ status: "ready" });
     // A dashboard must show the cached title even while its refresh is waiting.
     if (url.startsWith("/api/jobs?")) return new Promise<Response>(() => {});
-    if (url.endsWith("/ets")) return Response.json({ rows: [] });
+    if (url.endsWith("/ets")) {
+      return Response.json({
+        bibliographicCitation: stored.document_checksum,
+        author: "BioParser",
+        rows: [],
+      });
+    }
     const id = /^\/api\/jobs\/([^/?]+)/.exec(url)?.[1];
     return Response.json(records.find((job) => job.job_id === id));
   });

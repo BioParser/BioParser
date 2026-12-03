@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { EtsRow } from "../api/client";
-import { csvField, toCsv } from "./csv";
+import { CSV_COLUMNS, csvField, toCsv } from "./csv";
 import { ETS_COLUMNS } from "./etsColumns";
+
+const DATASET = {
+  bibliographicCitation: "a".repeat(64),
+  author: "BioParser",
+};
 
 function row(overrides: Partial<EtsRow> = {}): EtsRow {
   return {
@@ -36,21 +41,38 @@ describe("csvField", () => {
 });
 
 describe("toCsv", () => {
-  it("writes the header in API order and one CRLF line per row", () => {
-    const csv = toCsv([row(), row({ measurementID: "2" })]);
+  it("writes the header in API order with dataset columns and one CRLF line per row", () => {
+    const csv = toCsv([row(), row({ measurementID: "2" })], DATASET);
     const lines = csv.split("\r\n");
-    expect(lines[0]).toBe(ETS_COLUMNS.join(","));
+    expect(lines[0]).toBe(CSV_COLUMNS.join(","));
     expect(lines).toHaveLength(4); // header, two rows, and the empty string after the last CRLF
     expect(lines[3]).toBe("");
+    for (const line of [lines[1], lines[2]]) {
+      const fields = parseRecord(line);
+      expect(fields[CSV_COLUMNS.indexOf("bibliographicCitation")]).toBe(
+        DATASET.bibliographicCitation,
+      );
+      expect(fields[CSV_COLUMNS.indexOf("author")]).toBe(DATASET.author);
+    }
   });
 
   it("writes only the header for an empty result", () => {
-    expect(toCsv([])).toBe(`${ETS_COLUMNS.join(",")}\r\n`);
+    expect(toCsv([], DATASET)).toBe(`${CSV_COLUMNS.join(",")}\r\n`);
+  });
+
+  it("writes null and a missing references value as an empty field", () => {
+    const [, line] = toCsv([row({ references: null })], DATASET).split("\r\n");
+    const fields = parseRecord(line);
+    expect(fields[ETS_COLUMNS.indexOf("references")]).toBe("");
+    expect(fields[CSV_COLUMNS.indexOf("bibliographicCitation")]).toBe(
+      DATASET.bibliographicCitation,
+    );
+    expect(fields[CSV_COLUMNS.indexOf("author")]).toBe(DATASET.author);
   });
 
   it("keeps the warnings string as the API returned it", () => {
     const warnings = "not_verified:scientificName | not_a_date:year,month,day";
-    const [, line] = toCsv([row({ warnings })]).split("\r\n");
+    const [, line] = toCsv([row({ warnings })], DATASET).split("\r\n");
     // The code holds commas, so the field is quoted.
     expect(line).toContain(`"${warnings}"`);
   });
@@ -61,9 +83,17 @@ describe("toCsv", () => {
       measurementRemarks: "first line\r\nsecond line",
       verbatimLocality: "Åland, Suomi",
     });
+    const dataset = {
+      bibliographicCitation: 'Doe, J. (2024) "Boreal mammals", J. Zool., 12(3), pp. 10-20.',
+      author: 'BioParser, "v1"',
+    };
     // Skip the header line and drop the final CRLF; the CRLF inside the remarks is quoted.
-    const record = toCsv([tricky]).slice(ETS_COLUMNS.join(",").length + 2, -2);
-    expect(parseRecord(record)).toEqual(ETS_COLUMNS.map((column) => String(tricky[column] ?? "")));
+    const record = toCsv([tricky], dataset).slice(CSV_COLUMNS.join(",").length + 2, -2);
+    expect(parseRecord(record)).toEqual([
+      ...ETS_COLUMNS.map((column) => String(tricky[column] ?? "")),
+      dataset.bibliographicCitation,
+      dataset.author,
+    ]);
   });
 });
 

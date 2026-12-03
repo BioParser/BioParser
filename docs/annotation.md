@@ -25,11 +25,11 @@ for how observations are grounded to parser blocks and table cells, and
 
 Note: section 5 (ETS output format rules) refines the rules below for `verbatimScientificName`,
 `scientificName`, `taxonRank`, `verbatimTraitName`, `statisticalMethod`, `sex`, `lifeStage`,
-`references`, and `associatedReferences`.
+`bibliographicCitation`, and `references`.
 
 | Column | Rule |
 |---|---|
-| `references` | Bibliographic reference for the source article (assigned at ETS export from the job's document). |
+| `bibliographicCitation` | Dataset-level bibliographic reference for the source article (stored once on `EtsResult` / `GET /api/jobs/{job_id}/ets`, alongside `author`, and appended to every row of the frontend CSV export). |
 | `verbatimScientificName` | Scientific name of the measured taxon as printed in the article. |
 | `scientificName` | Expanded/accepted scientific name when resolved from the article text (for example `"M. ater"` -> `"Myotis ater"`). |
 | `taxonRank` | Derived from the taxon name in lowercase: `species` (two words), `subspecies` (three words), `genus` (one word), or higher-taxon rank by suffix (`-oidea` superfamily, `-idae` family, `-inae` subfamily, `-ini` tribe). |
@@ -45,7 +45,7 @@ Note: section 5 (ETS output format rules) refines the rules below for `verbatimS
 | `lifeStage` | Life stage as stated (for example `Adult`, `Juvenile`, `Subadult`). |
 | `measurementDeterminedBy` | Person who took the measurement, if explicitly stated. |
 | `verbatimLocality` | Sampling locality as written. |
-| `associatedReferences` | Source cited by the article for this value (for example `"Smith 1990"`). Empty for the article's own original measurements. |
+| `references` | Source cited by the article for this value (for example `"Smith 1990"`). Empty for the article's own original measurements. Internally parsed from the b4v6 `source` key and grounded to `Observation.references`. |
 | `measurementMethod` | Optional curator column describing the measurement method. |
 | `measurementRemarks` | Optional curator column for measurement remarks. |
 | `measurementAccuracy` | Optional curator column for measurement accuracy. |
@@ -76,7 +76,7 @@ Each gold record is tied to its exact evidence in the article: table cells or th
 - **Sex and life stage:** record only when the table, caption, or sentence states them for the
   values. A sample combining both sexes uses the stated phrase or `mixed`. Undefined codes produce
   no value.
-- **Source (`associatedReferences`):** empty for measurements reported by the article itself;
+- **Source (`references`):** empty for measurements reported by the article itself;
   otherwise the cited source without footnote markers.
 - **Sample size (`individualCount`):** recorded as stated in the cell, header (`n = 13`), column,
   row, or sentence.

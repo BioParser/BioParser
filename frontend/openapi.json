@@ -3423,20 +3423,16 @@
             "title": "Warnings"
           },
           "references": {
-            "type": "string",
-            "minLength": 1,
-            "title": "References"
-          },
-          "associatedReferences": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Associatedreferences"
+            "title": "References"
           },
           "eventID": {
             "anyOf": [
@@ -3631,14 +3627,23 @@
         "required": [
           "verbatimTraitName",
           "measurementID",
-          "warnings",
-          "references"
+          "warnings"
         ],
         "title": "EtsRow",
         "description": "ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns.\n\nThe order follows the stored observation. Columns the artifact does not\nstore sit beside the field they belong with."
       },
       "EtsRowsResponse": {
         "properties": {
+          "bibliographicCitation": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Bibliographiccitation"
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Author"
+          },
           "rows": {
             "items": {
               "$ref": "#/components/schemas/EtsRow"
@@ -3650,10 +3655,12 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
+          "bibliographicCitation",
+          "author",
           "rows"
         ],
         "title": "EtsRowsResponse",
-        "description": "The ETS rows for one done job, in observation order."
+        "description": "The ETS dataset metadata and rows for one done job, in observation order."
       },
       "ExtractionArtifact": {
         "properties": {
@@ -4696,6 +4703,31 @@
             ],
             "title": "Occurrenceid"
           },
+          "references": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Citation"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Correction"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "citation": "#/components/schemas/Citation",
+                    "correction": "#/components/schemas/Correction"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "References"
+          },
           "eventID": {
             "anyOf": [
               {
@@ -5120,31 +5152,6 @@
               }
             ],
             "title": "Occurrenceremarks"
-          },
-          "associatedReferences": {
-            "anyOf": [
-              {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/Citation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Correction"
-                  }
-                ],
-                "discriminator": {
-                  "propertyName": "kind",
-                  "mapping": {
-                    "citation": "#/components/schemas/Citation",
-                    "correction": "#/components/schemas/Correction"
-                  }
-                }
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Associatedreferences"
           }
         },
         "additionalProperties": false,
