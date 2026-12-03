@@ -66,9 +66,10 @@ A citation stores a printed string and the ranges where it was located.
 
 - `text` is printed text. On a field it is the narrow token, such as `12.5` or `kg`. As the passage of an interpretation it is the wider text the value was read from.
 - `evidence` is required and has at least one range.
-- A range is half-open, `[start, end)`, in one parser block. `start` and `end` are Unicode code points, the same indexes as a Python `str`, not UTF-16 code units. `end` is greater than `start`.
-- One range is the usual case. A second range is a paragraph that continues in the next column.
-- The ranges follow the parser's block order, and `text` is the concatenation of their slices.
+- A range is half-open, `[start, end)`, in one parser block or table cell. `start` and `end` are Unicode code points, the same indexes as a Python `str`, not UTF-16 code units. `end` is greater than `start`.
+- For a `TableContent` block, `row` and `column` (0-based, both set or both omitted) select the cell whose text `[start, end)` slices.
+- One range is the usual case. A second range is a paragraph that continues in the next column, or adjacent table cells.
+- The ranges follow the parser's reading order, and `text` is the concatenation of their slices.
 
 ### Interpretation
 
@@ -197,6 +198,7 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `country` | printed + correction | | `country` | Free text. The printed name is the value. Compare `countryCode`. |
 | `countryCode` | printed or interpreted | | `countryCode` | Two letters, matched ignoring case and written in uppercase. A paper prints `Germany`, read as `DE`. |
 | `occurrenceRemarks` | printed + correction | | `occurrenceRemarks` | |
+| `associatedReferences` | printed + correction | | `associatedReferences` | Source the article cites for this value (e.g. `Smith 1990`); omitted for original study measurements. |
 
 Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitName`, `traitID`, `measurementID`, `warnings`, and `references`. `taxonRank` is the rank of the accepted name, filled with `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
 

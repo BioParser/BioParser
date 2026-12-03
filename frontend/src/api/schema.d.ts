@@ -611,6 +611,8 @@ export interface components {
             warnings: string;
             /** References */
             references: string;
+            /** Associatedreferences */
+            associatedReferences?: string | null;
             /** Eventid */
             eventID?: string | null;
             /** Preparations */
@@ -942,6 +944,8 @@ export interface components {
             countryCode?: (components["schemas"]["Citation"] | components["schemas"]["Interpretation"]) | null;
             /** Occurrenceremarks */
             occurrenceRemarks?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
+            /** Associatedreferences */
+            associatedReferences?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
         };
         /** Page */
         Page: {
@@ -1111,10 +1115,11 @@ export interface components {
         };
         /**
          * TextRange
-         * @description Half-open character range in one parser block.
+         * @description Half-open character range in one parser block or table cell.
          *
          *     ``start`` and ``end`` are Unicode code points, the same indexes as a Python
-         *     ``str``. ``end`` is greater than ``start``.
+         *     ``str``. ``end`` is greater than ``start``. When ``row`` and ``column`` are
+         *     set, the range slices the matching cell of a ``TableContent`` block.
          */
         TextRange: {
             /** Block Id */
@@ -1123,6 +1128,10 @@ export interface components {
             start: number;
             /** End */
             end: number;
+            /** Row */
+            row?: number | null;
+            /** Column */
+            column?: number | null;
         };
         /**
          * UpdateDocumentRequest

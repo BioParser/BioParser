@@ -90,6 +90,7 @@ class EtsRow(BaseModel):
     occurrenceID: str | None = None
     warnings: str
     references: str = Field(min_length=1)
+    associatedReferences: str | None = None
 
     # Where and when the organism was recorded.
     eventID: str | None = None

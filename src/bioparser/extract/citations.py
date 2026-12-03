@@ -13,7 +13,10 @@ from bioparser.extract.models import (
     Observation,
     TextRange,
 )
-from bioparser.parser.models import ParserArtifact, TextContent
+from bioparser.parser.models import ParserArtifact, TableContent, TextContent
+
+_TargetKey = tuple[str, int | None, int | None]
+_OrderKey = tuple[int, int, int]
 
 
 def reject_mismatched_ranges(
@@ -21,9 +24,9 @@ def reject_mismatched_ranges(
 ) -> None:
     """Reject a claimed range that is not the slice it names.
 
-    Every citation has a range list. A range must stay inside its block.
-    Several ranges must follow the parser's block order, and their slices
-    must join to the citation text.
+    Every citation has a range list. A range must stay inside its text block or
+    table cell. Several ranges must follow the parser's reading order, and their
+    slices must join to the citation text.
     An interpretation value is not compared with its passage.
     """
     texts, order = _blocks(parser_artifact)
@@ -32,7 +35,7 @@ def reject_mismatched_ranges(
             _check(getattr(observation, name), texts, order)
 
 
-def _check(value: object, texts: dict[str, str], order: dict[str, int]) -> None:
+def _check(value: object, texts: dict[_TargetKey, str], order: dict[_TargetKey, _OrderKey]) -> None:
     if isinstance(value, Citation):
         _check_citation(value, texts, order)
     elif isinstance(value, Interpretation):
@@ -42,45 +45,72 @@ def _check(value: object, texts: dict[str, str], order: dict[str, int]) -> None:
         _check_citation(value.interpretation.passage, texts, order)
 
 
-def _check_citation(citation: Citation, texts: dict[str, str], order: dict[str, int]) -> None:
+def _target_key(evidence: TextRange) -> _TargetKey:
+    return (evidence.block_id, evidence.row, evidence.column)
+
+
+def _check_citation(
+    citation: Citation, texts: dict[_TargetKey, str], order: dict[_TargetKey, _OrderKey]
+) -> None:
     parts: list[str] = []
-    previous: tuple[int, int] | None = None
+    previous: tuple[_OrderKey, int] | None = None
     for evidence in citation.evidence:
         part = _slice(evidence, texts, order)
+        key = _target_key(evidence)
         if previous is not None and _out_of_order(previous, evidence, order):
             raise ExtractionFailedError("cited ranges are out of reading order")
-        previous = (order[evidence.block_id], evidence.end)
+        previous = (order[key], evidence.end)
         parts.append(part)
     if "".join(parts) != citation.text:
         raise ExtractionFailedError("cited text does not match its range")
 
 
-def _slice(evidence: TextRange, texts: dict[str, str], order: dict[str, int]) -> str:
-    text = texts.get(evidence.block_id)
+def _slice(
+    evidence: TextRange, texts: dict[_TargetKey, str], order: dict[_TargetKey, _OrderKey]
+) -> str:
+    key = _target_key(evidence)
+    text = texts.get(key)
     # Python slicing stops at the end of the string, so a range past the block
     # would otherwise look like a shorter slice.
-    if text is None or evidence.block_id not in order or evidence.end > len(text):
+    if text is None or key not in order or evidence.end > len(text):
         raise ExtractionFailedError("cited text does not match its range")
     return text[evidence.start : evidence.end]
 
 
-def _out_of_order(previous: tuple[int, int], evidence: TextRange, order: dict[str, int]) -> bool:
-    previous_block, previous_end = previous
-    position = order[evidence.block_id]
-    return position < previous_block or (
-        position == previous_block and evidence.start < previous_end
+def _out_of_order(
+    previous: tuple[_OrderKey, int], evidence: TextRange, order: dict[_TargetKey, _OrderKey]
+) -> bool:
+    previous_target, previous_end = previous
+    position = order[_target_key(evidence)]
+    return position < previous_target or (
+        position == previous_target and evidence.start < previous_end
     )
 
 
-def _blocks(parser_artifact: ParserArtifact) -> tuple[dict[str, str], dict[str, int]]:
-    texts: dict[str, str] = {}
-    order: dict[str, int] = {}
+def _blocks(
+    parser_artifact: ParserArtifact,
+) -> tuple[dict[_TargetKey, str], dict[_TargetKey, _OrderKey]]:
+    texts: dict[_TargetKey, str] = {}
+    order: dict[_TargetKey, _OrderKey] = {}
+    seen_blocks: set[str] = set()
     index = 0
     for page in parser_artifact.pages:
         for block in page.blocks:
-            if block.block_id in texts or not isinstance(block.content, TextContent):
+            if block.block_id in seen_blocks:
                 continue
-            texts[block.block_id] = block.content.text
-            order[block.block_id] = index
-            index += 1
+            if isinstance(block.content, TextContent):
+                seen_blocks.add(block.block_id)
+                key: _TargetKey = (block.block_id, None, None)
+                texts[key] = block.content.text
+                order[key] = (index, -1, -1)
+                index += 1
+            elif isinstance(block.content, TableContent):
+                seen_blocks.add(block.block_id)
+                for cell in block.content.cells:
+                    cell_key: _TargetKey = (block.block_id, cell.row, cell.column)
+                    if cell_key in texts:
+                        continue
+                    texts[cell_key] = cell.text
+                    order[cell_key] = (index, cell.row, cell.column)
+                index += 1
     return texts, order

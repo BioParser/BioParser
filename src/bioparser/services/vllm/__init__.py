@@ -1,3 +1,3 @@
-from .vllm import VLLMService
+from .vllm import CompletionSample, VLLMService
 
-__all__ = ["VLLMService"]
+__all__ = ["CompletionSample", "VLLMService"]

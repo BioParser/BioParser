@@ -3,19 +3,84 @@ import { ETS_COLUMNS } from "./etsColumns";
 import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
 import { namedFields } from "./warnings";
 
+// The 20 measurement and curator columns from docs/annotation.md. Always shown in an expanded
+// row's field list so empty columns remain visible and editable before CSV/JSON export.
+export const ANNOTATION_COLUMNS = [
+  "verbatimTraitName",
+  "scientificName",
+  "verbatimScientificName",
+  "verbatimTraitValue",
+  "verbatimTraitUnit",
+  "taxonRank",
+  "sex",
+  "lifeStage",
+  "measurementMethod",
+  "measurementRemarks",
+  "measurementDeterminedBy",
+  "statisticalMethod",
+  "individualCount",
+  "dispersion",
+  "measurementValue_min",
+  "measurementValue_max",
+  "measurementAccuracy",
+  "references",
+  "associatedReferences",
+  "verbatimLocality",
+] as const satisfies readonly EtsColumn[];
+
+export type AnnotationColumn = (typeof ANNOTATION_COLUMNS)[number];
+export type RowEdits = Partial<Record<AnnotationColumn, string | null>>;
+
+const ANNOTATION_SET: ReadonlySet<EtsColumn> = new Set(ANNOTATION_COLUMNS);
+const REQUIRED_TEXT_COLUMNS: ReadonlySet<AnnotationColumn> = new Set([
+  "verbatimTraitName",
+  "references",
+]);
+
 export interface Field {
   column: EtsColumn;
   label: string;
-  // The value as text, or null for an empty column that a warning names.
+  // The value as text, or null for an empty column.
   value: string | null;
   // The warning codes that name this column, in the row's order.
   codes: string[];
+  // True for the 20 annotation.md columns, which curators can edit in-browser before export.
+  editable: boolean;
 }
 
-// The row's fields in ETS column order: every column with a value, and an empty column when a
-// warning names it, so a warning such as not_in_vocabulary:basisOfRecord, whose column the
-// adapter leaves empty, still shows where it belongs. `warnings` is left out: each field shows
-// the codes that name it, and otherCodes() lists the rest.
+export function isAnnotationColumn(column: EtsColumn): column is AnnotationColumn {
+  return ANNOTATION_SET.has(column);
+}
+
+export function normalizeEditedValue(column: AnnotationColumn, raw: string): string | null {
+  if (REQUIRED_TEXT_COLUMNS.has(column)) {
+    return raw;
+  }
+  return raw.trim() === "" ? null : raw;
+}
+
+export function applyRowEdits(row: EtsRow, edits: RowEdits | undefined): EtsRow {
+  if (edits === undefined) {
+    return row;
+  }
+  const updated: EtsRow = { ...row };
+  for (const column of ANNOTATION_COLUMNS) {
+    if (!(column in edits)) {
+      continue;
+    }
+    const next = edits[column];
+    if (column === "verbatimTraitName" || column === "references") {
+      updated[column] = next ?? "";
+    } else {
+      updated[column] = next ?? null;
+    }
+  }
+  return updated;
+}
+
+// The row's fields in ETS column order: the 20 annotation.md columns (even when empty), every
+// other column with a value, and any empty column named by a warning. `warnings` is left out:
+// each field shows the codes that name it, and otherCodes() lists the rest.
 export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
   const byColumn = new Map<string, string[]>();
   for (const code of codes) {
@@ -35,8 +100,9 @@ export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
     }
     const value = fieldText(row[column]);
     const named = byColumn.get(column) ?? [];
-    if (value !== null || named.length > 0) {
-      fields.push({ column, label: FIELD_LABELS[column], value, codes: named });
+    const editable = ANNOTATION_SET.has(column);
+    if (value !== null || named.length > 0 || editable) {
+      fields.push({ column, label: FIELD_LABELS[column], value, codes: named, editable });
     }
   }
   return fields;

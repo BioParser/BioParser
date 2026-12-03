@@ -82,10 +82,18 @@ function fieldList(observationNumber: number): HTMLElement | null {
 function listedFields(observationNumber = 1): [string, string][] {
   const list = fieldList(observationNumber);
   if (list === null) throw new Error(`observation ${observationNumber} is not expanded`);
-  return [...list.querySelectorAll(".results-field")].map((field) => [
-    field.querySelector("dt")?.textContent ?? "",
-    field.querySelector("dd")?.textContent ?? "",
-  ]);
+  return [...list.querySelectorAll(".results-field")].map((field) => {
+    const label = field.querySelector("dt")?.textContent ?? "";
+    const dd = field.querySelector("dd");
+    const control = dd?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+    const valueText = control ? control.value || "Empty" : (dd?.textContent ?? "");
+    const warningText = control
+      ? [...(dd?.querySelectorAll(".results-field-warning") ?? [])]
+          .map((node) => node.textContent ?? "")
+          .join("")
+      : "";
+    return [label, control ? `${valueText}${warningText}` : valueText];
+  });
 }
 
 async function savedText(call: number): Promise<{ name: string; type: string; text: string }> {
@@ -114,7 +122,7 @@ describe("JobDetailPage results", () => {
     const cells = within(rows[0])
       .getAllByRole("cell")
       .map((cell) => cell.textContent);
-    expect(cells).toEqual(["1", "Mus musculus", "body mass", "21.5 g", "None", "▸ 7 fields"]);
+    expect(cells).toEqual(["1", "Mus musculus", "body mass", "21.5 g", "None", "▸ 21 fields"]);
     // No scientificName: the printed name is shown.
     expect(within(rows[1]).getByText("Sorex sp.")).toBeDefined();
     expect(fetchMock).toHaveBeenCalledWith(`/api/jobs/${JOB_ID}/ets`, expect.anything());
@@ -279,7 +287,7 @@ describe("JobDetailPage results", () => {
     expect(router.state.location.search).toBe("?observation=0");
   });
 
-  it("lists a row's filled fields in ETS column order when it is expanded", async () => {
+  it("lists all 20 annotation columns plus filled ETS columns in order when expanded", async () => {
     stubRows([
       etsRow({
         traitID: "T1",
@@ -294,7 +302,7 @@ describe("JobDetailPage results", () => {
     ]);
     renderPage();
     const [row] = await bodyRows();
-    const toggle = within(row).getByRole("button", { name: "13 fields of observation 1" });
+    const toggle = within(row).getByRole("button", { name: "24 fields of observation 1" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(fieldList(1)).toBeNull();
 
@@ -303,30 +311,66 @@ describe("JobDetailPage results", () => {
     const rows = await bodyRows();
     expect(rows).toHaveLength(2);
     expect(toggle.getAttribute("aria-controls")).toBe(rows[1].id);
-    expect(listedFields()).toEqual([
-      ["Trait ID", "T1"],
-      ["Verbatim trait name", "body mass"],
-      ["Scientific name", "Mus musculus"],
-      ["Verbatim scientific name", "M. musculus"],
-      ["Verbatim trait value", "21.5"],
-      ["Verbatim trait unit", "g"],
-      ["Life stage", "adult"],
-      // age is empty, but its warning gives it a place.
-      ["Age", "Empty⚑ The age is not a number. The printed text is kept."],
-      ["Measurement remarks", "line 1\nline 2"],
-      ["Aggregate measure", "No"],
-      ["Measurement ID", "1"],
-      ["References", "a".repeat(64)],
-      ["Verbatim locality", "Åland"],
-    ]);
-    // Empty and blank columns, and the warnings column itself, are not listed.
-    expect(within(rows[1]).queryByText("Sex")).toBeNull();
-    expect(within(rows[1]).queryByText("Individual count")).toBeNull();
+    const fields = new Map(listedFields());
+    expect(fields.get("Trait ID")).toBe("T1");
+    expect(fields.get("Verbatim trait name")).toBe("body mass");
+    expect(fields.get("Scientific name")).toBe("Mus musculus");
+    expect(fields.get("Verbatim scientific name")).toBe("M. musculus");
+    expect(fields.get("Verbatim trait value")).toBe("21.5");
+    expect(fields.get("Verbatim trait unit")).toBe("g");
+    expect(fields.get("Life stage")).toBe("adult");
+    // Empty annotation columns stay visible for editing.
+    expect(fields.get("Sex")).toBe("Empty");
+    expect(fields.get("Individual count")).toBe("Empty");
+    expect(fields.get("Measurement method")).toBe("Empty");
+    expect(fields.get("Measurement accuracy")).toBe("Empty");
+    expect(fields.get("Associated references")).toBe("Empty");
+    // Non-annotation empty columns stay hidden unless named by a warning.
+    expect(fields.get("Age")).toBe("Empty⚑ The age is not a number. The printed text is kept.");
+    expect(fields.get("Measurement remarks")).toBe("line 1\nline 2");
+    expect(fields.get("Aggregate measure")).toBe("No");
+    expect(fields.get("Measurement ID")).toBe("1");
+    expect(fields.get("References")).toBe("a".repeat(64));
+    expect(fields.get("Verbatim locality")).toBe("Åland");
+    expect(within(rows[1]).queryByText("Habitat")).toBeNull();
     expect(within(rows[1]).queryByText("Warnings")).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(await bodyRows()).toHaveLength(1);
+  });
+
+  it("lets curators edit empty and populated measurement columns and exports the edits", async () => {
+    stubRows([etsRow()]);
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    expect(screen.queryByRole("button", { name: "Reset edits" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Measurement method"), {
+      target: { value: "digital calipers" },
+    });
+    fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "female" } });
+    fireEvent.change(screen.getByLabelText("Verbatim trait value"), { target: { value: "22.0" } });
+
+    expect(within((await bodyRows())[0]).getByText("22.0 g")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+    const csv = await savedText(0);
+    expect(csv.text).toContain("digital calipers");
+    expect(csv.text).toContain(",female,");
+    expect(csv.text).toContain(",22.0,");
+
+    fireEvent.click(screen.getByRole("button", { name: "Download JSON" }));
+    const exported = JSON.parse((await savedText(1)).text) as { rows: EtsRow[] };
+    expect(exported.rows[0].measurementMethod).toBe("digital calipers");
+    expect(exported.rows[0].sex).toBe("female");
+    expect(exported.rows[0].verbatimTraitValue).toBe("22.0");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset edits" }));
+    expect(within((await bodyRows())[0]).getByText("21.5 g")).toBeDefined();
+    expect((screen.getByLabelText("Measurement method") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("button", { name: "Reset edits" })).toBeNull();
   });
 
   it("marks each field that a warning names next to its value", async () => {

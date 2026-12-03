@@ -44,6 +44,7 @@ export const ETS_COLUMNS = [
   "occurrenceID",
   "warnings",
   "references",
+  "associatedReferences",
   "eventID",
   "preparations",
   "samplingProtocol",

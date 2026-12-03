@@ -63,6 +63,7 @@ _CITED: dict[str, TextField] = {
     "verbatimLocality": "verbatimLocality",
     "country": "country",
     "occurrenceRemarks": "occurrenceRemarks",
+    "associatedReferences": "associatedReferences",
 }
 
 
@@ -111,7 +112,7 @@ def assess(observation: Observation) -> Assessment:
     )
     if scientific_name is not None:
         warnings.append(NotVerified())
-    taxon_rank = _infer_taxon_rank(cited["verbatimScientificName"])
+    taxon_rank = _infer_taxon_rank(scientific_name or cited["verbatimScientificName"])
     if taxon_rank is not None:
         warnings.append(NotVerified(field="taxonRank"))
 

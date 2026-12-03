@@ -3,7 +3,16 @@ import { ApiError, type EtsRow, type EtsRowsResponse } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
 import { toCsv } from "./csv";
 import { FIELD_LABELS } from "./fieldLabels";
-import { type Field, otherCodes, rowFields } from "./fields";
+import {
+  type AnnotationColumn,
+  applyRowEdits,
+  type Field,
+  isAnnotationColumn,
+  normalizeEditedValue,
+  otherCodes,
+  type RowEdits,
+  rowFields,
+} from "./fields";
 import { downloadName } from "./fileName";
 import { reportedText, taxonText } from "./format";
 import { saveFile } from "./saveFile";
@@ -26,11 +35,37 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
   // The observations whose fields are listed. Kept here, so hiding flagged rows and showing
   // them again does not close them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  // In-browser edits per observation index, exported by Download CSV and Download JSON.
+  const [edits, setEdits] = useState<Record<number, RowEdits>>({});
   function toggleFields(observationIndex: number) {
     setExpanded((open) => {
       const next = new Set(open);
       if (!next.delete(observationIndex)) {
         next.add(observationIndex);
+      }
+      return next;
+    });
+  }
+  function editField(observationIndex: number, column: AnnotationColumn, rawValue: string) {
+    const originalRow = results.data?.rows[observationIndex];
+    const nextValue = normalizeEditedValue(column, rawValue);
+    const originalRaw = originalRow?.[column];
+    const originalValue =
+      column === "verbatimTraitName" || column === "references"
+        ? (originalRaw ?? "")
+        : (originalRaw ?? null);
+    setEdits((previous) => {
+      const rowEdits: RowEdits = { ...previous[observationIndex] };
+      if (nextValue === originalValue) {
+        delete rowEdits[column];
+      } else {
+        rowEdits[column] = nextValue;
+      }
+      const next = { ...previous };
+      if (Object.keys(rowEdits).length === 0) {
+        delete next[observationIndex];
+      } else {
+        next[observationIndex] = rowEdits;
       }
       return next;
     });
@@ -60,9 +95,12 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
   }
 
   const body = results.data;
+  const effectiveRows = body.rows.map((row, index) => applyRowEdits(row, edits[index]));
+  const effectiveBody: EtsRowsResponse = { ...body, rows: effectiveRows };
+  const hasEdits = Object.keys(edits).length > 0;
   // The position in the response is the observation's index in the extraction artifact:
   // the API returns the rows in observation order. It stays the same when rows are hidden.
-  const entries = body.rows.map((row, index) => {
+  const entries = effectiveRows.map((row, index) => {
     const codes = parseWarnings(row.warnings);
     return { row, index, codes, flagged: codes.some(flagsRow) };
   });
@@ -71,7 +109,13 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
 
   return (
     <div className="results">
-      <Downloads jobId={jobId} displayName={displayName} body={body} />
+      <Downloads
+        jobId={jobId}
+        displayName={displayName}
+        body={effectiveBody}
+        hasEdits={hasEdits}
+        onResetEdits={() => setEdits({})}
+      />
       {entries.length === 0 ? (
         <p className="empty-state">No observations were found in this document.</p>
       ) : (
@@ -100,6 +144,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
               onSelect={onSelect}
               expanded={expanded}
               onToggleFields={toggleFields}
+              onEditField={editField}
             />
           )}
         </>
@@ -112,10 +157,14 @@ function Downloads({
   jobId,
   displayName,
   body,
+  hasEdits,
+  onResetEdits,
 }: {
   jobId: string;
   displayName: string | null;
   body: EtsRowsResponse;
+  hasEdits: boolean;
+  onResetEdits: () => void;
 }) {
   // The files hold every row: hiding flagged rows changes only the table.
   function downloadCsv() {
@@ -134,6 +183,11 @@ function Downloads({
       <button type="button" onClick={downloadJson}>
         Download JSON
       </button>
+      {hasEdits && (
+        <button type="button" onClick={onResetEdits}>
+          Reset edits
+        </button>
+      )}
     </div>
   );
 }
@@ -163,18 +217,20 @@ function ResultsTable({
   onSelect,
   expanded,
   onToggleFields,
+  onEditField,
 }: {
   entries: Entry[];
   selectedIndex: number | null;
   onSelect: (observationIndex: number) => void;
   expanded: ReadonlySet<number>;
   onToggleFields: (observationIndex: number) => void;
+  onEditField: (observationIndex: number, column: AnnotationColumn, value: string) => void;
 }) {
   // A click anywhere on a row opens its evidence, except on a control inside it, such as
   // the fields toggle. The button in the first cell is the keyboard path. The fields row
   // below an expanded row does not open the evidence.
   function handleRowClick(event: MouseEvent<HTMLTableRowElement>, index: number) {
-    if (event.target instanceof Element && event.target.closest("button, a, input")) {
+    if (event.target instanceof Element && event.target.closest("button, a, input, textarea")) {
       return;
     }
     onSelect(index);
@@ -252,6 +308,7 @@ function ResultsTable({
                         fields={fields}
                         otherCodes={otherCodes(fields, codes)}
                         observationNumber={index + 1}
+                        onEditField={(column, value) => onEditField(index, column, value)}
                       />
                     </td>
                   </tr>
@@ -290,29 +347,60 @@ function FieldList({
   fields,
   otherCodes,
   observationNumber,
+  onEditField,
 }: {
   fields: Field[];
   otherCodes: string[];
   observationNumber: number;
+  onEditField: (column: AnnotationColumn, value: string) => void;
 }) {
   return (
     <div className="results-fields">
       <dl aria-label={`Fields of observation ${observationNumber}`}>
-        {fields.map((field) => (
-          <div key={field.column} className="results-field">
-            <dt>{field.label}</dt>
-            <dd>
-              {field.value === null ? (
-                <span className="results-empty">Empty</span>
-              ) : (
-                <span className="results-field-value">{field.value}</span>
-              )}
-              {field.codes.map((code) => (
-                <FieldWarning key={code} code={code} />
-              ))}
-            </dd>
-          </div>
-        ))}
+        {fields.map((field) => {
+          const inputId = `obs-${observationNumber}-${field.column}`;
+          const editableColumn =
+            field.editable && isAnnotationColumn(field.column) ? field.column : null;
+          const multiline =
+            editableColumn === "measurementRemarks" || (field.value?.includes("\n") ?? false);
+          return (
+            <div key={field.column} className="results-field">
+              <dt>
+                {editableColumn ? <label htmlFor={inputId}>{field.label}</label> : field.label}
+              </dt>
+              <dd>
+                {editableColumn ? (
+                  multiline ? (
+                    <textarea
+                      id={inputId}
+                      className="results-field-input results-field-textarea"
+                      rows={2}
+                      value={field.value ?? ""}
+                      placeholder="Empty"
+                      onChange={(event) => onEditField(editableColumn, event.target.value)}
+                    />
+                  ) : (
+                    <input
+                      id={inputId}
+                      type="text"
+                      className="results-field-input"
+                      value={field.value ?? ""}
+                      placeholder="Empty"
+                      onChange={(event) => onEditField(editableColumn, event.target.value)}
+                    />
+                  )
+                ) : field.value === null ? (
+                  <span className="results-empty">Empty</span>
+                ) : (
+                  <span className="results-field-value">{field.value}</span>
+                )}
+                {field.codes.map((code) => (
+                  <FieldWarning key={code} code={code} />
+                ))}
+              </dd>
+            </div>
+          );
+        })}
         {otherCodes.length > 0 && (
           <div className="results-field">
             <dt>Other warnings</dt>

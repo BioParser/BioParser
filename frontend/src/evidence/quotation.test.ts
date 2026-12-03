@@ -3,6 +3,7 @@ import {
   buildQuotation,
   codePointOffsets,
   EvidenceMismatchError,
+  evidenceKey,
   indexTextBlocks,
   type Observation,
   type ParserArtifact,
@@ -110,6 +111,70 @@ describe("indexTextBlocks", () => {
 
   it("leaves out table blocks", () => {
     expect(BLOCKS.has("b2")).toBe(false);
+  });
+
+  it("indexes table cells using cell bbox when present and table bbox as fallback", () => {
+    const cellBox = { x0: 0.2, y0: 0.4, x1: 0.4, y1: 0.45 };
+    const tablePaper: ParserArtifact = {
+      ...PARSER,
+      pages: [
+        {
+          page_number: 1,
+          width: 612,
+          height: 792,
+          blocks: [
+            {
+              block_id: "t0",
+              order: 0,
+              kind: "table",
+              role: "body",
+              bbox: BOX,
+              content: {
+                type: "table",
+                cells: [
+                  { row: 0, column: 0, text: "12.5 g", rowspan: 1, colspan: 1, bbox: cellBox },
+                  { row: 1, column: 0, text: "14.2 g", rowspan: 1, colspan: 1, bbox: null },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const indexed = indexTextBlocks(tablePaper);
+    expect(indexed.get(evidenceKey("t0", 0, 0))).toEqual({
+      blockId: "t0#r0c0",
+      pageNumber: 1,
+      text: "12.5 g",
+      bbox: cellBox,
+      lines: [],
+    });
+    expect(indexed.get(evidenceKey("t0", 1, 0))?.bbox).toEqual(BOX);
+
+    const obs: Observation = {
+      verbatimTraitName: {
+        kind: "citation",
+        text: "12.5",
+        evidence: [{ block_id: "t0", row: 0, column: 0, start: 0, end: 4 }],
+      },
+      verbatimTraitValue: {
+        kind: "citation",
+        text: "12.5",
+        evidence: [{ block_id: "t0", row: 0, column: 0, start: 0, end: 4 }],
+      },
+      verbatimTraitUnit: {
+        kind: "citation",
+        text: "g",
+        evidence: [{ block_id: "t0", row: 0, column: 0, start: 5, end: 6 }],
+      },
+    };
+    const [quoted] = buildQuotation(obs, indexed);
+    expect(quoted?.bbox).toEqual(cellBox);
+    expect(quoted?.segments).toEqual([
+      { text: "12.5", mark: "value" },
+      { text: " ", mark: null },
+      { text: "g", mark: "unit" },
+    ]);
   });
 });
 

@@ -34,6 +34,7 @@ TextField = Literal[
     "verbatimLocality",
     "country",
     "occurrenceRemarks",
+    "associatedReferences",
 ]
 NumericField = Literal[
     "individualCount",
