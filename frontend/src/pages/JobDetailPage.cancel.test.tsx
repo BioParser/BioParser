@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CancelledJobResponse, JobList, JobStatus } from "../api/client";
@@ -181,6 +181,43 @@ describe("Cancelling a job", () => {
     expect(await screen.findByText("Status: cancelled")).toBeDefined();
     expect(screen.queryByText(/Waiting for/)).toBeNull();
     expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("queued"));
+  });
+
+  it("keeps the cancel when a poll that was in flight answers after it", async () => {
+    // The read held here began before the cancel and answers after it, with the job as it
+    // was then.
+    let hold = false;
+    let release: (() => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (path, init) => {
+        if (init?.method === "POST") return Response.json(cancelBody("parsing"));
+        if (String(path).endsWith("/ets")) return Response.json({ rows: [] });
+        if (hold) {
+          hold = false;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return Response.json(job("parsing"));
+      }),
+    );
+    const client = renderPage();
+    await screen.findByText("Status: parsing");
+    hold = true;
+    void client.refetchQueries({ queryKey: ["job", "abc"], exact: true });
+    await waitFor(() => expect(release).toBeDefined());
+
+    await confirmCancel();
+    expect(await screen.findByText("Status: cancelled")).toBeDefined();
+    await act(async () => {
+      release?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(screen.getByText("Status: cancelled")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull();
+    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("parsing"));
   });
 
   it("says the job finished first when the cancel comes too late", async () => {

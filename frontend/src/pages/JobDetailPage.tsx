@@ -282,7 +282,10 @@ function CancelJob({
   // render's props: they also run after this component has gone.
   const cancel = useMutation({
     mutationFn: (id: string) => cancelJob(id),
-    onSuccess: (cancel, id) => {
+    onSuccess: async (cancel, id) => {
+      // The page polls the job. A read already in flight began before the cancel and would put
+      // the earlier status back after the write below, so it is dropped first.
+      await queryClient.cancelQueries({ queryKey: jobQueryKey(id), exact: true });
       // The response is the short job. The record does not change on a cancel, so the page
       // applies the response to the job it has and shows it without a reload. With no job in
       // the cache, it loads the job again.
@@ -442,7 +445,7 @@ function DeleteJob({ jobId, displayName }: { jobId: string; displayName: string 
       {removal.isError && (
         <p role="alert">
           {removal.error instanceof ApiError && removal.error.code === "job_not_finished"
-            ? "Only a done or failed job can be deleted."
+            ? "Only a done, failed or cancelled job can be deleted."
             : "The job could not be deleted. Try again."}
         </p>
       )}

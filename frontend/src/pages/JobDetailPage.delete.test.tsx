@@ -163,7 +163,7 @@ describe("Deleting a job", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Only a done or failed job can be deleted.",
+      "Only a done, failed or cancelled job can be deleted.",
     );
     expect(router.state.location.pathname).toBe("/jobs/abc");
   });
