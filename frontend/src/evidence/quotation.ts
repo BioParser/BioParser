@@ -1,4 +1,5 @@
 import type { components } from "../api/schema";
+import { type EvidenceField, fieldEvidence } from "./fieldEvidence";
 import { boxesForRange, type TextLine } from "./glyphBoxes";
 
 type Schemas = components["schemas"];
@@ -18,9 +19,9 @@ export interface TextBlock {
   lines: TextLine[];
 }
 
-export type Mark = "value" | "unit";
+export type Mark = "value" | "unit" | "field" | "passage";
 
-// A run of block text, marked when it is the value or the unit.
+// A run of block text, with the selected evidence marked.
 export interface Segment {
   text: string;
   mark: Mark | null;
@@ -80,15 +81,34 @@ export function codePointOffsets(text: string): number[] {
   return offsets;
 }
 
-// The value's blocks in evidence order, each split into segments and with a box around each
-// marked run. The unit is marked only in those blocks. Where the two overlap, the value wins.
+// The selected field's blocks, or the measurement's blocks when no field is selected.
+// Printed tokens take precedence over a wider passage. In the default view the unit is
+// marked only in the value's blocks, and the value wins where their ranges overlap.
 export function buildQuotation(
   observation: Observation,
   blocks: ReadonlyMap<string, TextBlock>,
+  field: EvidenceField | null = null,
 ): QuotedBlock[] {
-  const valueRanges = measurementRanges(observation);
-  const unitRanges = observation.verbatimTraitUnit?.evidence ?? [];
-  const blockIds = [...new Set(valueRanges.map((range) => range.block_id))];
+  const evidence = field === null ? null : fieldEvidence(observation, field);
+  const primaryRanges =
+    field === null
+      ? measurementRanges(observation)
+      : evidence?.kind === "citation"
+        ? evidence.evidence
+        : evidence?.kind === "correction"
+          ? evidence.citation.evidence
+          : [];
+  const secondaryRanges =
+    field === null
+      ? (observation.verbatimTraitUnit?.evidence ?? [])
+      : evidence?.kind === "interpretation"
+        ? evidence.passage.evidence
+        : evidence?.kind === "correction"
+          ? evidence.interpretation.passage.evidence
+          : [];
+  // Field evidence may span blocks and pages outside the measurement's quotation.
+  const ranges = field === null ? primaryRanges : [...primaryRanges, ...secondaryRanges];
+  const blockIds = [...new Set(ranges.map((range) => range.block_id))];
 
   return blockIds.map((blockId) => {
     const block = blocks.get(blockId);
@@ -98,8 +118,8 @@ export function buildQuotation(
     // One mark per code point, the unit of the ranges and of the glyph edges.
     const offsets = codePointOffsets(block.text);
     const marks: (Mark | null)[] = new Array(offsets.length - 1).fill(null);
-    markRanges(marks, block, unitRanges, "unit");
-    markRanges(marks, block, valueRanges, "value");
+    markRanges(marks, block, secondaryRanges, field === null ? "unit" : "passage");
+    markRanges(marks, block, primaryRanges, field === null ? "value" : "field");
     return {
       blockId,
       pageNumber: block.pageNumber,

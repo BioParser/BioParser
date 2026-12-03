@@ -1,6 +1,9 @@
 import { Fragment, type MouseEvent, useState } from "react";
 import { ApiError, type EtsRow, type EtsRowsResponse } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
+import { type EvidenceField, fieldEvidence, parseEvidenceField } from "../evidence/fieldEvidence";
+import type { Observation } from "../evidence/quotation";
+import { useObservations } from "../evidence/useEvidenceArtifacts";
 import { toCsv } from "./csv";
 import { FIELD_LABELS } from "./fieldLabels";
 import { type Field, otherCodes, rowFields } from "./fields";
@@ -15,7 +18,7 @@ interface JobResultsProps {
   displayName: string | null;
   // The observation whose evidence is open, from 0, or null.
   selectedIndex: number | null;
-  onSelect: (observationIndex: number) => void;
+  onSelect: (observationIndex: number, field?: EvidenceField) => void;
 }
 
 // A done job's observations: one table row per ETS row, the warnings of each, and the
@@ -26,6 +29,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
   // The observations whose fields are listed. Kept here, so hiding flagged rows and showing
   // them again does not close them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const observations = useObservations(jobId, expanded.size > 0);
   function toggleFields(observationIndex: number) {
     setExpanded((open) => {
       const next = new Set(open);
@@ -72,6 +76,14 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
   return (
     <div className="results">
       <Downloads jobId={jobId} displayName={displayName} body={body} />
+      {expanded.size > 0 && observations.isError && (
+        <p role="status">
+          Field evidence could not be loaded.{" "}
+          <button type="button" onClick={() => void observations.refetch()}>
+            Retry field evidence
+          </button>
+        </p>
+      )}
       {entries.length === 0 ? (
         <p className="empty-state">No observations were found in this document.</p>
       ) : (
@@ -100,6 +112,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
               onSelect={onSelect}
               expanded={expanded}
               onToggleFields={toggleFields}
+              observations={observations.data ?? []}
             />
           )}
         </>
@@ -163,12 +176,14 @@ function ResultsTable({
   onSelect,
   expanded,
   onToggleFields,
+  observations,
 }: {
   entries: Entry[];
   selectedIndex: number | null;
-  onSelect: (observationIndex: number) => void;
+  onSelect: (observationIndex: number, field?: EvidenceField) => void;
   expanded: ReadonlySet<number>;
   onToggleFields: (observationIndex: number) => void;
+  observations: Observation[];
 }) {
   // A click anywhere on a row opens its evidence, except on a control inside it, such as
   // the fields toggle. The button in the first cell is the keyboard path. The fields row
@@ -252,6 +267,8 @@ function ResultsTable({
                         fields={fields}
                         otherCodes={otherCodes(fields, codes)}
                         observationNumber={index + 1}
+                        observation={observations[index]}
+                        onSelect={(field) => onSelect(index, field)}
                       />
                     </td>
                   </tr>
@@ -290,17 +307,37 @@ function FieldList({
   fields,
   otherCodes,
   observationNumber,
+  observation,
+  onSelect,
 }: {
   fields: Field[];
   otherCodes: string[];
   observationNumber: number;
+  observation: Observation | undefined;
+  onSelect: (field: EvidenceField) => void;
 }) {
   return (
     <div className="results-fields">
       <dl aria-label={`Fields of observation ${observationNumber}`}>
         {fields.map((field) => (
           <div key={field.column} className="results-field">
-            <dt>{field.label}</dt>
+            <dt>
+              {observation !== undefined && fieldEvidence(observation, field.column) !== null ? (
+                <button
+                  type="button"
+                  className="results-field-evidence"
+                  aria-label={`Show evidence for ${field.label} of observation ${observationNumber}`}
+                  onClick={() => {
+                    const column = parseEvidenceField(field.column);
+                    if (column !== null) onSelect(column);
+                  }}
+                >
+                  {field.label}
+                </button>
+              ) : (
+                field.label
+              )}
+            </dt>
             <dd>
               {field.value === null ? (
                 <span className="results-empty">Empty</span>

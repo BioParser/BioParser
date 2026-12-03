@@ -1,6 +1,8 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { ApiError, type ParseProblem } from "../api/client";
+import { FIELD_LABELS } from "../results/fieldLabels";
 import { EvidencePdf } from "./EvidencePdf";
+import { type EvidenceField, fieldEvidence } from "./fieldEvidence";
 import {
   buildQuotation,
   EvidenceMismatchError,
@@ -14,12 +16,18 @@ interface EvidenceViewProps {
   jobId: string;
   // The index of the observation in the extraction artifact, from 0.
   observationIndex: number;
+  field?: EvidenceField | null;
   onClose: () => void;
 }
 
-// Where a value came from: the quotation from the parser block, with the value and the unit
-// marked. Shown only once an observation is selected, so nothing loads before that.
-export function EvidenceView({ jobId, observationIndex, onClose }: EvidenceViewProps) {
+// The selected field's sources, or the measurement's value and unit by default.
+// Shown only once an observation is selected.
+export function EvidenceView({
+  jobId,
+  observationIndex,
+  field = null,
+  onClose,
+}: EvidenceViewProps) {
   const { parser, observations } = useEvidenceArtifacts(jobId, true);
   const notices = problemNotices(parser.data?.problems ?? []);
   const panelRef = useRef<HTMLElement>(null);
@@ -34,14 +42,15 @@ export function EvidenceView({ jobId, observationIndex, onClose }: EvidenceViewP
     if (active instanceof HTMLElement && !panelRef.current?.contains(active)) {
       openerRef.current = active;
     }
-  }, [observationIndex]);
+  }, [observationIndex, field]);
 
   // Keyboard and screen reader users are taken to the view when it opens. Beside the results
   // the view is already on screen, so the focus must not scroll the page to its top.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focus each new evidence selection.
   useEffect(() => {
     const panel = panelRef.current;
     headingRef.current?.focus({ preventScroll: panel !== null && besideResults(panel) });
-  }, []);
+  }, [observationIndex, field]);
 
   // A block can be a long paragraph, so the value is scrolled into view once its quotation
   // shows, and again for each observation. This runs after the focus above, which would
@@ -50,7 +59,9 @@ export function EvidenceView({ jobId, observationIndex, onClose }: EvidenceViewP
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the quotation changes.
   useEffect(() => {
     const panel = panelRef.current;
-    const value = panel?.querySelector<HTMLElement>(".evidence-quote mark.evidence-value");
+    const value = panel?.querySelector<HTMLElement>(
+      field === null ? ".evidence-quote mark.evidence-value" : ".evidence-quote mark",
+    );
     if (panel === null || panel === undefined || value === null || value === undefined) {
       return;
     }
@@ -59,7 +70,7 @@ export function EvidenceView({ jobId, observationIndex, onClose }: EvidenceViewP
     } else {
       value.scrollIntoView({ block: "center" });
     }
-  }, [observationIndex, observations.data, parser.data]);
+  }, [observationIndex, field, observations.data, parser.data]);
 
   function close() {
     const opener = openerRef.current;
@@ -86,6 +97,7 @@ export function EvidenceView({ jobId, observationIndex, onClose }: EvidenceViewP
       <div className="evidence-header">
         <h2 id="evidence-heading" ref={headingRef} tabIndex={-1}>
           Evidence for observation {observationIndex + 1}
+          {field !== null && `: ${FIELD_LABELS[field]}`}
         </h2>
         <button type="button" onClick={close}>
           Close
@@ -106,13 +118,22 @@ export function EvidenceView({ jobId, observationIndex, onClose }: EvidenceViewP
         </EvidenceError>
       ) : (
         <>
-          <ValueAndUnit observation={observation} />
+          {field === null ? (
+            <ValueAndUnit observation={observation} />
+          ) : (
+            <FieldLegend observation={observation} field={field} />
+          )}
           {parser.isPending ? (
             <p role="status">Loading the quotation…</p>
           ) : parser.isError ? (
             <EvidenceError>{artifactError(parser.error, "parser")}</EvidenceError>
           ) : (
-            <Quotation jobId={jobId} observation={observation} blocks={parser.data.blocks} />
+            <Quotation
+              jobId={jobId}
+              observation={observation}
+              blocks={parser.data.blocks}
+              field={field}
+            />
           )}
         </>
       )}
@@ -214,18 +235,68 @@ function ValueAndUnit({ observation }: { observation: Observation }) {
   );
 }
 
+function FieldLegend({ observation, field }: { observation: Observation; field: EvidenceField }) {
+  const evidence = fieldEvidence(observation, field);
+  if (evidence === null) {
+    return <p>No evidence is available for this field.</p>;
+  }
+  const reading =
+    evidence.kind === "correction"
+      ? evidence.interpretation
+      : evidence.kind === "interpretation"
+        ? evidence
+        : null;
+  const citation =
+    evidence.kind === "correction"
+      ? evidence.citation
+      : evidence.kind === "citation"
+        ? evidence
+        : null;
+  return (
+    <>
+      <dl className="evidence-legend">
+        {citation !== null && (
+          <>
+            <dt>Printed text</dt>
+            <dd>
+              <mark className="evidence-field">{citation.text}</mark>
+            </dd>
+          </>
+        )}
+        {reading !== null && (
+          <>
+            <dt>Interpretation</dt>
+            <dd>{reading.value}</dd>
+            <dt>Source passage</dt>
+            <dd>
+              <mark className="evidence-passage">{reading.passage.text}</mark>
+            </dd>
+          </>
+        )}
+      </dl>
+      {reading !== null && (
+        <p className="evidence-note">
+          The value is an interpretation of the marked passage, not text printed in the paper.
+        </p>
+      )}
+    </>
+  );
+}
+
 function Quotation({
   jobId,
   observation,
   blocks,
+  field,
 }: {
   jobId: string;
   observation: Observation;
   blocks: ReadonlyMap<string, TextBlock>;
+  field: EvidenceField | null;
 }) {
   let quotation: QuotedBlock[];
   try {
-    quotation = buildQuotation(observation, blocks);
+    quotation = buildQuotation(observation, blocks, field);
   } catch (error) {
     if (error instanceof EvidenceMismatchError) {
       return (
@@ -236,6 +307,7 @@ function Quotation({
     }
     throw error;
   }
+  if (quotation.length === 0) return null;
   return (
     <>
       {quotation.map((block) => (

@@ -147,6 +147,23 @@ test("the evidence view with the PDF page", async ({ page }) => {
   await expectNoSidewaysScroll(page);
 });
 
+test("field evidence at phone width", async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/ui/jobs/${DONE}`);
+  await page.getByRole("button", { name: /fields of observation 1$/ }).click();
+  const field = page.getByRole("button", {
+    name: "Show evidence for Scientific name of observation 1",
+    exact: true,
+  });
+  await field.click();
+  await expect(page.locator('.pdf-page-frame[data-state="drawn"]')).toBeVisible();
+  await expect(page.locator(".evidence-quote mark.evidence-passage")).toBeInViewport();
+  await expectNoSidewaysScroll(page);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(field).toBeFocused();
+  await expectNoSidewaysScroll(page);
+});
+
 test("the not-found page", async ({ page }) => {
   await mockApi(page);
   await page.goto("/ui/no-such-page");

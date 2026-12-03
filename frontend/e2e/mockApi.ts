@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
+import type { components } from "../src/api/schema.js";
 
 // A mocked API for the browser tests: three jobs (done, queued, failed), the done job's PDF,
 // artifacts and ETS rows, and an API key in the tab.
@@ -34,10 +35,11 @@ const JOBS = [
 ];
 
 const TEXT = "Adult Apodemus sylvaticus weighed 21.5 g on average in the autumn samples.";
-const PARSER = {
+const PARSER: components["schemas"]["ParserArtifact"] = {
   schema_version: "2",
   checksum: SUM,
   parser: { name: "default", version: "2", configuration: {} },
+  problems: [],
   pages: [
     {
       page_number: 1,
@@ -49,7 +51,23 @@ const PARSER = {
           order: 0,
           kind: "text",
           role: "body",
-          content: { type: "text", text: TEXT, lines: [] },
+          content: {
+            type: "text",
+            text: TEXT,
+            lines: [
+              {
+                start: 0,
+                end: TEXT.length,
+                y0: 0.2,
+                y1: 0.26,
+                x0: Array.from({ length: TEXT.length }, (_, i) => 0.1 + (i * 0.8) / TEXT.length),
+                x1: Array.from(
+                  { length: TEXT.length },
+                  (_, i) => 0.1 + ((i + 1) * 0.8) / TEXT.length,
+                ),
+              },
+            ],
+          },
           bbox: { x0: 0.1, y0: 0.2, x1: 0.9, y1: 0.26 },
         },
       ],
@@ -75,6 +93,11 @@ const EXTRACTION = {
       traitCode: { kind: "interpretation", value: "body_mass", passage: citation("21.5 g") },
       verbatimTraitName: citation("weighed"),
       verbatimScientificName: citation("Apodemus sylvaticus"),
+      scientificName: {
+        kind: "interpretation",
+        value: "Apodemus sylvaticus",
+        passage: citation("Apodemus sylvaticus"),
+      },
       verbatimTraitValue: citation("21.5"),
       verbatimTraitUnit: citation("g"),
     },
