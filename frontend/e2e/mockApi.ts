@@ -9,6 +9,19 @@ export const QUEUED = "22222222-2222-4222-8222-222222222222";
 export const FAILED = "33333333-3333-4333-8333-333333333333";
 export const LONG_NAME =
   "a-very-long-file-name-without-spaces-from-a-journal-supplement-2021-s3.pdf";
+// The checksum of "%PDF-1.7\n", the content the tests upload, so a file they add is a PDF the
+// API already has. Its title has no spaces, to check that the note and the picker wrap.
+export const STORED_SUM = "0716f9264c9fe19f5d7455276107f3ddcc1d3497f63d60689a73558ae8a1bf5e";
+export const STORED_TITLE = "A-stored-document-title-without-spaces-".repeat(4);
+const DOCUMENTS = [
+  {
+    checksum: STORED_SUM,
+    display_name: LONG_NAME,
+    title: STORED_TITLE,
+    upload_time: "2026-11-20T08:00:00Z",
+    size_bytes: 9,
+  },
+];
 const PDF = readFileSync(
   new URL("../../tests/parser/fixtures/plos-biology-3000248.pdf", import.meta.url),
 );
@@ -118,6 +131,8 @@ export async function mockApi(page: Page, { withKey = true, count = 1 } = {}) {
     const path = new URL(route.request().url()).pathname;
     const id = path.split("/")[3] ?? "";
     if (path === "/api/jobs") return route.fulfill({ json: jobs });
+    if (path === "/api/documents" && route.request().method() === "GET")
+      return route.fulfill({ json: DOCUMENTS });
     if (path === `/api/documents/${SUM}` && route.request().method() === "PATCH") {
       const body = route.request().postDataJSON() as { title: string | null };
       const title = body.title?.trim() || null;
