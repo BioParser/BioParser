@@ -1,8 +1,9 @@
 """One ETS v0.10 measurement row.
 
-Dataset metadata, the traitlist, and the Biodiversity Exploratories extension are
-not columns of a measurement, so they are not fields here. Evidence is not an ETS
-term. The artifact trait code is not a column.
+Dataset metadata (such as ``bibliographicCitation`` and ``author``), the traitlist, and
+the Biodiversity Exploratories extension are not columns of a measurement, so they are
+recorded on ``EtsResult`` rather than repeated per row. Evidence is not an ETS term. The
+artifact trait code is not a column.
 """
 
 import re
@@ -89,8 +90,7 @@ class EtsRow(BaseModel):
     measurementID: str
     occurrenceID: str | None = None
     warnings: str
-    references: str = Field(min_length=1)
-    associatedReferences: str | None = None
+    references: Annotated[str, Field(min_length=1)] | None = None
 
     # Where and when the organism was recorded.
     eventID: str | None = None

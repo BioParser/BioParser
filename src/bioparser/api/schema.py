@@ -121,10 +121,12 @@ class CancelledJobFullResponse(CancelledJobResponse, JobRecord):
 
 
 class EtsRowsResponse(BaseModel):
-    """The ETS rows for one done job, in observation order."""
+    """The ETS dataset metadata and rows for one done job, in observation order."""
 
     model_config = ConfigDict(extra="forbid")
 
+    bibliographicCitation: str = Field(min_length=1)
+    author: str = Field(min_length=1)
     rows: list[EtsRow]
 
 

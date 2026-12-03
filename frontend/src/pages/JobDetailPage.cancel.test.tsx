@@ -63,7 +63,13 @@ function renderPage() {
 function stubApi(stored: () => JobList[number], cancel: () => Response) {
   const fetchMock = vi.fn<typeof fetch>(async (path, init) => {
     if (init?.method === "POST") return cancel();
-    if (String(path).endsWith("/ets")) return Response.json({ rows: [] });
+    if (String(path).endsWith("/ets")) {
+      return Response.json({
+        bibliographicCitation: metadata.document_checksum,
+        author: "BioParser",
+        rows: [],
+      });
+    }
     return Response.json(stored());
   });
   vi.stubGlobal("fetch", fetchMock);

@@ -258,3 +258,15 @@ def test_table_cell_mismatches_and_wrong_block_kinds_are_rejected() -> None:
             ],
             _table_paper(),
         )
+
+
+def test_observation_references_range_is_checked() -> None:
+    text = "Mus musculus 12.5 g (Smith 2020)"
+    paper = _paper(text)
+    start = text.index("Smith 2020")
+    valid = _observation(references=_range("Smith 2020", "b0", start))
+    reject_mismatched_ranges([valid], paper)
+
+    invalid = _observation(references=_range("Wrong", "b0", start))
+    with pytest.raises(ExtractionFailedError):
+        reject_mismatched_ranges([invalid], paper)

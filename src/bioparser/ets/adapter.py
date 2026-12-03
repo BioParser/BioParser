@@ -1,45 +1,64 @@
 """Assemble ETS rows from assessments. The quality rules live in assess."""
 
-from pydantic import BaseModel, ConfigDict
+from typing import Final
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from bioparser.ets.assess import Assessment, assess
 from bioparser.ets.models import EtsRow
 from bioparser.ets.notices import format_warning
 from bioparser.extract.models import ExtractionArtifact
 
+DEFAULT_DATASET_AUTHOR: Final = "BioParser"
+
 
 class EtsResult(BaseModel):
-    """One row per observation, in the artifact's order."""
+    """Dataset citation metadata and one row per observation, in the artifact's order."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    bibliographicCitation: str = Field(min_length=1)
+    author: str = Field(min_length=1)
     rows: list[EtsRow]
 
 
-def to_ets(artifact: ExtractionArtifact, *, references: str) -> EtsResult:
-    """Map one stored artifact to ETS v0.10 rows.
+def to_ets(
+    artifact: ExtractionArtifact,
+    *,
+    bibliographic_citation: str,
+    author: str = DEFAULT_DATASET_AUTHOR,
+) -> EtsResult:
+    """Map one stored artifact to ETS v0.10 dataset metadata and rows.
 
-    ``measurementID`` counts the rows, starting at 1. The row's position is the
-    observation's position. The artifact is not modified.
+    ``bibliographicCitation`` records the source paper once on the dataset, and
+    ``author`` records the dataset author (defaulting to ``BioParser``). Each row's
+    ``references`` records only an external source cited by the paper for that value,
+    staying ``None`` when the paper itself produced the measurement. ``measurementID``
+    counts the rows starting at 1 in the artifact's observation order, which is not
+    modified.
     """
-    if references == "":
-        raise ValueError("references is empty")
+    if not bibliographic_citation.strip():
+        raise ValueError("bibliographicCitation is empty")
+    if not author.strip():
+        raise ValueError("author is empty")
     rows: list[EtsRow] = []
     for observation in artifact.observations:
         rows.append(
             _row(
                 assess(observation),
-                references=references,
                 measurement_id=str(len(rows) + 1),
             )
         )
-    return EtsResult(rows=rows)
+    return EtsResult(
+        bibliographicCitation=bibliographic_citation,
+        author=author,
+        rows=rows,
+    )
 
 
 def _row(
     verdict: Assessment,
     *,
-    references: str,
     measurement_id: str,
 ) -> EtsRow:
     return EtsRow.model_validate(
@@ -96,7 +115,6 @@ def _row(
             "occurrenceRemarks": verdict.cited["occurrenceRemarks"],
             "measurementID": measurement_id,
             "warnings": " | ".join(format_warning(warning) for warning in verdict.warnings),
-            "references": references,
-            "associatedReferences": verdict.cited["associatedReferences"],
+            "references": verdict.cited["references"],
         }
     )

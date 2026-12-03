@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from bioparser.ets.adapter import to_ets
+from bioparser.ets.adapter import DEFAULT_DATASET_AUTHOR, to_ets
 from bioparser.ets.assess import Assessment, assess
 from bioparser.ets.dates import parse_date
 from bioparser.ets.models import EtsRow
@@ -56,7 +56,7 @@ def _row(**changes: object) -> EtsRow:
         "verbatimTraitName": "body mass",
         "verbatimTraitValue": "12.5",
         "verbatimTraitUnit": "kg",
-        "references": _DOCUMENT_ID,
+        "references": None,
         "measurementID": "1",
         "basisOfRecord": "literatureData",
         "warnings": "",
@@ -70,9 +70,11 @@ def test_a_located_observation_becomes_one_ets_row() -> None:
     artifact = _artifact(observation)
     before = artifact.model_dump()
 
-    result = to_ets(artifact, references=_DOCUMENT_ID)
+    result = to_ets(artifact, bibliographic_citation=_DOCUMENT_ID)
 
     assert artifact.model_dump() == before
+    assert result.bibliographicCitation == _DOCUMENT_ID
+    assert result.author == DEFAULT_DATASET_AUTHOR == "BioParser"
     assert len(result.rows) == 1
     row = result.rows[0]
     dumped = row.model_dump()
@@ -86,7 +88,7 @@ def test_a_located_observation_becomes_one_ets_row() -> None:
     assert dumped["traitName"] is None
     assert dumped["traitID"] is None
     assert dumped["basisOfRecord"] is None
-    assert dumped["references"] == _DOCUMENT_ID
+    assert dumped["references"] is None
     assert dumped["measurementID"] == "1"
     assert dumped["occurrenceID"] is None
     assert dumped["individualCount"] == "25"
@@ -105,7 +107,7 @@ def test_a_measurement_without_a_printed_name_is_a_row() -> None:
     observation = Observation.model_validate(data)
     artifact = ExtractionArtifact.model_validate(_artifact(observation).model_dump())
 
-    row = to_ets(artifact, references=_DOCUMENT_ID).rows[0]
+    row = to_ets(artifact, bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.verbatimScientificName is None
     assert row.verbatimTraitName == "body mass"
@@ -118,7 +120,7 @@ def test_a_stored_name_is_copied_and_not_verified() -> None:
     """The model's name is the column until a taxonomy hit replaces it."""
     observation = _observation(scientificName=_read("Mus musculus", "M. musculus", start=0))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.scientificName == "Mus musculus"
     assert row.taxonID is None
@@ -133,7 +135,7 @@ def test_a_stored_trait_part_does_not_fill_the_standardized_columns() -> None:
         traitUnit=_read("kg", "12.5 kg", start=20),
     )
 
-    row = to_ets(_artifact(stored), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(stored), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.traitValue is None
     assert row.traitUnit is None
@@ -150,7 +152,7 @@ def test_a_correction_supplies_the_column_and_the_citation_stays_stored() -> Non
     )
     before = observation.lifeStage
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.lifeStage == "juvenile"
     assert observation.lifeStage == before
@@ -165,7 +167,7 @@ def test_a_printed_value_is_kept_as_printed() -> None:
         verbatimTraitUnit=_cited("cm", start=25),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.traitValue is None
     assert row.traitUnit is None
@@ -180,7 +182,7 @@ def test_basis_and_aggregate_are_read_from_a_passage() -> None:
         aggregateMeasure=_read("TRUE", "mean of 12", start=60),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.basisOfRecord == "FossilSpecimen"
     assert row.aggregateMeasure is True
@@ -200,8 +202,8 @@ def test_sex_tries_the_reading_before_the_printed_word() -> None:
         )
     )
 
-    preferred_row = to_ets(_artifact(preferred), references=_DOCUMENT_ID).rows[0]
-    fallback_row = to_ets(_artifact(fallback), references=_DOCUMENT_ID).rows[0]
+    preferred_row = to_ets(_artifact(preferred), bibliographic_citation=_DOCUMENT_ID).rows[0]
+    fallback_row = to_ets(_artifact(fallback), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert preferred_row.sex == "male"
     assert preferred_row.warnings == "not_verified:taxonRank"
@@ -212,7 +214,7 @@ def test_sex_tries_the_reading_before_the_printed_word() -> None:
 def test_a_country_code_is_written_in_uppercase() -> None:
     observation = _observation(countryCode=_cited("de", start=100))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.countryCode == "DE"
     assert "not_in_vocabulary:countryCode" not in row.warnings
@@ -221,7 +223,7 @@ def test_a_country_code_is_written_in_uppercase() -> None:
 def test_an_occurrence_id_can_be_read_from_a_wider_phrase() -> None:
     observation = _observation(occurrenceID=_read("145732", "FMNH 145732", start=70))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.occurrenceID == "145732"
     assert row.taxonRank == "species"
@@ -234,7 +236,7 @@ def test_a_vocabulary_miss_leaves_the_column_empty() -> None:
         aggregateMeasure=_read("yes", "mean of 12", start=60),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.sex == "M"
     assert row.basisOfRecord is None
@@ -254,7 +256,7 @@ def test_a_paper_can_state_occurrence_place_and_time() -> None:
         month=_cited("13", start=130),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.occurrenceID == "FMNH 145732"
     assert row.year == "1963"
@@ -323,7 +325,7 @@ def test_a_zero_padded_number_keeps_its_spelling() -> None:
         individualCount=_cited("03", start=30),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.traitValue is None
     assert row.verbatimTraitValue == "08.5"
@@ -335,7 +337,7 @@ def test_a_zero_padded_number_keeps_its_spelling() -> None:
 
 
 def test_an_empty_observation_list_returns_no_rows() -> None:
-    result = to_ets(_artifact(), references=_DOCUMENT_ID)
+    result = to_ets(_artifact(), bibliographic_citation=_DOCUMENT_ID)
 
     assert result.rows == []
 
@@ -346,7 +348,7 @@ def test_a_unit_that_does_not_match_the_trait_is_still_a_row() -> None:
     before = odd.model_dump()
 
     verdict = assess(odd)
-    result = to_ets(_artifact(odd, _observation()), references=_DOCUMENT_ID)
+    result = to_ets(_artifact(odd, _observation()), bibliographic_citation=_DOCUMENT_ID)
 
     assert odd.model_dump() == before
     assert isinstance(verdict, Assessment)
@@ -358,7 +360,7 @@ def test_a_unit_that_does_not_match_the_trait_is_still_a_row() -> None:
 def test_a_measurement_without_a_code_is_a_row() -> None:
     observation = _observation(traitCode=None)
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.verbatimTraitName == "body mass"
     assert row.verbatimTraitValue == "12.5"
@@ -375,7 +377,7 @@ def test_a_range_without_a_central_value_stays_on_the_row() -> None:
         measurementValueMax=_cited("15", start=24),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.verbatimTraitValue is None
     assert row.measurementValue_min == "10"
@@ -386,7 +388,7 @@ def test_an_unknown_trait_is_still_a_row() -> None:
     observation = _observation(traitCode=_read("wing_length", "wing", start=10))
 
     verdict = assess(observation)
-    result = to_ets(_artifact(observation), references=_DOCUMENT_ID)
+    result = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID)
 
     assert isinstance(verdict, Assessment)
     assert result.rows[0].verbatimTraitName == "body mass"
@@ -425,7 +427,7 @@ def test_an_unparsed_unit_stays_printed() -> None:
     observation = _observation(verbatimTraitUnit=_cited("grams", start=25))
     before = observation.model_dump()
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert observation.model_dump() == before
     assert row.verbatimTraitUnit == "grams"
@@ -435,7 +437,7 @@ def test_an_unparsed_unit_stays_printed() -> None:
 def test_a_missing_unit_stays_empty() -> None:
     observation = _observation(verbatimTraitUnit=None)
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.verbatimTraitUnit is None
     assert row.warnings == "not_verified:taxonRank"
@@ -449,7 +451,7 @@ def test_a_negative_age_is_parsed_and_reversed_bounds_are_kept() -> None:
     )
 
     verdict = assess(observation)
-    result = to_ets(_artifact(observation, _observation()), references=_DOCUMENT_ID)
+    result = to_ets(_artifact(observation, _observation()), bibliographic_citation=_DOCUMENT_ID)
 
     assert isinstance(verdict, Assessment)
     assert verdict.age == "-1"
@@ -474,7 +476,7 @@ def test_a_printed_token_stays_when_it_fails_its_check() -> None:
         dispersion=_cited("-0.2", start=40),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.month == "February"
     assert row.eventDate == "08/03/1963"
@@ -494,7 +496,9 @@ def test_a_long_number_does_not_fail_the_other_rows() -> None:
     long_month = _observation(month=_cited("1" * 40, start=130))
     long_value = _observation(verbatimTraitValue=_cited("8" * 40, start=20))
 
-    result = to_ets(_artifact(long_month, long_value, _observation()), references=_DOCUMENT_ID)
+    result = to_ets(
+        _artifact(long_month, long_value, _observation()), bibliographic_citation=_DOCUMENT_ID
+    )
 
     assert result.rows[0].month == "1" * 40
     assert "not_numeric:month" in result.rows[0].warnings
@@ -516,8 +520,8 @@ def test_an_impossible_day_stays_and_a_leap_day_is_kept() -> None:
         day=_cited("29", start=100),
     )
 
-    bad = to_ets(_artifact(impossible), references=_DOCUMENT_ID).rows[0]
-    good = to_ets(_artifact(leap), references=_DOCUMENT_ID).rows[0]
+    bad = to_ets(_artifact(impossible), bibliographic_citation=_DOCUMENT_ID).rows[0]
+    good = to_ets(_artifact(leap), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert (bad.year, bad.month, bad.day) == ("2021", "2", "31")
     assert "not_a_date:year,month,day" in bad.warnings
@@ -533,7 +537,7 @@ def test_a_range_and_a_dispersion_stay_printed() -> None:
         measurementValueMax=_cited("14", start=50),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.traitValue is None
     assert row.dispersion == "0.2"
@@ -546,7 +550,7 @@ def test_a_range_and_a_dispersion_stay_printed() -> None:
 def test_a_missing_method_stays_empty() -> None:
     observation = _observation(dispersion=_cited("0.2", start=70))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.dispersion == "0.2"
     assert row.statisticalMethod is None
@@ -556,7 +560,7 @@ def test_a_missing_method_stays_empty() -> None:
 def test_a_missing_count_and_dispersion_stay_empty() -> None:
     observation = _observation(individualCount=None)
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.individualCount is None
     assert row.dispersion is None
@@ -570,7 +574,7 @@ def test_a_decimal_keeps_the_printed_spelling() -> None:
         dispersion=_cited("0.00", start=70),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.measurementValue_min == "0.20"
     assert row.measurementValue_max == "10"
@@ -581,7 +585,7 @@ def test_a_decimal_keeps_the_printed_spelling() -> None:
 def test_a_minimum_stays_printed() -> None:
     observation = _observation(measurementValueMin=_cited("1.5", start=40))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.measurementValue_min == "1.5"
     assert row.measurementValue_max is None
@@ -591,7 +595,7 @@ def test_a_minimum_stays_printed() -> None:
 def test_an_empty_maximum_stays_empty() -> None:
     observation = _observation(measurementValueMin=_cited("10", start=40))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.measurementValue_min == "10"
     assert row.measurementValue_max is None
@@ -600,9 +604,38 @@ def test_an_empty_maximum_stays_empty() -> None:
     assert row.warnings == "not_verified:taxonRank"
 
 
-def test_an_empty_document_id_is_rejected() -> None:
-    with pytest.raises(ValueError, match="references is empty"):
-        to_ets(_artifact(_observation()), references="")
+def test_an_empty_bibliographic_citation_or_author_is_rejected() -> None:
+    with pytest.raises(ValueError, match="bibliographicCitation is empty"):
+        to_ets(_artifact(_observation()), bibliographic_citation="")
+    with pytest.raises(ValueError, match="bibliographicCitation is empty"):
+        to_ets(_artifact(_observation()), bibliographic_citation="   ")
+    with pytest.raises(ValueError, match="author is empty"):
+        to_ets(_artifact(_observation()), bibliographic_citation=_DOCUMENT_ID, author=" ")
+
+
+def test_cited_source_sets_row_references_while_original_study_stays_empty() -> None:
+    original = _observation()
+    cited_from_paper = _observation(references=_cited("Smith (2020)", start=40))
+    corrected = _observation(
+        references=Correction(
+            citation=_cited("Smith 2020", start=40),
+            interpretation=_read("Smith (2020)", "data from Smith 2020", start=30),
+        )
+    )
+
+    result = to_ets(
+        _artifact(original, cited_from_paper, corrected),
+        bibliographic_citation="Doe, J. (2024) 'Boreal mammals', J. Zool., 12(3), pp. 10-20.",
+        author="BioParser",
+    )
+
+    assert result.bibliographicCitation.startswith("Doe, J. (2024)")
+    assert result.author == "BioParser"
+    assert result.rows[0].references is None
+    assert result.rows[1].references == "Smith (2020)"
+    assert result.rows[2].references == "Smith (2020)"
+    with pytest.raises(ValidationError):
+        EtsRow.model_validate(result.rows[0].model_dump() | {"references": ""})
 
 
 @pytest.mark.parametrize(
@@ -638,7 +671,7 @@ def test_taxon_rank_is_inferred_from_the_printed_name(name: str, expected_rank: 
     )
     before = observation.model_dump()
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.taxonRank == expected_rank
     assert row.warnings == ("not_verified:taxonRank" if expected_rank is not None else "")
@@ -668,7 +701,7 @@ def test_date_warnings_distinguish_ambiguous_and_invalid_dates(
 ) -> None:
     observation = _observation(**{field: _cited(printed)})
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert getattr(row, field) == expected
     assert row.warnings == "not_verified:taxonRank" + (f" | {warning}:{field}" if warning else "")
@@ -701,7 +734,7 @@ def test_dates_fill_only_event_parts_at_the_reported_precision(
     artifact = _artifact(observation)
     before = artifact.model_dump()
 
-    row = to_ets(artifact, references=_DOCUMENT_ID).rows[0]
+    row = to_ets(artifact, bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert getattr(row, field) == ("1906-06-15" if date == "15 June 1906" else date)
     assert (row.year, row.month, row.day) == (
@@ -737,7 +770,7 @@ def test_event_date_keeps_stored_parts_and_warns_only_at_its_precision(
         },
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert (row.year, row.month, row.day) == stored
     assert row.eventDate == date
@@ -748,7 +781,7 @@ def test_event_date_keeps_stored_parts_and_warns_only_at_its_precision(
 def test_invalid_or_ambiguous_event_date_does_not_fill_parts(date: str) -> None:
     observation = _observation(eventDate=_cited(date))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.eventDate == date
     assert (row.year, row.month, row.day) == (None, None, None)
@@ -769,7 +802,7 @@ def test_completed_event_parts_are_checked_as_a_calendar_day(
 ) -> None:
     observation = _observation(eventDate=_cited(date), day=_cited(day))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert (row.year, row.month, row.day) == (date[:4], "02", day)
     assert row.warnings == "not_verified:taxonRank" + (f" | {warnings}" if warnings else "")
@@ -778,7 +811,7 @@ def test_completed_event_parts_are_checked_as_a_calendar_day(
 def test_event_date_fills_missing_parts_beside_a_conflicting_stored_part() -> None:
     observation = _observation(eventDate=_cited("1906-06-15"), month=_cited("07"))
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert (row.year, row.month, row.day) == ("1906", "07", "15")
     assert row.warnings == "not_verified:taxonRank | date_mismatch:month"
@@ -789,20 +822,11 @@ def test_measurement_date_does_not_conflict_with_event_parts() -> None:
         eventDate=_cited("1906-06-15"), measurementDeterminedDate=_cited("1971-08")
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert (row.year, row.month, row.day) == ("1906", "06", "15")
     assert row.measurementDeterminedDate == "1971-08"
     assert row.warnings == "not_verified:taxonRank"
-
-
-def test_associated_references_maps_to_ets_row() -> None:
-    observation = _observation(associatedReferences=_cited("Smith 1990", start=40))
-
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
-
-    assert row.references == _DOCUMENT_ID
-    assert row.associatedReferences == "Smith 1990"
 
 
 def test_taxon_rank_uses_scientific_name_when_verbatim_name_is_absent_or_open() -> None:
@@ -811,7 +835,7 @@ def test_taxon_rank_uses_scientific_name_when_verbatim_name_is_absent_or_open() 
         scientificName=_read("Myotis ater", "M. ater", start=0),
     )
 
-    row = to_ets(_artifact(observation), references=_DOCUMENT_ID).rows[0]
+    row = to_ets(_artifact(observation), bibliographic_citation=_DOCUMENT_ID).rows[0]
 
     assert row.scientificName == "Myotis ater"
     assert row.taxonRank == "species"

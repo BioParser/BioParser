@@ -51,9 +51,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
     const nextValue = normalizeEditedValue(column, rawValue);
     const originalRaw = originalRow?.[column];
     const originalValue =
-      column === "verbatimTraitName" || column === "references"
-        ? (originalRaw ?? "")
-        : (originalRaw ?? null);
+      column === "verbatimTraitName" ? (originalRaw ?? "") : (originalRaw ?? null);
     setEdits((previous) => {
       const rowEdits: RowEdits = { ...previous[observationIndex] };
       if (nextValue === originalValue) {
@@ -168,7 +166,7 @@ function Downloads({
 }) {
   // The files hold every row: hiding flagged rows changes only the table.
   function downloadCsv() {
-    const csv = new Blob([toCsv(body.rows)], { type: "text/csv;charset=utf-8" });
+    const csv = new Blob([toCsv(body.rows, body)], { type: "text/csv;charset=utf-8" });
     saveFile(downloadName(displayName, jobId, "csv"), csv);
   }
   function downloadJson() {

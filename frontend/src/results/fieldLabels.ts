@@ -46,7 +46,6 @@ export const FIELD_LABELS: Record<EtsColumn, string> = {
   occurrenceID: "Occurrence ID",
   warnings: "Warnings",
   references: "References",
-  associatedReferences: "Associated references",
   eventID: "Event ID",
   preparations: "Preparations",
   samplingProtocol: "Sampling protocol",

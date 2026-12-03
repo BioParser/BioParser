@@ -111,7 +111,9 @@ def test_ground_records_grounds_table_and_text_observations_and_passes_checks() 
     artifact = ExtractionArtifact(
         extractor="default", extractor_version="4", observations=observations
     )
-    rows = to_ets(artifact, references="doc-1").rows
+    result = to_ets(artifact, bibliographic_citation="doc-1")
+    assert result.bibliographicCitation == "doc-1"
+    rows = result.rows
     table_row, text_row = rows[0], rows[1]
 
     assert table_row.verbatimScientificName == "M. ater"
@@ -127,13 +129,13 @@ def test_ground_records_grounds_table_and_text_observations_and_passes_checks() 
     assert table_row.lifeStage == "Adult"
     assert table_row.measurementDeterminedBy == "K. Smith"
     assert table_row.verbatimLocality == "Borneo"
-    assert table_row.associatedReferences == "Smith 1990"
+    assert table_row.references == "Smith 1990"
     assert "not_in_vocabulary:sex" not in table_row.warnings
 
     assert text_row.verbatimTraitValue == "5.8"
     assert text_row.measurementValue_min == "5.1"
     assert text_row.measurementValue_max == "6.4"
-    assert text_row.associatedReferences is None
+    assert text_row.references is None
 
 
 def test_ground_records_cites_negative_unicode_minus_numbers() -> None:

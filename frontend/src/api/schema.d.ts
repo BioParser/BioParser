@@ -610,9 +610,7 @@ export interface components {
             /** Warnings */
             warnings: string;
             /** References */
-            references: string;
-            /** Associatedreferences */
-            associatedReferences?: string | null;
+            references?: string | null;
             /** Eventid */
             eventID?: string | null;
             /** Preparations */
@@ -650,9 +648,13 @@ export interface components {
         };
         /**
          * EtsRowsResponse
-         * @description The ETS rows for one done job, in observation order.
+         * @description The ETS dataset metadata and rows for one done job, in observation order.
          */
         EtsRowsResponse: {
+            /** Bibliographiccitation */
+            bibliographicCitation: string;
+            /** Author */
+            author: string;
             /** Rows */
             rows: components["schemas"]["EtsRow"][];
         };
@@ -910,6 +912,8 @@ export interface components {
             measurementAccuracy?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Occurrenceid */
             occurrenceID?: (components["schemas"]["Citation"] | components["schemas"]["Interpretation"]) | null;
+            /** References */
+            references?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Eventid */
             eventID?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Preparations */
@@ -944,8 +948,6 @@ export interface components {
             countryCode?: (components["schemas"]["Citation"] | components["schemas"]["Interpretation"]) | null;
             /** Occurrenceremarks */
             occurrenceRemarks?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
-            /** Associatedreferences */
-            associatedReferences?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
         };
         /** Page */
         Page: {

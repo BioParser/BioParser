@@ -181,6 +181,7 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `measurementValueMax` | printed or interpreted | | `measurementValue_max` | A number. Often read from a range such as `10-14 g`. It shares the trait unit. |
 | `measurementAccuracy` | printed + correction | | `measurementAccuracy` | |
 | `occurrenceID` | printed or interpreted | | `occurrenceID` | A printed catalog number is a citation. An id read from a header plus a cell, or from one side of a split range, is an interpretation. |
+| `references` | printed + correction | | `references` | The source the paper cites for this measurement. Omitted when the paper itself produced the measurement. |
 | `eventID` | printed + correction | | `eventID` | |
 | `preparations` | printed + correction | | `preparations` | |
 | `samplingProtocol` | printed + correction | | `samplingProtocol` | |
@@ -198,9 +199,8 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `country` | printed + correction | | `country` | Free text. The printed name is the value. Compare `countryCode`. |
 | `countryCode` | printed or interpreted | | `countryCode` | Two letters, matched ignoring case and written in uppercase. A paper prints `Germany`, read as `DE`. |
 | `occurrenceRemarks` | printed + correction | | `occurrenceRemarks` | |
-| `associatedReferences` | printed + correction | | `associatedReferences` | Source the article cites for this value (e.g. `Smith 1990`); omitted for original study measurements. |
 
-Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitName`, `traitID`, `measurementID`, `warnings`, and `references`. `taxonRank` is the rank of the accepted name, filled with `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
+Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitName`, `traitID`, `measurementID`, and `warnings`. `taxonRank` is the rank of the accepted name, filled with `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
 
 ## Names and values
 

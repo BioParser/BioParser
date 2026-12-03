@@ -30,7 +30,7 @@ describe("FIELD_LABELS", () => {
 });
 
 describe("rowFields", () => {
-  it("includes all 20 annotation columns plus filled columns in ETS order, without warnings", () => {
+  it("includes all annotation columns plus filled columns in ETS order, without warnings", () => {
     const fields = rowFields(row({ occurrenceRemarks: "last", traitID: "first" }), []);
     const columns = fields.map((field) => field.column);
     expect(columns[0]).toBe("traitID");
@@ -56,11 +56,16 @@ describe("rowFields", () => {
   });
 
   it("keeps empty annotation columns visible while hiding other empty ETS columns", () => {
-    const fields = rowFields(row({ sex: null, lifeStage: "", habitat: " \n " }), []);
+    const fields = rowFields(
+      row({ sex: null, lifeStage: "", habitat: " \n ", references: null }),
+      [],
+    );
     const columns = fields.map((field) => field.column);
     expect(columns).toContain("sex");
     expect(columns).toContain("lifeStage");
     expect(columns).toContain("measurementMethod");
+    expect(columns).toContain("references");
+    expect(fields.find((field) => field.column === "references")?.value).toBeNull();
     expect(columns).not.toContain("habitat");
   });
 

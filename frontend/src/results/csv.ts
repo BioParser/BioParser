@@ -14,13 +14,25 @@ export function csvField(value: string | boolean | null | undefined): string {
   return NEEDS_QUOTES.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-// One header line with the ETS column names, then one line per row, in the order given.
-// Values are written as the API returned them: `warnings` keeps its " | " separators, and
-// aggregateMeasure is written as true or false.
-export function toCsv(rows: readonly EtsRow[]): string {
-  const lines = [ETS_COLUMNS.join(",")];
+export interface CsvDatasetMetadata {
+  bibliographicCitation: string;
+  author: string;
+}
+
+export const CSV_DATASET_COLUMNS = ["bibliographicCitation", "author"] as const;
+export const CSV_COLUMNS = [...ETS_COLUMNS, ...CSV_DATASET_COLUMNS] as const;
+
+// One header line with the ETS row columns followed by the dataset metadata columns, then
+// one line per row in the order given. Dataset bibliographicCitation and author are written
+// on every row. Values are written as the API returned them: `warnings` keeps its " | "
+// separators, and aggregateMeasure is written as true or false.
+export function toCsv(rows: readonly EtsRow[], dataset: CsvDatasetMetadata): string {
+  const datasetFields = [csvField(dataset.bibliographicCitation), csvField(dataset.author)];
+  const lines = [CSV_COLUMNS.join(",")];
   for (const row of rows) {
-    lines.push(ETS_COLUMNS.map((column) => csvField(row[column])).join(","));
+    const fields = ETS_COLUMNS.map((column) => csvField(row[column]));
+    fields.push(...datasetFields);
+    lines.push(fields.join(","));
   }
   return lines.join(CRLF) + CRLF;
 }

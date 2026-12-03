@@ -156,6 +156,7 @@ class Observation(BaseModel):
     measurementAccuracy: CitationOrCorrection | None = None
 
     occurrenceID: CitationOrInterpretation | None = None
+    references: CitationOrCorrection | None = None
 
     eventID: CitationOrCorrection | None = None
     preparations: CitationOrCorrection | None = None
@@ -174,7 +175,6 @@ class Observation(BaseModel):
     country: CitationOrCorrection | None = None
     countryCode: CitationOrInterpretation | None = None
     occurrenceRemarks: CitationOrCorrection | None = None
-    associatedReferences: CitationOrCorrection | None = None
 
     @model_validator(mode="after")
     def _has_a_value_or_a_range(self) -> Self:

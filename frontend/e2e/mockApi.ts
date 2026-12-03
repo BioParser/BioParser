@@ -82,6 +82,8 @@ const EXTRACTION = {
 };
 
 export const ROWS = {
+  bibliographicCitation: SUM,
+  author: "BioParser",
   rows: [
     {
       measurementID: "1",
@@ -126,7 +128,9 @@ export async function mockApi(page: Page, { withKey = true, count = 1 } = {}) {
     }
     if (path === "/api/upload-limits")
       return route.fulfill({ json: { max_upload_bytes: 20971520 } });
-    if (path.endsWith("/ets")) return route.fulfill({ json: { rows } });
+    if (path.endsWith("/ets")) {
+      return route.fulfill({ json: { bibliographicCitation: SUM, author: "BioParser", rows } });
+    }
     if (path.endsWith("/artifacts/parser")) return route.fulfill({ json: PARSER });
     if (path.endsWith("/artifacts/extraction")) return route.fulfill({ json: extraction });
     if (path.endsWith("/file")) {
