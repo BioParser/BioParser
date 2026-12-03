@@ -35,7 +35,7 @@ cp .env.example .env
 Required:
 
 `COMPOSE_FILE`: Compose configuration preference, e.g. `docker-compose.yml:docker-compose.gpu.yml` (GPU) or `docker-compose.yml:docker-compose.cpu.yml` (CPU). Do not add `docker-compose.dev.yml` here. `bash bioparser-compose` appends it for one run.  
-`VLLM_MODEL`: Hugging Face repo id, for example `Qwen/Qwen3-0.6B` (already set in `.env.example`).  
+`VLLM_MODEL`: Hugging Face repo id, default `bioparser/bioparser-qwen3.5-4b-b4v6` (set in `.env.example`; private repo requiring a Hugging Face read token in `secrets/hf_token`).  
 `VLLM_PORT`: host port for vLLM (default `8000`).  
 `BIOPARSER_PORT`: host port for the API (default `8080`).  
 
@@ -48,6 +48,10 @@ Optional:
 `BIOPARSER_PARSE_TIME_LIMIT_SECONDS`: the worker's limit for one parse (default `1800`). The client is given 30 seconds less than this, queue time included.  
 `MINERU_API_TASK_TIMEOUT`: MinerU's own limit for one parse, queue time not counted (image default `3900`). It must be higher than the client's wait. A parse that reaches it makes `mineru-api` refuse all work until the container restarts. See [docs/parser.md](parser.md).  
 `MINERU_API_CONCURRENCY`: how many parse jobs the `mineru` service runs at once (default `1`); more wait in its queue. Each running job needs its own memory, so raise the `mineru` `mem_limit` in the overlay with it.  
+`BIOPARSER_EXTRACT_SAMPLES`: sampled consensus passes for the default extraction path. Unset in `.env.example` so the GPU overlay defaults to `8` (with `BIOPARSER_EXTRACT_MIN_VOTES=5`) and the CPU overlay defaults to `0` (single-pass greedy fast path).  
+`BIOPARSER_EXTRACT_MIN_VOTES`: minimum supporting samples per value when `BIOPARSER_EXTRACT_SAMPLES > 0` (default `5`).  
+`BIOPARSER_EXTRACT_DECISION_THRESHOLD`: `P("no")` cutoff above which a block is skipped without generation (default `0.50`).  
+`VLLM_DTYPE`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_GPU_FRACTION`: vLLM serving overrides (GPU defaults: `bfloat16`, `32768`, `8`, `0.55`; CPU defaults: `bfloat16`, `16384`, `1`).  
 
 With `docker-compose.logging.yml`:
 
@@ -86,7 +90,7 @@ The script writes to the directory that Compose reads: `BIOPARSER_SECRETS_DIR` f
 | `postgres_app_password` | `migrate`, `bioparser`, `parser-worker`, `extractor-worker`: the `bioparser_app` login |
 | `bioparser_api_key` | `bioparser`: the key that clients send in `X-API-Key` |
 | `grafana_admin_password` | `grafana`: the password of the user `admin` |
-| `hf_token` | `vllm`: your Hugging Face token for a gated model. An empty file: no token |
+| `hf_token` | `vllm`: your Hugging Face read token for private or gated models such as `bioparser/bioparser-qwen3.5-4b-b4v6`. An empty file: no token |
 
 The directory has mode `0700`: only you and root can open it. The script gives each file mode `0644` at each run, because Compose bind-mounts the file with its host mode and the services run as other users. Redis gets its password on stdin, not as an argument. The API and the workers read their files with pydantic-settings (`secrets_dir`).
 

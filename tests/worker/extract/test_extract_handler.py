@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
@@ -8,7 +8,6 @@ from uuid import UUID
 import pytest
 from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware.time_limit import TimeLimit
-from pydantic import BaseModel
 from stubs import (
     MemoryStorage,
     StubJobs,
@@ -24,9 +23,9 @@ from bioparser.artifact_paths import (
     parse_result_path,
 )
 from bioparser.db.engine import DatabaseUnavailableError
-from bioparser.extract.backend.default.extractor import block_prompts, extract_observations
-from bioparser.extract.backend.default.locate import cited_observations
-from bioparser.extract.backend.default.schema import Extraction, ModelObservation
+from bioparser.extract.backend.default.config import DefaultExtractorConfig
+from bioparser.extract.backend.default.extractor import DefaultExtractor
+from bioparser.extract.backend.default.grounding import ground_records
 from bioparser.extract.backend.factory import get_extractor
 from bioparser.extract.errors import (
     ExtractionFailedError,
@@ -60,9 +59,8 @@ from bioparser.parser.models import (
     ParserInfo,
     TextContent,
 )
-from bioparser.services.vllm import VLLMService
+from bioparser.services.vllm import CompletionSample, VLLMService
 from bioparser.services.vllm.vllm import (
-    VLLMContextLengthError,
     VLLMError,
     VLLMRequestRejectedError,
     VLLMTruncatedError,
@@ -161,16 +159,11 @@ def _artifact(
 def _real_extract(
     vllm: StubVLLMService,
 ) -> Callable[[ParserArtifact], Awaitable[ExtractionArtifact]]:
-    service = cast(VLLMService, vllm)
-
-    def extract(artifact: ParserArtifact) -> Awaitable[ExtractionArtifact]:
-        async def run() -> ExtractionArtifact:
-            result = await extract_observations(service, artifact)
-            return _artifact(cited_observations(result.output, artifact))
-
-        return run()
-
-    return extract
+    extractor = DefaultExtractor(
+        vllm=cast(VLLMService, vllm),
+        config=DefaultExtractorConfig(samples=0),
+    )
+    return extractor.extract
 
 
 class _CallableExtractor:
@@ -208,14 +201,19 @@ class _FailingVLLM(StubVLLMService):
         super().__init__()
         self._error = error
 
-    async def generate_model(
+    async def sample_completions(
         self,
-        prompt: str,
-        response_model: type[BaseModel],
+        prompt_tokens: Sequence[int],
         *,
-        system_prompt: str,
-        max_tokens: int | None = None,
-    ) -> BaseModel:
+        n: int = 1,
+        temperature: float = 0.0,
+        max_tokens: int = 20_000,
+        seed: int = 0,
+        min_p: float = 0.0,
+        top_p: float = 1.0,
+        timeout: float | None = None,
+    ) -> list[CompletionSample]:
+        del prompt_tokens, n, temperature, max_tokens, seed, min_p, top_p, timeout
         raise self._error
 
 
@@ -316,9 +314,8 @@ def test_an_unlocated_observation_is_not_stored() -> None:
             {
                 "taxon": "Mus musculus",
                 "trait_name": "body mass",
-                "value": "12.5",
+                "value": "999.9",
                 "unit": "kg",
-                "quotation": "not in the paper",
             }
         ]
     )
@@ -382,151 +379,6 @@ def test_a_rejected_request_is_permanent() -> None:
     assert jobs.state.status == "failed"
     assert jobs.state.error_code == "extraction_failed"
     assert jobs.state.claims("extracting") == 1
-
-
-def test_block_prompts_splits_oversized_blocks_and_skips_non_measurement_blocks() -> None:
-    paper = _parser_artifact("Adult mass 12.5 kg and tail 8.0 cm")
-    no_digits = (
-        paper.pages[0]
-        .blocks[0]
-        .model_copy(
-            update={"block_id": "b1", "order": 1, "content": TextContent(text="Methods text only")}
-        )
-    )
-    reference = (
-        paper.pages[0]
-        .blocks[0]
-        .model_copy(
-            update={
-                "block_id": "b2",
-                "order": 2,
-                "role": BlockRole.REFERENCE,
-                "content": TextContent(text="Mus musculus 1999"),
-            }
-        )
-    )
-    paper.pages[0].blocks.extend([no_digits, reference])
-
-    class ShortFit(StubVLLMService):
-        async def fit_prefix(
-            self,
-            parts: list[str],
-            *,
-            system_prompt: str | None = None,
-            separator: str = "\n\n",
-            max_tokens: int | None = None,
-            enable_thinking: bool = False,
-        ) -> int:
-            return 1 if len(parts[0]) <= 20 else 0
-
-    prompts = asyncio.run(block_prompts(paper, vllm=cast(VLLMService, ShortFit())))
-
-    assert [prompt.text for prompt in prompts] == ["Adult mass 12.5", "kg and tail 8.0 cm"]
-    assert all(list(prompt.blocks) == ["b0"] for prompt in prompts)
-
-
-def test_unsplittable_eligible_text_is_a_context_length_error() -> None:
-    class NoneFit(StubVLLMService):
-        async def fit_prefix(
-            self,
-            parts: list[str],
-            *,
-            system_prompt: str | None = None,
-            separator: str = "\n\n",
-            max_tokens: int | None = None,
-            enable_thinking: bool = False,
-        ) -> int:
-            return 0
-
-    with pytest.raises(VLLMContextLengthError, match="context window"):
-        asyncio.run(block_prompts(_parser_artifact("12.5kg"), vllm=cast(VLLMService, NoneFit())))
-
-
-def test_a_paper_with_no_eligible_text_stays_empty() -> None:
-    paper = _parser_artifact()
-    paper.pages[0].blocks[0] = (
-        paper.pages[0].blocks[0].model_copy(update={"role": BlockRole.REFERENCE})
-    )
-
-    prompts = asyncio.run(block_prompts(paper, vllm=cast(VLLMService, StubVLLMService())))
-
-    assert prompts == []
-
-
-def test_per_block_extraction_attaches_block_ids_and_splits_on_truncation() -> None:
-    first = "Mus musculus body mass averaged 12.5 kg and tail length averaged 42.5 mm."
-    second = "Vulpes vulpes reached 5.8 kg in winter."
-    paper = _parser_artifact(first)
-    paper.pages[0].blocks.append(
-        paper.pages[0]
-        .blocks[0]
-        .model_copy(update={"block_id": "b1", "order": 1, "content": TextContent(text=second)})
-    )
-
-    class _SplittingVLLM(StubVLLMService):
-        async def generate_model(
-            self,
-            prompt: str,
-            response_model: type[BaseModel],
-            *,
-            system_prompt: str,
-            max_tokens: int | None = None,
-        ) -> BaseModel:
-            self.prompts.append(prompt)
-            self.system_prompts.append(system_prompt)
-            if prompt == first:
-                raise VLLMTruncatedError("cut off")
-            if "12.5" in prompt:
-                return response_model.model_validate(
-                    {
-                        "observations": [
-                            {
-                                "taxon": "Mus musculus",
-                                "trait_name": "body mass",
-                                "value": "12.5",
-                                "unit": "kg",
-                                "quotation": prompt,
-                            }
-                            for _ in range(5)
-                        ]
-                    }
-                )
-            if "42.5" in prompt:
-                return response_model.model_validate(
-                    {
-                        "observations": [
-                            {
-                                "taxon": "Mus musculus",
-                                "trait_name": "tail length",
-                                "value": "42.5",
-                                "unit": "mm",
-                                "quotation": prompt,
-                            }
-                            for _ in range(4)
-                        ]
-                    }
-                )
-            return response_model.model_validate(
-                {
-                    "observations": [
-                        {
-                            "taxon": "Vulpes vulpes",
-                            "trait_name": "reached",
-                            "value": "5.8",
-                            "unit": "",
-                            "quotation": prompt,
-                        }
-                    ]
-                }
-            )
-
-    vllm = _SplittingVLLM()
-    result = asyncio.run(extract_observations(cast(VLLMService, vllm), paper))
-
-    assert len(result.output.observations) == 10
-    assert [obs.evidence_block_id for obs in result.output.observations] == ["b0"] * 9 + ["b1"]
-    assert result.output.observations[-1].unit is None
-    assert len(vllm.prompts) == 4
 
 
 def test_vllm_down_leaves_the_job_parsed(caplog: pytest.LogCaptureFixture) -> None:
@@ -838,15 +690,13 @@ def test_two_mineru_tiers_get_two_extractions() -> None:
         content = artifact.pages[0].blocks[0].content
         assert isinstance(content, TextContent)
         seen.append(content.text)
-        observation = ModelObservation(
-            taxon="Mus musculus",
-            trait_name="body mass",
-            value="12.5",
-            unit="kg",
-            evidence_block_id="b0",
-            quotation=content.text,
-        )
-        return _artifact(cited_observations(Extraction(observations=[observation]), artifact))
+        record = {
+            "verbatimScientificName": "Mus musculus",
+            "verbatimTraitName": "body mass",
+            "verbatimTraitValue": "12.5",
+            "verbatimTraitUnit": "kg",
+        }
+        return _artifact(ground_records(artifact, [record]))
 
     basic = StubJobs(_parsed().with_changes(parse_result_ref=basic_ref))
     handler = _handler(basic, storage, extract)
@@ -979,7 +829,7 @@ def test_registered_extractor_stores_the_resolved_version() -> None:
 
     version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
     assert seen == [DEFAULT_EXTRACTOR_NAME]
-    assert version == "3"
+    assert version == "4"
     assert jobs.state is not None
     assert jobs.state.status == "done"
     assert jobs.state.extract_result_ref == extract_result_path(
@@ -993,19 +843,19 @@ def test_artifact_path_uses_the_version_resolved_for_the_run(
 ) -> None:
     monkeypatch.setattr(
         "bioparser.worker.extract.handler.EXTRACTOR_VERSIONS",
-        {DEFAULT_EXTRACTOR_NAME: "4"},
+        {DEFAULT_EXTRACTOR_NAME: "5"},
     )
     jobs = StubJobs(_parsed())
     storage = _storage()
 
     async def extract(artifact: ParserArtifact) -> ExtractionArtifact:
-        return _artifact([], extractor_version="4")
+        return _artifact([], extractor_version="5")
 
     handler = ExtractJobHandler(
         database_url="postgresql://unused",
         storage=storage,
         extractor_factory=lambda _name: _CallableExtractor(
-            extract, segments=[DEFAULT_EXTRACTOR_NAME, "4", str(JOB_ID)]
+            extract, segments=[DEFAULT_EXTRACTOR_NAME, "5", str(JOB_ID)]
         ),
         max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
     )
@@ -1014,7 +864,7 @@ def test_artifact_path_uses_the_version_resolved_for_the_run(
 
     assert jobs.state is not None
     assert jobs.state.extract_result_ref == extract_result_path(
-        PARSE_REF, [DEFAULT_EXTRACTOR_NAME, "4", str(JOB_ID)]
+        PARSE_REF, [DEFAULT_EXTRACTOR_NAME, "5", str(JOB_ID)]
     )
 
 

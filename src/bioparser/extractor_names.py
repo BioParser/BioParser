@@ -20,6 +20,6 @@ MENDEL_EXTRACTOR_NAME: Final = "mendel"
 # Bump the version when the extractor's output changes. A new version gets a new
 # extraction path, so results from the old version are not reused.
 EXTRACTOR_VERSIONS: Mapping[str, str] = MappingProxyType(
-    {DEFAULT_EXTRACTOR_NAME: "3", MENDEL_EXTRACTOR_NAME: "1"}
+    {DEFAULT_EXTRACTOR_NAME: "4", MENDEL_EXTRACTOR_NAME: "1"}
 )
 EXTRACTORS = tuple(EXTRACTOR_VERSIONS)

@@ -38,31 +38,37 @@ services:
     environment:
       BIOPARSER_MINERU_TIER: "${BIOPARSER_MINERU_TIER:-standard}"
 
+  extractor-worker:
+    environment:
+      # GPU path: 8 sampled passes with 5-vote consensus (set 0 for single-pass greedy).
+      BIOPARSER_EXTRACT_SAMPLES: "${BIOPARSER_EXTRACT_SAMPLES:-8}"
+
   vllm:
     <<: *gpu
     image: vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
     command:
-      - ${VLLM_MODEL}
+      - ${VLLM_MODEL:-bioparser/bioparser-qwen3.5-4b-b4v6}
       - --host
       - 0.0.0.0
       - --port
       - "8000"
       - --dtype
-      - float16 # on nvidia ampere+ use bfloat16
+      - ${VLLM_DTYPE:-bfloat16}
       - --max-model-len
-      - "4096"
-      # Fraction of TOTAL VRAM, pre-allocated at startup. Mineru needs some too
-      # default 0.9
+      - "${VLLM_MAX_MODEL_LEN:-32768}"
+      # Fraction of TOTAL VRAM, pre-allocated at startup. MinerU shares the card.
       - --gpu-memory-utilization
-      - "${VLLM_GPU_FRACTION:-0.45}"
-      # NOTE: saves vram -- slower decode
-      - --enforce-eager
+      - "${VLLM_GPU_FRACTION:-0.55}"
+      # Keep CUDA graphs enabled (do not pass --enforce-eager): Qwen3.5 Gated DeltaNet
+      # decodes ~4x faster with CUDA graphs and fits inside the 0.55 VRAM cap.
       - --max-num-seqs
-      - "4"
+      - "${VLLM_MAX_NUM_SEQS:-8}"
+      - --language-model-only
+      - --enable-prefix-caching
     ulimits:
       memlock: -1
       stack: 67108864
-    mem_limit: 6g
+    mem_limit: 16g
     healthcheck:
-      # Weights load disk -> VRAM in seconds now.
-      start_period: 180s
+      # Cold start includes weight load plus CUDA graph capture (~150s once cached).
+      start_period: 300s

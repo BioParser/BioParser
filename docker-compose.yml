@@ -155,10 +155,13 @@ services:
         condition: service_completed_successfully
     environment:
       BIOPARSER_VLLM_BASE_URL: http://vllm:8000/v1
+      BIOPARSER_VLLM_REQUEST_TIMEOUT_SECONDS: ${BIOPARSER_VLLM_REQUEST_TIMEOUT_SECONDS:-600}
       BIOPARSER_REDIS_URL: redis://redis:6379/0
       BIOPARSER_DATABASE_URL: postgresql://bioparser_app@postgres:5432/bioparser
       BIOPARSER_ARTIFACT_STORAGE_PATH: /data
       BIOPARSER_EXTRACT_QUEUE_NAME: extract
+      BIOPARSER_EXTRACT_MIN_VOTES: ${BIOPARSER_EXTRACT_MIN_VOTES:-5}
+      BIOPARSER_EXTRACT_DECISION_THRESHOLD: ${BIOPARSER_EXTRACT_DECISION_THRESHOLD:-0.50}
     secrets:
       - source: redis_password
         target: bioparser_redis_password
