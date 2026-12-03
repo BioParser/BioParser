@@ -1,4 +1,9 @@
-import type { JobStatus, JobStatusFullResponse } from "./api/client";
+import type {
+  CancelledJobFullResponse,
+  CancelledJobResponse,
+  JobStatus,
+  JobStatusFullResponse,
+} from "./api/client";
 
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   queued: "Queued",
@@ -7,7 +12,15 @@ export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   extracting: "Extracting",
   done: "Done",
   failed: "Failed",
+  cancelled: "Cancelled",
 };
+
+// Nothing follows these statuses, so a page stops polling a job that has one.
+export const FINAL_STATUSES: readonly JobStatus[] = ["done", "failed", "cancelled"];
+
+export function isFinished(status: JobStatus): boolean {
+  return FINAL_STATUSES.includes(status);
+}
 
 type WaitingJob = Extract<JobStatusFullResponse, { waiting_for: unknown }>;
 export type WaitingService = NonNullable<WaitingJob["waiting_for"]>;
@@ -21,7 +34,7 @@ export const WAITING_SERVICE_NAMES: Record<WaitingService, string> = {
 
 // What the job is waiting for, or null when it is not waiting.
 export function waitingFor(job: JobStatusFullResponse): { service: string; since: string } | null {
-  if (job.status === "failed" || !job.waiting_for || !job.waiting_since) return null;
+  if (!("waiting_for" in job) || !job.waiting_for || !job.waiting_since) return null;
   return { service: WAITING_SERVICE_NAMES[job.waiting_for], since: job.waiting_since };
 }
 
@@ -32,3 +45,22 @@ export function jobStatusLabel(job: JobStatusFullResponse): string {
 }
 
 export const WAITING_LABEL = "Waiting";
+
+// The job a page has, as a cancel left it. A cancel changes only the status and the stage, so
+// the stored record stays, and the wait and anything else of the old status go.
+export function cancelledJob(
+  job: JobStatusFullResponse,
+  cancel: CancelledJobResponse,
+): CancelledJobFullResponse {
+  return {
+    job_id: cancel.job_id,
+    status: cancel.status,
+    cancelled_stage: cancel.cancelled_stage,
+    created_at: job.created_at,
+    display_name: job.display_name,
+    title: job.title,
+    parser: job.parser,
+    extractor: job.extractor,
+    document_checksum: job.document_checksum,
+  };
+}

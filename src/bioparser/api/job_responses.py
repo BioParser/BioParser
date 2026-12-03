@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from bioparser.ets.adapter import to_ets
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.jobs import JobState, SafeError
-from bioparser.jobs.state import FailedStage
+from bioparser.jobs.state import CancelledStage, FailedStage
 from bioparser.logging_config import error_fields
 from bioparser.storage import (
     ArtifactNotFoundError,
@@ -25,11 +25,14 @@ from .errors import (
     http_error,
 )
 from .schema import (
+    CancelledJobFullResponse,
+    CancelledJobResponse,
     EtsRowsResponse,
     FailedJobFullResponse,
     FailedJobResponse,
     JobFullResponse,
     JobResponse,
+    JobStatusFullResponse,
     JobStatusResponse,
 )
 
@@ -84,6 +87,15 @@ def _failed_stage(state: JobState) -> FailedStage:
     return stage
 
 
+def _cancelled_stage(state: JobState) -> CancelledStage:
+    if state.status != "cancelled":
+        raise ValueError(f"Job is {state.status}, not cancelled")
+    stage = state.cancelled_stage
+    if stage is None:
+        raise ValueError("Cancelled job is missing cancelled_stage")
+    return stage
+
+
 def job_body(state: JobState) -> JobStatusResponse:
     """The public status. No record fields, and no ETS rows."""
     if state.status == "failed":
@@ -93,12 +105,14 @@ def job_body(state: JobState) -> JobStatusResponse:
             error=_error(state),
             failed_stage=_failed_stage(state),
         )
+    if state.status == "cancelled":
+        return cancelled_body(state)
     return JobResponse(job_id=state.job_id, status=state.status, **_waiting(state))
 
 
 def job_body_full(
     state: JobState, display_name: str | None, title: str | None
-) -> JobStatusResponse:
+) -> JobStatusFullResponse:
     """The public status with the stored record. Still no ETS rows."""
     if state.status == "failed":
         return FailedJobFullResponse(
@@ -107,8 +121,28 @@ def job_body_full(
             failed_stage=_failed_stage(state),
             **_record(state, display_name, title),
         )
+    if state.status == "cancelled":
+        return cancelled_body_full(state, display_name, title)
     return JobFullResponse(
         status=state.status, **_waiting(state), **_record(state, display_name, title)
+    )
+
+
+def cancelled_body(state: JobState) -> CancelledJobResponse:
+    """A cancelled job as `job_body` returns it. Any other status is a `ValueError`."""
+    return CancelledJobResponse(
+        job_id=state.job_id, status="cancelled", cancelled_stage=_cancelled_stage(state)
+    )
+
+
+def cancelled_body_full(
+    state: JobState, display_name: str | None, title: str | None
+) -> CancelledJobFullResponse:
+    """A cancelled job as `job_body_full` returns it. Any other status is a `ValueError`."""
+    return CancelledJobFullResponse(
+        status="cancelled",
+        cancelled_stage=_cancelled_stage(state),
+        **_record(state, display_name, title),
     )
 
 
