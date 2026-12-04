@@ -21,6 +21,34 @@ const CSS_PX_PER_POINT = 96 / 72;
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 6;
 const MAX_PIXEL_RATIO = 2;
+// One RGBA bitmap of this many pixels is about 64 MB. A letter page at 600% and two
+// device pixels would be about 500 MB, so the scale is reduced once a page would pass this.
+const MAX_BITMAP_PIXELS = 16000000;
+
+// Scale that draws `cssWidth` at `ratio` device pixels, or less when that bitmap would pass
+// the pixel cap. The page element stays the requested size, so only a deep zoom is stretched.
+export function bitmapScale(
+  pageWidth: number,
+  pageHeight: number,
+  cssWidth: number,
+  ratio: number,
+): number {
+  const scale = (cssWidth / pageWidth) * ratio;
+  const pixels = pageWidth * scale * (pageHeight * scale);
+  if (pixels <= MAX_BITMAP_PIXELS) {
+    return scale;
+  }
+  return scale * Math.sqrt(MAX_BITMAP_PIXELS / pixels);
+}
+
+function isCancelledRender(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "RenderingCancelledException"
+  );
+}
 
 type PdfViewerProps = {
   pdf: PDFDocumentProxy;
@@ -98,7 +126,9 @@ export function PdfViewer({
   const effectiveScale = natural === 0 ? 1 : cssWidth / natural;
   const drawWidth = useDebounced(Math.round(cssWidth), 150);
 
-  // The page is redrawn at the width it was last given, so a quick zoom does not draw each step.
+  // The whole page is drawn once for this width. Panning only scrolls that canvas. A new zoom
+  // waits out the debounce, then replaces the bitmap. The draw goes to an offscreen canvas so
+  // a cancelled zoom leaves the page that is already on screen.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null || drawWidth === 0) {
@@ -111,14 +141,28 @@ export function PdfViewer({
       if (stopped) {
         return;
       }
+      const base = loaded.getViewport({ scale: 1 });
       const ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
-      const scale = (drawWidth / loaded.getViewport({ scale: 1 }).width) * ratio;
-      const viewport = loaded.getViewport({ scale });
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      task = loaded.render({ canvas, viewport });
+      const viewport = loaded.getViewport({
+        scale: bitmapScale(base.width, base.height, drawWidth, ratio),
+      });
+      const bitmap = document.createElement("canvas");
+      bitmap.width = Math.max(1, Math.floor(viewport.width));
+      bitmap.height = Math.max(1, Math.floor(viewport.height));
+      task = loaded.render({ canvas: bitmap, viewport });
       await task.promise;
-    })().catch(() => {});
+      if (stopped) {
+        return;
+      }
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+    })().catch((error: unknown) => {
+      if (stopped || isCancelledRender(error)) {
+        return;
+      }
+      throw error;
+    });
     return () => {
       stopped = true;
       task?.cancel();
