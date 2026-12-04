@@ -1,5 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { artifactQueryKey, retryArtifact } from "../api/artifacts";
 import type { Observation } from "../api/client";
 import {
@@ -14,7 +23,7 @@ import { DetailSplit } from "./DetailSplit";
 import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
-import { indexBlocks, resolveObservation } from "./model";
+import { indexBlocks, resolveObservation, type Target } from "./model";
 import {
   DEFAULT_TOGGLES,
   EvidenceOverlay,
@@ -43,6 +52,16 @@ const FIELD_FALLBACK: Record<string, string> = {
   traitValue: "verbatimTraitValue",
   traitUnit: "verbatimTraitUnit",
 };
+
+// The citation for a field, or for the printed field that grounds an ETS column.
+function locate(resolved: { targets: Target[] } | null, field: string): Target | undefined {
+  if (resolved == null) {
+    return undefined;
+  }
+  const names = [field, FIELD_FALLBACK[field]].filter((name): name is string => name !== undefined);
+  const matches = names.flatMap((name) => resolved.targets.filter((item) => item.field === name));
+  return matches.find((item) => item.boxes.length > 0) ?? matches[0];
+}
 
 function loadToggles(): ParseToggles {
   try {
@@ -112,10 +131,6 @@ export function Inspector({
   const [activeField, setActiveField] = useState<string | null>(null);
   // What the view should move to. Clearing a field does not change it, so the page stays put.
   const [focusRequest, setFocusRequest] = useState<{ field: string; key: string } | null>(null);
-  // A new row moves the view to its value. It does not change which pill is pressed.
-  useEffect(() => {
-    setFocusRequest({ field: "verbatimTraitValue", key: `open-${jobId}-${observationIndex}` });
-  }, [observationIndex, jobId]);
 
   const artifact = parser.data;
   const blocks = useMemo(() => (artifact ? indexBlocks(artifact) : null), [artifact]);
@@ -147,58 +162,67 @@ export function Inspector({
   );
   lastShown.current = shown;
   const pageData = artifact?.pages.find((item) => item.page_number === shown);
-  // The effect runs once per click. The page it compares against is the one on screen then,
-  // not a later page the reader moved to.
   const shownRef = useRef(shown);
   shownRef.current = shown;
+  const onPageRef = useRef(onPage);
+  onPageRef.current = onPage;
 
-  // A field picked in the results list. Its evidence opens, and the view moves to it.
-  // The URL setter is a new function on every page change, and this effect follows it.
-  // Remembering the click keeps a later page change from pulling the view back here.
-  const appliedFocus = useRef<string | null>(null);
-  useEffect(() => {
-    if (focusField == null || resolved == null) {
-      return;
-    }
-    const token = String(focusField.tick);
-    if (appliedFocus.current === token) {
-      return;
-    }
-    const names = [focusField.field, FIELD_FALLBACK[focusField.field]].filter(
-      (name): name is string => name !== undefined,
-    );
-    const target = names
-      .flatMap((name) => resolved.targets.filter((item) => item.field === name))
-      .find((item) => item.boxes.length > 0);
-    if (target === undefined) {
-      return;
-    }
-    appliedFocus.current = token;
-    setActiveField(target.field);
-    setFocusRequest({ field: target.field, key: `row-${focusField.tick}` });
-    if (target.pageNumber !== shownRef.current) {
-      onPage(target.pageNumber);
-    }
-  }, [focusField, resolved, onPage]);
+  // Move the view to a field. `select` presses its pill. A fresh key scrolls even when the
+  // field was already the one on screen.
+  const showField = useCallback(
+    (field: string, select: boolean) => {
+      const target = locate(resolved, field);
+      const placed = target?.field ?? field;
+      if (select) {
+        setActiveField(placed);
+      }
+      setFocusRequest({
+        field: placed,
+        key: `${jobId}-${observationIndex}:${placed}:${Date.now()}`,
+      });
+      if (target && target.pageNumber !== shownRef.current) {
+        onPageRef.current(target.pageNumber);
+      }
+    },
+    [resolved, jobId, observationIndex],
+  );
 
-  // Most picks only select. Legend chips can toggle off. Empty page clears.
+  // Where a new row or a results-list click lands. A page change does not run this again.
+  // A pressed pill is followed. A cleared pill stays cleared, and the view goes to the value.
+  const landed = useRef<{ row: number | null; tick: number | null }>({ row: null, tick: null });
+  useLayoutEffect(() => {
+    if (resolved == null || observationIndex == null) {
+      return;
+    }
+    const click = focusField != null && landed.current.tick !== focusField.tick ? focusField : null;
+    const rowChanged = landed.current.row !== observationIndex;
+    if (click == null && !rowChanged) {
+      return;
+    }
+    if (click != null) {
+      const target = locate(resolved, click.field);
+      if (target === undefined) {
+        return;
+      }
+      landed.current = { row: observationIndex, tick: click.tick };
+      showField(target.field, true);
+      return;
+    }
+    landed.current = { row: observationIndex, tick: landed.current.tick };
+    showField(activeField ?? "verbatimTraitValue", false);
+  }, [observationIndex, resolved, focusField, activeField, showField]);
+
+  // A box or a mark only selects. A legend pill toggles, and turning one on moves the view.
   function activate(field: string, scroll = false, toggle = false) {
     if (toggle && field === activeField) {
       setActiveField(null);
       return;
     }
-    setActiveField(field);
-    if (!scroll) {
+    if (scroll) {
+      showField(field, true);
       return;
     }
-    // A fresh key each time, so picking the same field again still moves the view to it.
-    setFocusRequest({ field, key: `${jobId}-${observationIndex}:${field}:${Date.now()}` });
-    const target =
-      resolved?.targets.find((item) => item.field === field && item.boxes.length > 0) ??
-      resolved?.targets.find((item) => item.field === field);
-    if (target && target.pageNumber !== shown) {
-      onPage(target.pageNumber);
-    }
+    setActiveField(locate(resolved, field)?.field ?? field);
   }
 
   const focusTarget =

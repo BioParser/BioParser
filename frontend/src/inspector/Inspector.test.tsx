@@ -20,8 +20,8 @@ function ChangingPage({ job }: { job: JobStatusFullResponse }) {
   const onPage = (next: number) => setPage(next);
   return (
     <>
-      <button type="button" onClick={() => setObservation(1)}>
-        Next observation
+      <button type="button" onClick={() => setObservation((current) => (current === 0 ? 1 : 0))}>
+        Other observation
       </button>
       <Inspector
         jobId="job-1"
@@ -118,7 +118,12 @@ describe("Inspector", () => {
             schema_version: "2",
             pages: [
               { page_number: 1, width: 100, height: 200, blocks: [block("name", "mass")] },
-              { page_number: 2, width: 100, height: 200, blocks: [block("value", "12")] },
+              {
+                page_number: 2,
+                width: 100,
+                height: 200,
+                blocks: [block("value", "12"), block("name2", "leaf")],
+              },
             ],
           });
         }
@@ -140,8 +145,8 @@ describe("Inspector", () => {
               {
                 verbatimTraitName: {
                   kind: "citation",
-                  text: "mass",
-                  evidence: [{ block_id: "name", start: 0, end: 4 }],
+                  text: "leaf",
+                  evidence: [{ block_id: "name2", start: 0, end: 4 }],
                 },
                 verbatimTraitValue: {
                   kind: "citation",
@@ -183,7 +188,21 @@ describe("Inspector", () => {
     expect(
       screen.getByRole("button", { name: /Verbatim trait value/ }).getAttribute("aria-pressed"),
     ).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "Next observation" }));
+    fireEvent.click(screen.getByRole("button", { name: /Verbatim trait name/ }));
+    expect((screen.getByRole("textbox", { name: "Page number" }) as HTMLInputElement).value).toBe(
+      "1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Other observation" }));
+    await waitFor(() => {
+      expect((screen.getByRole("textbox", { name: "Page number" }) as HTMLInputElement).value).toBe(
+        "2",
+      );
+    });
+    expect(
+      screen.getByRole("button", { name: /Verbatim trait name/ }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /Verbatim trait name/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Other observation" }));
     expect(
       screen.getByRole("button", { name: /Verbatim trait value/ }).getAttribute("aria-pressed"),
     ).toBe("false");
