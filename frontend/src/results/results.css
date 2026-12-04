@@ -1,5 +1,9 @@
 /* The results toolbar and table, and their narrow layout beside the inspector. */
 
+.job-section {
+  margin-top: var(--space-4);
+}
+
 /* The toolbar and the table. The table reuses .jobs-scroll and the table styles. */
 .results-toolbar {
   display: flex;
