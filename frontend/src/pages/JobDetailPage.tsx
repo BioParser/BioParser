@@ -179,13 +179,13 @@ export function JobDetailPage() {
   }, [fixed]);
 
   const [fieldFocus, setFieldFocus] = useState<{ field: string; tick: number } | null>(null);
-  // Field picks belong in Evidence: switch the tab and clear page so that field can land.
+  // Field picks belong in Evidence. The inspector moves the page once it knows the citation.
   // Re-assert pane on observation writes so a follow-up replace cannot drop it.
   const onResultField = useCallback(
     (index: number, column: string) => {
       setFieldFocus({ field: column, tick: Date.now() });
       if (evidenceReady) {
-        update({ observation: String(index), pane: "evidence", page: null });
+        update({ observation: String(index), pane: "evidence" });
         return;
       }
       update({
@@ -201,7 +201,6 @@ export function JobDetailPage() {
       update({
         observation: String(index),
         ...(pane ? { pane } : {}),
-        ...(pane === "evidence" ? { page: null } : {}),
       });
     },
     [pane, update],

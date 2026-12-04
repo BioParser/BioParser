@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   type CSSProperties,
   type ReactNode,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -130,7 +129,7 @@ export function Inspector({
   // The field picked in the legend, the text, or on the page.
   const [activeField, setActiveField] = useState<string | null>(null);
   // What the view should move to. Clearing a field does not change it, so the page stays put.
-  const [focusRequest, setFocusRequest] = useState<{ field: string; key: string } | null>(null);
+  const [scroll, setScroll] = useState<{ field: string; key: string; page?: number } | null>(null);
 
   const artifact = parser.data;
   const blocks = useMemo(() => (artifact ? indexBlocks(artifact) : null), [artifact]);
@@ -154,7 +153,7 @@ export function Inspector({
       : undefined;
   const pageCount = artifact?.pages.length ?? 0;
   // Prefer the URL page, then the observation's page. Keep the last shown page instead of
-  // falling back to 1, so clearing page on a new evidence selection does not flash the title page.
+  // falling back to 1, so opening evidence does not flash the title page.
   const lastShown = useRef(1);
   const shown = Math.min(
     Math.max(page ?? evidencePage ?? lastShown.current, 1),
@@ -167,58 +166,64 @@ export function Inspector({
   const onPageRef = useRef(onPage);
   onPageRef.current = onPage;
 
-  // Move the view to a field. `select` presses its pill. A fresh key scrolls even when the
-  // field was already the one on screen.
-  const showField = useCallback(
-    (field: string, select: boolean) => {
-      const target = locate(resolved, field);
-      const placed = target?.field ?? field;
-      if (select) {
-        setActiveField(placed);
-      }
-      setFocusRequest({
-        field: placed,
-        key: `${jobId}-${observationIndex}:${placed}:${Date.now()}`,
-      });
-      if (target && target.pageNumber !== shownRef.current) {
-        onPageRef.current(target.pageNumber);
-      }
-    },
-    [resolved, jobId, observationIndex],
-  );
-
-  // Where a new row or a results-list click lands. A page change does not run this again.
-  // A pressed pill is followed. A cleared pill stays cleared, and the view goes to the value.
-  const landed = useRef<{ row: number | null; tick: number | null }>({ row: null, tick: null });
-  useLayoutEffect(() => {
-    if (resolved == null || observationIndex == null) {
-      return;
-    }
-    const click = focusField != null && landed.current.tick !== focusField.tick ? focusField : null;
-    const rowChanged = landed.current.row !== observationIndex;
-    if (click == null && !rowChanged) {
-      return;
-    }
+  // A new row keeps the pressed pill and follows it. A results-list click selects that field.
+  // With nothing pressed, the view goes to the value. Remembering the row and the click keeps
+  // a later page change from running this again.
+  const [seen, setSeen] = useState<{ row: number | null; tick: number | null }>({
+    row: null,
+    tick: null,
+  });
+  if (resolved != null && observationIndex != null) {
+    const click = focusField != null && seen.tick !== focusField.tick ? focusField : null;
+    const rowChanged = seen.row !== observationIndex;
     if (click != null) {
       const target = locate(resolved, click.field);
-      if (target === undefined) {
-        return;
+      if (target !== undefined) {
+        setSeen({ row: observationIndex, tick: click.tick });
+        setActiveField(target.field);
+        setScroll({ field: target.field, key: `click-${click.tick}`, page: target.pageNumber });
       }
-      landed.current = { row: observationIndex, tick: click.tick };
-      showField(target.field, true);
-      return;
+    } else if (rowChanged) {
+      const field = activeField ?? "verbatimTraitValue";
+      const target = locate(resolved, field);
+      setSeen({ row: observationIndex, tick: seen.tick });
+      setScroll({
+        field: target?.field ?? field,
+        key: `open-${jobId}-${observationIndex}:${field}`,
+        page: target?.pageNumber,
+      });
     }
-    landed.current = { row: observationIndex, tick: landed.current.tick };
-    showField(activeField ?? "verbatimTraitValue", false);
-  }, [observationIndex, resolved, focusField, activeField, showField]);
+  }
+
+  // The page lives in the URL. This writes it when a move asked for a different page.
+  useLayoutEffect(() => {
+    if (scroll?.page != null && scroll.page !== shownRef.current) {
+      onPageRef.current(scroll.page);
+    }
+  }, [scroll]);
+
+  // Move the view to a field. `select` presses its pill. A fresh key scrolls even when the
+  // field was already the one on screen.
+  function showField(field: string, select: boolean) {
+    const target = locate(resolved, field);
+    const placed = target?.field ?? field;
+    if (select) {
+      setActiveField(placed);
+    }
+    setScroll({
+      field: placed,
+      key: `${jobId}-${observationIndex}:${placed}:${Date.now()}`,
+      page: target?.pageNumber,
+    });
+  }
 
   // A box or a mark only selects. A legend pill toggles, and turning one on moves the view.
-  function activate(field: string, scroll = false, toggle = false) {
+  function activate(field: string, move = false, toggle = false) {
     if (toggle && field === activeField) {
       setActiveField(null);
       return;
     }
-    if (scroll) {
+    if (move) {
       showField(field, true);
       return;
     }
@@ -226,12 +231,10 @@ export function Inspector({
   }
 
   const focusTarget =
-    mode === "evidence" && resolved && focusRequest
+    mode === "evidence" && resolved && scroll
       ? resolved.targets.find(
           (target) =>
-            target.field === focusRequest.field &&
-            target.pageNumber === shown &&
-            target.boxes.length > 0,
+            target.field === scroll.field && target.pageNumber === shown && target.boxes.length > 0,
         )
       : undefined;
   // All the boxes of the target at once, so a citation over several lines is centered as a whole.
@@ -244,7 +247,7 @@ export function Inspector({
             x1: Math.max(...focusTarget.boxes.map((box) => box.x1)),
             y1: Math.max(...focusTarget.boxes.map((box) => box.y1)),
           },
-          key: focusRequest?.key ?? "",
+          key: scroll?.key ?? "",
         }
       : null;
 

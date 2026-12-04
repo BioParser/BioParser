@@ -10,7 +10,12 @@ export function PageField({
   onPage: (page: number) => void;
 }) {
   const [text, setText] = useState(String(page));
-  useEffect(() => setText(String(page)), [page]);
+  // A new page replaces a half typed number. Typing itself does not.
+  const [fromPage, setFromPage] = useState(page);
+  if (page !== fromPage) {
+    setFromPage(page);
+    setText(String(page));
+  }
   function commit() {
     const next = Number(text);
     if (Number.isInteger(next) && next >= 1 && next <= pageCount) {

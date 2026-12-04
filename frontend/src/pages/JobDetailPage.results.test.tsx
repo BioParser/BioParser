@@ -332,13 +332,13 @@ describe("JobDetailPage results", () => {
     expect(router.state.location.search).toBe("?inspect=1&pane=parse&observation=1&page=8");
   });
 
-  it("keeps the evidence tab when selecting another row", async () => {
+  it("keeps the evidence tab and the PDF page when selecting another row", async () => {
     stubRows([etsRow(), etsRow({ measurementID: "2" })]);
     const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=evidence&observation=0&page=8`);
     const second = (await bodyRows())[2];
 
     fireEvent.click(within(second).getByText("Mus musculus"));
-    expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=1");
+    expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=1&page=8");
   });
 
   it("switches to the evidence tab when a field is clicked", async () => {
@@ -353,7 +353,7 @@ describe("JobDetailPage results", () => {
         name: /Verbatim trait value/,
       }),
     );
-    expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=0");
+    expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=0&page=8");
   });
 
   it("expands fields via the chevron without selecting when the inspector is closed", async () => {
