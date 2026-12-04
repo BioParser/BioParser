@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CancelledJobResponse, JobList, JobStatus } from "../api/client";
+import { jobQueryKey } from "../api/keys";
 import { JobDetailPage } from "./JobDetailPage";
 
 const metadata = {
@@ -149,7 +150,7 @@ describe("Cancelling a job", () => {
 
       const keep = screen.getByRole("button", { name: "Keep the job" });
       expect(document.activeElement).toBe(keep);
-      expect(keep.getAttribute("aria-describedby")).toBe("job-cancel-question");
+      expect(keep.getAttribute("aria-describedby")).toBe("job-confirm-question");
       expect(screen.getByText(/its result is not used/)).toBeDefined();
       expect(cancelCalls(fetchMock)).toHaveLength(0);
     },
@@ -195,7 +196,7 @@ describe("Cancelling a job", () => {
     // The short body: the page keeps the record it loaded, such as the document name.
     expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual(["/api/jobs/abc/cancel"]);
     expect(screen.getByRole("heading", { name: "study.pdf" })).toBeDefined();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("parsing"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelled("parsing"));
     const reads = fetchMock.mock.calls.filter(
       ([path, init]) => path === "/api/jobs/abc?detail=full" && init?.method !== "POST",
     );
@@ -219,7 +220,7 @@ describe("Cancelling a job", () => {
 
     await chip("Cancelled");
     expect(screen.queryByText(/Waiting for/)).toBeNull();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("queued"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelled("queued"));
   });
 
   it("keeps the cancel when a poll that was in flight answers after it", async () => {
@@ -244,7 +245,7 @@ describe("Cancelling a job", () => {
     const client = renderPage();
     await chip("Parsing");
     hold = true;
-    void client.refetchQueries({ queryKey: ["job", "abc"], exact: true });
+    void client.refetchQueries({ queryKey: jobQueryKey("abc"), exact: true });
     await waitFor(() => expect(release).toBeDefined());
 
     await confirmCancel();
@@ -257,7 +258,7 @@ describe("Cancelling a job", () => {
     expect(screen.getByText("Cancelled", { selector: ".insp-chip" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     expect(screen.queryByRole("menuitem", { name: "Cancel job" })).toBeNull();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("parsing"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelled("parsing"));
   });
 
   it("says the job finished first when the cancel comes too late", async () => {

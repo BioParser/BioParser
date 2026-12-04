@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobList, JobStatus } from "../api/client";
+import { jobQueryKey, jobsQueryKey } from "../api/keys";
 import { DashboardPage } from "./DashboardPage";
 import { JobDetailPage } from "./JobDetailPage";
 
@@ -52,7 +53,7 @@ function stubLayout() {
     disconnect = vi.fn();
   }
   window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
-  // jsdom has no dialog methods. DeleteJob focuses Cancel; leave that alone.
+  // jsdom has no dialog methods. The dialog focuses Cancel; leave that alone.
   HTMLDialogElement.prototype.showModal = function showModal() {
     this.setAttribute("open", "");
   };
@@ -68,7 +69,7 @@ function renderPage(stored: JobList[number], listed: JobList = [stored]) {
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   clients.push(client);
-  client.setQueryData(["jobs", "", ""], listed);
+  client.setQueryData(jobsQueryKey("", ""), listed);
   const router = createMemoryRouter(
     [
       { path: "/", element: <DashboardPage /> },
@@ -134,7 +135,7 @@ describe("Deleting a job", () => {
     await openDelete();
 
     const cancel = await screen.findByRole("button", { name: "Cancel" });
-    expect(cancel.getAttribute("aria-describedby")).toBe("job-delete-question");
+    expect(cancel.getAttribute("aria-describedby")).toBe("job-confirm-question");
     expect(screen.getByText(/Delete this job\? It leaves the job lists\./)).toBeDefined();
     expect(deleteCalls(fetchMock)).toHaveLength(0);
   });
@@ -167,7 +168,7 @@ describe("Deleting a job", () => {
     // The cached list drops the job at once, before the list is loaded again.
     expect(screen.getByText("other.pdf")).toBeDefined();
     expect(screen.queryByText("abc.pdf")).toBeNull();
-    await waitFor(() => expect(client.getQueryData(["job", "abc"])).toBeUndefined());
+    await waitFor(() => expect(client.getQueryData(jobQueryKey("abc"))).toBeUndefined());
     expect(client.getQueryData(["results", "abc"])).toBeUndefined();
     // The job and its results were loaded once and not again after the delete.
     const reads = fetchMock.mock.calls.filter(
@@ -235,7 +236,7 @@ describe("Deleting a job", () => {
     // without unmounting the first job's controls in between.
     function renderTwoJobs() {
       const rendered = renderPage(job("done"), [job("done"), job("done", "def")]);
-      rendered.client.setQueryData(["job", "def"], job("done", "def"));
+      rendered.client.setQueryData(jobQueryKey("def"), job("done", "def"));
       return rendered;
     }
 
@@ -272,11 +273,11 @@ describe("Deleting a job", () => {
       expect(router.state.location.pathname).toBe("/jobs/def");
       expect(screen.queryByText(/Deleted the job/)).toBeNull();
       await waitFor(() =>
-        expect(client.getQueryData<JobList>(["jobs", "", ""])?.map((row) => row.job_id)).toEqual([
-          "def",
-        ]),
+        expect(
+          client.getQueryData<JobList>(jobsQueryKey("", ""))?.map((row) => row.job_id),
+        ).toEqual(["def"]),
       );
-      expect(client.getQueryData(["job", "def"])).toBeDefined();
+      expect(client.getQueryData(jobQueryKey("def"))).toBeDefined();
     });
   });
 });

@@ -14,33 +14,19 @@
   overflow-wrap: anywhere;
 }
 
-/* Delete job: the question in the job bar dialog. */
-.job-delete {
-  margin: var(--space-4) 0 0;
-}
-
-.job-delete-confirm {
-  margin-top: var(--space-4);
-  padding: var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-muted);
-}
-
-.job-delete-confirm p,
-.job-cancel-confirm p {
+/* The question and the two buttons inside a job dialog. */
+.job-confirm p {
   margin: 0;
 }
 
-.job-delete-confirm p + p,
-.job-cancel-confirm p + p {
+.job-confirm p + p {
   margin-top: var(--space-3);
 }
 
-.job-delete-actions,
-.job-cancel-actions {
+.job-confirm-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
 }
 
@@ -268,20 +254,6 @@
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   color: var(--color-text);
-}
-
-/* The question already sits on the dialog, so it drops its own box. */
-.insp-dialog .job-delete-confirm,
-.insp-dialog .job-cancel-confirm {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.insp-dialog .job-delete-actions,
-.insp-dialog .job-cancel-actions {
-  justify-content: flex-end;
 }
 
 .insp-dialog::backdrop {

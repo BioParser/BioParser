@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { type JobList, type JobStatusFullResponse, updateDocumentTitle } from "../api/client";
+import { jobKey, jobsKey } from "../api/keys";
 
 // The title field stands in for the job's heading. The menu opens it, and it closes itself.
 export function EditDocumentTitle({
@@ -26,9 +27,9 @@ export function EditDocumentTitle({
     onSuccess: async (document) => {
       // A poll started before the save must not put the old title back in the cache.
       await Promise.all([
-        queryClient.cancelQueries({ queryKey: ["jobs"] }),
+        queryClient.cancelQueries({ queryKey: jobsKey }),
         queryClient.cancelQueries({
-          queryKey: ["job"],
+          queryKey: jobKey,
           predicate: (query) =>
             (query.state.data as JobStatusFullResponse | undefined)?.document_checksum ===
             document.checksum,
@@ -38,22 +39,14 @@ export function EditDocumentTitle({
         stored.document_checksum === document.checksum
           ? { ...stored, title: document.title ?? null }
           : stored;
-      queryClient.setQueriesData<JobList>({ queryKey: ["jobs"] }, (jobs) =>
-        jobs?.some((item) => item.document_checksum === document.checksum)
-          ? jobs.map(update)
-          : undefined,
-      );
-      queryClient.setQueriesData<JobStatusFullResponse>({ queryKey: ["job"] }, (stored) =>
-        stored?.document_checksum === document.checksum ? update(stored) : undefined,
+      queryClient.setQueriesData<JobList>({ queryKey: jobsKey }, (jobs) => jobs?.map(update));
+      queryClient.setQueriesData<JobStatusFullResponse>({ queryKey: jobKey }, (stored) =>
+        stored ? update(stored) : stored,
       );
       // Refetch on returning to a dashboard, while showing the saved title immediately.
-      void queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "none" });
+      void queryClient.invalidateQueries({ queryKey: jobsKey, refetchType: "none" });
     },
   });
-
-  useEffect(() => {
-    if (saving.isError && saving.failureCount > 0) input.current?.focus();
-  }, [saving.isError, saving.failureCount]);
 
   function cancel() {
     if (saving.isPending) return;

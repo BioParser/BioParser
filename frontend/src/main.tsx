@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router";
 import { createQueryClient } from "./api/queryClient";
+import { destroyPdfsOnRemove } from "./pdf/usePdfDocument";
 import "./index.css";
 import { routes } from "./routes";
 
@@ -11,6 +12,7 @@ const router = createBrowserRouter(routes, {
   basename: import.meta.env.BASE_URL.replace(/\/$/, ""),
 });
 const queryClient = createQueryClient();
+destroyPdfsOnRemove(queryClient);
 
 const root = document.getElementById("root");
 if (root === null) {

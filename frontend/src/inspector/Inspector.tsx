@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { artifactQueryKey, retryArtifact } from "../api/artifacts";
 import type { Observation } from "../api/client";
 import {
   ApiError,
@@ -16,9 +15,10 @@ import {
   getParserArtifact,
   type JobStatusFullResponse,
 } from "../api/client";
+import { artifactQueryKey } from "../api/keys";
+import { retryArtifact } from "../api/queryClient";
 import { inspectorAccess } from "../job/access";
 import { usePdfDocument } from "../pdf/usePdfDocument";
-import { DetailSplit } from "./DetailSplit";
 import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
@@ -32,6 +32,7 @@ import {
 } from "./Overlays";
 import { ParseToggleBar } from "./ParseToggleBar";
 import { PdfViewer } from "./PdfViewer";
+import { SplitHandle } from "./SplitHandle";
 
 // The inspector pane: the PDF with its overlays, and the details under it.
 // Parse mode needs only the parser artifact, so it works while the job is still extracting.
@@ -42,6 +43,8 @@ export type Mode = "parse" | "evidence";
 // Order and Roles start on. Glyph boxes and table cells start off.
 const TOGGLES_KEY = "inspector.layers";
 const DETAIL_SPLIT_KEY = "inspector.detail-split";
+const DETAIL_SPLIT_MIN = 0.2;
+const DETAIL_SPLIT_MAX = 0.85;
 const DETAIL_SPLIT_DEFAULT = 0.5;
 
 // An ETS column whose own evidence may be absent, and the printed field that grounds it.
@@ -122,7 +125,7 @@ export function Inspector({
   useEffect(() => localStorage.setItem(TOGGLES_KEY, JSON.stringify(toggles)), [toggles]);
   const [viewShare, setViewShare] = useState(() => {
     const saved = Number(localStorage.getItem(DETAIL_SPLIT_KEY));
-    return saved >= 0.2 && saved <= 0.85 ? saved : DETAIL_SPLIT_DEFAULT;
+    return saved >= DETAIL_SPLIT_MIN && saved <= DETAIL_SPLIT_MAX ? saved : DETAIL_SPLIT_DEFAULT;
   });
   useEffect(() => localStorage.setItem(DETAIL_SPLIT_KEY, String(viewShare)), [viewShare]);
   const [picked, setPicked] = useState<Pick | null>(null);
@@ -311,7 +314,16 @@ export function Inspector({
             />
           ) : null}
         </PdfViewer>
-        <DetailSplit value={viewShare} onChange={setViewShare} />
+        <SplitHandle
+          value={viewShare}
+          onChange={setViewShare}
+          orientation="horizontal"
+          min={DETAIL_SPLIT_MIN}
+          max={DETAIL_SPLIT_MAX}
+          reset={DETAIL_SPLIT_DEFAULT}
+          label="Resize the PDF and the details"
+          className="insp-handle-row"
+        />
         <div className="insp-details">
           {mode === "parse" ? (
             <ParseDetails
