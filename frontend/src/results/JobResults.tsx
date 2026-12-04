@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ResultsTable, resultsError, rowCount } from "./ResultsTable";
 import { useJobResults } from "./useJobResults";
 import { flagsRow, parseWarnings } from "./warnings";
@@ -29,6 +29,21 @@ export function JobResults({
   // The observations whose fields are listed. Kept here, so hiding flagged rows and showing
   // them again does not close them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  // Open the selected row when the selection changes. A later collapse stays collapsed.
+  const [openedSelection, setOpenedSelection] = useState<number | null>(null);
+  if (selectedIndex !== openedSelection) {
+    setOpenedSelection(selectedIndex);
+    if (selectedIndex !== null) {
+      setExpanded((open) => {
+        if (open.has(selectedIndex)) {
+          return open;
+        }
+        const next = new Set(open);
+        next.add(selectedIndex);
+        return next;
+      });
+    }
+  }
   function toggleFields(observationIndex: number) {
     setExpanded((open) => {
       const next = new Set(open);
@@ -56,21 +71,6 @@ export function JobResults({
       root.style.setProperty("--field-label", `${Math.ceil(max)}px`);
     }
   }, [expanded, hideFlagged, results.data]);
-
-  // The selected row's list opens, and any list already open stays open.
-  useEffect(() => {
-    if (selectedIndex === null) {
-      return;
-    }
-    setExpanded((open) => {
-      if (open.has(selectedIndex)) {
-        return open;
-      }
-      const next = new Set(open);
-      next.add(selectedIndex);
-      return next;
-    });
-  }, [selectedIndex]);
 
   if (results.isPending) {
     return (
