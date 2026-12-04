@@ -112,8 +112,8 @@ export function Inspector({
   const [activeField, setActiveField] = useState<string | null>(null);
   // What the view should move to. Clearing a field does not change it, so the page stays put.
   const [focusRequest, setFocusRequest] = useState<{ field: string; key: string } | null>(null);
+  // A new row moves the view to its value. It does not change which pill is pressed.
   useEffect(() => {
-    setActiveField(null);
     setFocusRequest({ field: "verbatimTraitValue", key: `open-${jobId}-${observationIndex}` });
   }, [observationIndex, jobId]);
 
@@ -160,7 +160,7 @@ export function Inspector({
     if (focusField == null || resolved == null) {
       return;
     }
-    const token = `${observationIndex}:${focusField.tick}`;
+    const token = String(focusField.tick);
     if (appliedFocus.current === token) {
       return;
     }
@@ -179,7 +179,7 @@ export function Inspector({
     if (target.pageNumber !== shownRef.current) {
       onPage(target.pageNumber);
     }
-  }, [focusField, resolved, observationIndex, onPage]);
+  }, [focusField, resolved, onPage]);
 
   // Most picks only select. Legend chips can toggle off. Empty page clears.
   function activate(field: string, scroll = false, toggle = false) {
