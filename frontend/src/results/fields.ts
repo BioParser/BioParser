@@ -3,36 +3,6 @@ import { ETS_COLUMNS } from "./etsColumns";
 import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
 import { namedFields } from "./warnings";
 
-// The 19 row-level measurement and curator columns from docs/annotation.md (dataset
-// bibliographicCitation is stored once on the dataset and appended on CSV export).
-export const ANNOTATION_COLUMNS = [
-  "verbatimTraitName",
-  "scientificName",
-  "verbatimScientificName",
-  "verbatimTraitValue",
-  "verbatimTraitUnit",
-  "taxonRank",
-  "sex",
-  "lifeStage",
-  "measurementMethod",
-  "measurementRemarks",
-  "measurementDeterminedBy",
-  "statisticalMethod",
-  "individualCount",
-  "dispersion",
-  "measurementValue_min",
-  "measurementValue_max",
-  "measurementAccuracy",
-  "references",
-  "verbatimLocality",
-] as const satisfies readonly EtsColumn[];
-
-export type AnnotationColumn = (typeof ANNOTATION_COLUMNS)[number];
-export type RowEdits = Partial<Record<AnnotationColumn, string | null>>;
-
-const ANNOTATION_SET: ReadonlySet<EtsColumn> = new Set(ANNOTATION_COLUMNS);
-const REQUIRED_TEXT_COLUMNS: ReadonlySet<AnnotationColumn> = new Set(["verbatimTraitName"]);
-
 export type Field = {
   column: EtsColumn;
   label: string;
@@ -40,39 +10,7 @@ export type Field = {
   value: string | null;
   // The warning codes that name this column, in the row's order.
   codes: string[];
-  // True for the annotation.md row columns, which curators can edit in-browser before export.
-  editable: boolean;
 };
-
-export function isAnnotationColumn(column: EtsColumn): column is AnnotationColumn {
-  return ANNOTATION_SET.has(column);
-}
-
-export function normalizeEditedValue(column: AnnotationColumn, raw: string): string | null {
-  if (REQUIRED_TEXT_COLUMNS.has(column)) {
-    return raw;
-  }
-  return raw.trim() === "" ? null : raw;
-}
-
-export function applyRowEdits(row: EtsRow, edits: RowEdits | undefined): EtsRow {
-  if (edits === undefined) {
-    return row;
-  }
-  const updated: EtsRow = { ...row };
-  for (const column of ANNOTATION_COLUMNS) {
-    if (!(column in edits)) {
-      continue;
-    }
-    const next = edits[column];
-    if (column === "verbatimTraitName") {
-      updated[column] = next ?? "";
-    } else {
-      updated[column] = next ?? null;
-    }
-  }
-  return updated;
-}
 
 // The row's fields in ETS column order: a column with a value, and an empty column a warning
 // names. `warnings` is left out: each field shows the codes that name it, and otherCodes()
@@ -102,7 +40,6 @@ export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
         label: FIELD_LABELS[column],
         value,
         codes: named,
-        editable: ANNOTATION_SET.has(column),
       });
     }
   }

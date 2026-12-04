@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EtsRow } from "../api/client";
 import { ETS_COLUMNS } from "./etsColumns";
 import { FIELD_LABELS } from "./fieldLabels";
-import { applyRowEdits, otherCodes, rowFields } from "./fields";
+import { otherCodes, rowFields } from "./fields";
 
 function row(overrides: Partial<EtsRow> = {}): EtsRow {
   return {
@@ -42,11 +42,10 @@ describe("rowFields", () => {
       label: "Trait ID",
       value: "first",
       codes: [],
-      editable: false,
     });
   });
 
-  it("leaves out an empty column, including a blank annotation column", () => {
+  it("leaves out an empty column", () => {
     const fields = rowFields(
       row({ sex: null, lifeStage: "", habitat: " \n ", references: null }),
       [],
@@ -87,17 +86,6 @@ describe("rowFields", () => {
       "measurementID",
       "references",
     ]);
-  });
-
-  it("applies in-browser row edits cleanly", () => {
-    const updated = applyRowEdits(row(), {
-      measurementMethod: "calipers",
-      sex: "female",
-      verbatimScientificName: null,
-    });
-    expect(updated.measurementMethod).toBe("calipers");
-    expect(updated.sex).toBe("female");
-    expect(updated.verbatimScientificName).toBeNull();
   });
 });
 
