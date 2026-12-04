@@ -5,3 +5,4 @@
 frontend/package-lock.json linguist-generated=true
 frontend/openapi.json linguist-generated=true
 frontend/src/api/schema.d.ts linguist-generated=true
+frontend/mock/fixtures/*.json linguist-generated=true
