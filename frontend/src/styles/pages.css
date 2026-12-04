@@ -246,7 +246,6 @@
   font-weight: 600;
 }
 
-<<<<<<< HEAD
 /* The file is a PDF the API already has: its current name, and what a new title does. */
 .job-file-existing {
   flex-basis: 100%;
@@ -272,8 +271,6 @@
   min-width: 0;
 }
 
-=======
->>>>>>> a3939d15 (Put the inspector on the job page and retire the evidence view)
 .job-file-size,
 .job-file-status {
   color: var(--color-text-muted);
