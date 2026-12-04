@@ -153,8 +153,15 @@ export function Inspector({
   shownRef.current = shown;
 
   // A field picked in the results list. Its evidence opens, and the view moves to it.
+  // The URL setter is a new function on every page change, and this effect follows it.
+  // Remembering the click keeps a later page change from pulling the view back here.
+  const appliedFocus = useRef<string | null>(null);
   useEffect(() => {
     if (focusField == null || resolved == null) {
+      return;
+    }
+    const token = `${observationIndex}:${focusField.tick}`;
+    if (appliedFocus.current === token) {
       return;
     }
     const names = [focusField.field, FIELD_FALLBACK[focusField.field]].filter(
@@ -166,12 +173,13 @@ export function Inspector({
     if (target === undefined) {
       return;
     }
+    appliedFocus.current = token;
     setActiveField(target.field);
     setFocusRequest({ field: target.field, key: `row-${focusField.tick}` });
     if (target.pageNumber !== shownRef.current) {
       onPage(target.pageNumber);
     }
-  }, [focusField, resolved, onPage]);
+  }, [focusField, resolved, observationIndex, onPage]);
 
   // Most picks only select. Legend chips can toggle off. Empty page clears.
   function activate(field: string, scroll = false, toggle = false) {

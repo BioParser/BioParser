@@ -1,12 +1,36 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JobStatusFullResponse } from "../api/client";
 import { Inspector } from "./Inspector";
+
+const openPdf = vi.hoisted(() => vi.fn());
+vi.mock("../pdf/pdfjs", () => ({ openPdf }));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+function ChangingPage({ job }: { job: JobStatusFullResponse }) {
+  const [page, setPage] = useState<number | null>(null);
+  // A new function each render, as useSearchParams does when the page changes.
+  const onPage = (next: number) => setPage(next);
+  return (
+    <Inspector
+      jobId="job-1"
+      job={job}
+      mode="evidence"
+      onMode={() => {}}
+      observationIndex={0}
+      page={page}
+      onPage={onPage}
+      onCollapse={() => {}}
+      focusField={{ field: "verbatimTraitName", tick: 1 }}
+    />
+  );
+}
 
 function renderInspector() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -43,5 +67,99 @@ describe("Inspector", () => {
     expect(await screen.findByText("This PDF is not parsed yet.")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Evidence" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("tab", { name: "Parse" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("stays on a cited page after a results field opened a different one", async () => {
+    openPdf.mockResolvedValue({
+      numPages: 2,
+      getPage: async () => ({
+        getViewport: () => ({ width: 100, height: 200 }),
+        render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+      }),
+      loadingTask: { destroy: () => {} },
+    });
+    window.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const checksum = "a".repeat(64);
+    const block = (id: string, text: string) => ({
+      block_id: id,
+      order: 0,
+      kind: "text",
+      role: "body",
+      bbox: { x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.3 },
+      content: { type: "text", text },
+    });
+    const job = {
+      job_id: "job-1",
+      status: "done",
+      display_name: "study.pdf",
+      parser: "mineru",
+      extractor: "default",
+      created_at: "2026-11-10T10:00:00Z",
+      document_checksum: checksum,
+      waiting_for: null,
+      waiting_since: null,
+    } as JobStatusFullResponse;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.endsWith("/artifacts/parser")) {
+          return Response.json({
+            schema_version: "2",
+            pages: [
+              { page_number: 1, width: 100, height: 200, blocks: [block("name", "mass")] },
+              { page_number: 2, width: 100, height: 200, blocks: [block("value", "12")] },
+            ],
+          });
+        }
+        if (path.endsWith("/artifacts/extraction")) {
+          return Response.json({
+            observations: [
+              {
+                verbatimTraitName: {
+                  kind: "citation",
+                  text: "mass",
+                  evidence: [{ block_id: "name", start: 0, end: 4 }],
+                },
+                verbatimTraitValue: {
+                  kind: "citation",
+                  text: "12",
+                  evidence: [{ block_id: "value", start: 0, end: 2 }],
+                },
+              },
+            ],
+          });
+        }
+        if (path.endsWith("/file")) return new Response(new Uint8Array([37, 80, 68, 70]));
+        return Response.json(job);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ChangingPage job={job} />
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("button", { name: /Verbatim trait name/ });
+    await waitFor(() => {
+      expect((screen.getByRole("textbox", { name: "Page number" }) as HTMLInputElement).value).toBe(
+        "1",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "2" }));
+    expect((screen.getByRole("textbox", { name: "Page number" }) as HTMLInputElement).value).toBe(
+      "2",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Verbatim trait value/ }));
+    expect(
+      screen.getByRole("button", { name: /Verbatim trait value/ }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect((screen.getByRole("textbox", { name: "Page number" }) as HTMLInputElement).value).toBe(
+      "2",
+    );
   });
 });
