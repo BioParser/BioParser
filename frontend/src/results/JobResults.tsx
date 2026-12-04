@@ -3,9 +3,8 @@ import { ResultsTable, resultsError, rowCount } from "./ResultsTable";
 import { useJobResults } from "./useJobResults";
 import { flagsRow, parseWarnings } from "./warnings";
 
-interface JobResultsProps {
+type JobResultsProps = {
   jobId: string;
-  displayName: string | null;
   // The observation whose evidence is open, from 0, or null.
   selectedIndex: number | null;
   onSelect: (observationIndex: number) => void;
@@ -13,13 +12,12 @@ interface JobResultsProps {
   onField?: (observationIndex: number, column: string) => void;
   // Whether the inspector is open. The job bar owns the button and the downloads.
   inspectorOpen?: boolean;
-}
+};
 
 // A done job's observations: one table row per ETS row, the warnings of each. Downloads live
 // in the job bar.
 export function JobResults({
   jobId,
-  displayName: _displayName,
   selectedIndex,
   onSelect,
   onField,

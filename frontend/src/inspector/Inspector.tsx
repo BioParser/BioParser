@@ -8,6 +8,7 @@ import {
   getParserArtifact,
   type JobStatusFullResponse,
 } from "../api/client";
+import { inspectorAccess } from "../job/access";
 import { usePdfDocument } from "../pdf/usePdfDocument";
 import { DetailSplit } from "./DetailSplit";
 import { ParseDetails } from "./details/ParseDetails";
@@ -36,13 +37,11 @@ const DETAIL_SPLIT_KEY = "inspector.detail-split";
 const DETAIL_SPLIT_DEFAULT = 0.5;
 
 // An ETS column whose own evidence may be absent, and the printed field that grounds it.
+// Class and the measurement bounds are renamed in resolveObservation, so they are not here.
 const FIELD_FALLBACK: Record<string, string> = {
   scientificName: "verbatimScientificName",
   traitValue: "verbatimTraitValue",
   traitUnit: "verbatimTraitUnit",
-  class: "taxonClass",
-  measurementValue_min: "measurementValueMin",
-  measurementValue_max: "measurementValueMax",
 };
 
 function loadToggles(): ParseToggles {
@@ -54,7 +53,7 @@ function loadToggles(): ParseToggles {
   }
 }
 
-interface InspectorProps {
+type InspectorProps = {
   jobId: string;
   job: JobStatusFullResponse | undefined;
   mode: Mode;
@@ -68,7 +67,7 @@ interface InspectorProps {
   // A field chosen from the results list. `tick` changes on every click, so the same field
   // moves the view again.
   focusField?: { field: string; tick: number } | null;
-}
+};
 
 export function Inspector({
   jobId,
@@ -82,17 +81,22 @@ export function Inspector({
   onCollapse,
   focusField,
 }: InspectorProps) {
+  // Ask only once the job has reached the stage that stores the artifact. A 409 is not
+  // retried, so a query started too early would stay empty after the job moved on.
+  const access = inspectorAccess(job);
   const parser = useQuery({
     queryKey: artifactQueryKey("parser", jobId),
     queryFn: ({ signal }) => getParserArtifact(jobId, signal),
     staleTime: Number.POSITIVE_INFINITY,
     retry: retryArtifact,
+    enabled: access !== "none",
   });
   const extraction = useQuery({
     queryKey: artifactQueryKey("extraction", jobId),
     queryFn: ({ signal }) => getExtractionArtifact(jobId, signal),
     staleTime: Number.POSITIVE_INFINITY,
     retry: retryArtifact,
+    enabled: access === "full",
   });
   const pdf = usePdfDocument(jobId, parser.isSuccess);
 
@@ -213,26 +217,34 @@ export function Inspector({
       : null;
 
   let body: ReactNode;
-  if (parser.isPending) {
+  const notParsed = (
+    <div className="insp-waiting" role="status">
+      <p>
+        <b>This PDF is not parsed yet.</b>
+      </p>
+      <p>
+        The job is {job?.status ?? "not started"}. Open the inspector once the parser has stored its
+        result. Parse works while traits are still being extracted.
+      </p>
+    </div>
+  );
+  if (access === "none") {
+    body = notParsed;
+  } else if (parser.isPending) {
     body = <p role="status">Loading the parsed document…</p>;
   } else if (parser.isError) {
     const waiting = parser.error instanceof ApiError && parser.error.status === 409;
     body = waiting ? (
-      <div className="insp-waiting" role="status">
-        <p>
-          <b>This PDF is not parsed yet.</b>
-        </p>
-        <p>
-          The job is {job?.status ?? "not started"}. Open the inspector once the parser has stored
-          its result. Parse works while traits are still being extracted.
-        </p>
-      </div>
+      notParsed
     ) : (
       <p role="alert" className="evidence-error">
         {artifactError(parser.error, "parser")}
       </p>
     );
-  } else if (pdf.pdf.error !== null || pdf.checksum.error !== null) {
+  } else if (
+    pdf.pdf.data === undefined &&
+    (pdf.pdf.error !== null || pdf.checksum.error !== null)
+  ) {
     body = (
       <p role="alert" className="evidence-error">
         {documentError((pdf.pdf.error ?? pdf.checksum.error) as Error, pdf.checksum.error !== null)}

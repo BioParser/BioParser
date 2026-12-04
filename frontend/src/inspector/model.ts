@@ -1,4 +1,4 @@
-import type { Observation, ParserArtifact } from "../api/client";
+import type { Observation, ParserArtifact, TextRange } from "../api/client";
 import { ETS_COLUMNS } from "../results/etsColumns";
 import { type EtsColumn, FIELD_LABELS } from "../results/fieldLabels";
 import { boxesForRange } from "./glyphBoxes";
@@ -22,28 +22,24 @@ export function isTextBlock(block: Block): block is TextBlock {
 export function isTableBlock(block: Block): block is TableBlock {
   return block.content.type === "table";
 }
-export interface Box {
+export type Box = {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
+};
+
+// A cell range is a text range with a row and a column. The generated TextRange is that shape.
+export function isCellRange(
+  range: TextRange,
+): range is TextRange & { row: number; column: number } {
+  return range.row != null && range.column != null;
 }
 
-// An evidence range. A cell range names a table cell. The generated API types do not have it
-// yet (the backend has CellRange, the frontend schema is not regenerated).
-export interface Evidence {
-  block_id: string;
-  start: number;
-  end: number;
-  kind?: "cell";
-  row?: number;
-  column?: number;
-}
-
-export interface IndexedBlock {
+export type IndexedBlock = {
   block: Block;
   pageNumber: number;
-}
+};
 
 export function indexBlocks(artifact: Artifact): Map<string, IndexedBlock> {
   const blocks = new Map<string, IndexedBlock>();
@@ -90,28 +86,37 @@ export function roleLabel(block: Block): string {
   return ROLE_LABELS[block.role] ?? block.role;
 }
 
-export interface Target {
+export type Target = {
   field: string;
-  // The narrow printed token, or the wider passage an interpretation was read from.
+  // True when this box is the wider passage a value was read from, not the printed token.
   passage: boolean;
   blockId: string;
   pageNumber: number;
-  evidence: Evidence;
+  evidence: TextRange;
   text: string;
   boxes: Box[];
   quality: Quality;
-}
+};
 
-export interface Field {
+export type Field = {
   key: string;
   label: string;
-  passage: boolean;
-  // The value an interpretation read. A correction also keeps the printed token.
+  // The value read from the printed text. Absent when the printed token is the value.
   reading?: string;
-  printed?: string;
-}
+};
 
 const LABELS: Record<string, string> = FIELD_LABELS;
+
+// Observation stores these under their model names. The results table uses the ETS names.
+const COLUMN_OF = {
+  taxonClass: "class",
+  measurementValueMin: "measurementValue_min",
+  measurementValueMax: "measurementValue_max",
+} as const satisfies Partial<Record<keyof Observation, EtsColumn>>;
+
+function columnKey(key: string): string {
+  return key in COLUMN_OF ? COLUMN_OF[key as keyof typeof COLUMN_OF] : key;
+}
 
 export function fieldLabel(key: string): string {
   return LABELS[key as EtsColumn] ?? key;
@@ -134,18 +139,21 @@ export function fieldClass(key: string): string {
   }
 }
 
-interface Cited {
-  evidence: Evidence[];
+// One run of text drawn on the page. A passage is the wider text a value was read from.
+type Mark = {
+  evidence: TextRange[];
   text: string;
   passage: boolean;
-  reading?: string;
-  printed?: string;
-  // A correction's wider passage, drawn faintly behind the printed token.
-  passageEvidence?: Evidence[];
-}
+};
 
-// The citation a field holds: a citation, the narrow citation of a correction, or the passage
-// of an interpretation.
+// What one observation field cites. A citation is the printed token. An interpretation is a
+// reading of a passage. A correction keeps both, and the passage is drawn behind the token.
+type Cited = {
+  marks: Mark[];
+  reading?: string;
+  corrected: boolean;
+};
+
 function citedBy(value: unknown): Cited | null {
   if (typeof value !== "object" || value === null || !("kind" in value)) {
     return null;
@@ -154,30 +162,36 @@ function citedBy(value: unknown): Cited | null {
     kind: string;
     text?: string;
     value?: string;
-    evidence?: Evidence[];
-    citation?: { text: string; evidence: Evidence[] };
-    passage?: { text: string; evidence: Evidence[] };
-    interpretation?: { value: string; passage: { text: string; evidence: Evidence[] } };
+    evidence?: TextRange[];
+    citation?: { text: string; evidence: TextRange[] };
+    passage?: { text: string; evidence: TextRange[] };
+    interpretation?: { value: string; passage: { text: string; evidence: TextRange[] } };
   };
   if (item.kind === "citation" && item.evidence) {
-    return { evidence: item.evidence, text: item.text ?? "", passage: false };
+    return {
+      marks: [{ evidence: item.evidence, text: item.text ?? "", passage: false }],
+      corrected: false,
+    };
   }
   if (item.kind === "correction" && item.citation && item.interpretation?.passage) {
     return {
-      evidence: item.citation.evidence,
-      text: item.citation.text,
-      passage: false,
+      marks: [
+        { evidence: item.citation.evidence, text: item.citation.text, passage: false },
+        {
+          evidence: item.interpretation.passage.evidence,
+          text: item.interpretation.passage.text,
+          passage: true,
+        },
+      ],
       reading: item.interpretation.value,
-      printed: item.citation.text,
-      passageEvidence: item.interpretation.passage.evidence,
+      corrected: true,
     };
   }
   if (item.kind === "interpretation" && item.passage) {
     return {
-      evidence: item.passage.evidence,
-      text: item.passage.text,
-      passage: true,
+      marks: [{ evidence: item.passage.evidence, text: item.passage.text, passage: true }],
       reading: item.value,
+      corrected: false,
     };
   }
   return null;
@@ -196,29 +210,27 @@ export function resolveObservation(
     if (cited === null) {
       continue;
     }
+    const column = columnKey(key);
     fields.push({
-      key,
-      label: cited.printed ? `${fieldLabel(key)} (corrected)` : fieldLabel(key),
-      passage: cited.passage,
+      key: column,
+      label: cited.corrected ? `${fieldLabel(column)} (corrected)` : fieldLabel(column),
       reading: cited.reading,
-      printed: cited.printed,
     });
-    const spans = [
-      ...cited.evidence.map((evidence) => ({ evidence, passage: cited.passage })),
-      ...(cited.passageEvidence ?? []).map((evidence) => ({ evidence, passage: true })),
-    ];
+    const spans = cited.marks.flatMap((mark) =>
+      mark.evidence.map((evidence) => ({ evidence, passage: mark.passage, text: mark.text })),
+    );
     for (const span of spans) {
       const found = blocks.get(span.evidence.block_id);
       if (found === undefined) {
         continue;
       }
       targets.push({
-        field: key,
+        field: column,
         passage: span.passage,
         blockId: span.evidence.block_id,
         pageNumber: found.pageNumber,
         evidence: span.evidence,
-        text: sliceOf(found.block, span.evidence) ?? cited.text,
+        text: sliceOf(found.block, span.evidence) ?? span.text,
         ...placeOnPage(found.block, span.evidence),
       });
     }
@@ -231,26 +243,26 @@ export function resolveObservation(
 }
 
 function etsRank(key: string): number {
-  const index = ETS_COLUMNS.indexOf(key as EtsColumn);
+  const index = ETS_COLUMNS.indexOf(columnKey(key) as EtsColumn);
   return index === -1 ? ETS_COLUMNS.length : index;
 }
 
 // Indexes are code points, like the artifact's ranges.
-export function sliceOf(block: Block, evidence: Evidence): string | null {
+export function sliceOf(block: Block, evidence: TextRange): string | null {
   const text = textOf(block, evidence);
   return text === null ? null : Array.from(text).slice(evidence.start, evidence.end).join("");
 }
 
-function textOf(block: Block, evidence: Evidence): string | null {
-  if (evidence.kind === "cell") {
-    return cellOf(block, evidence.row ?? -1, evidence.column ?? -1)?.text ?? null;
+function textOf(block: Block, evidence: TextRange): string | null {
+  if (isCellRange(evidence)) {
+    return cellOf(block, evidence.row, evidence.column)?.text ?? null;
   }
   return block.content.type === "text" ? block.content.text : null;
 }
 
-function placeOnPage(block: Block, evidence: Evidence): { boxes: Box[]; quality: Quality } {
-  if (evidence.kind === "cell") {
-    const cell = cellOf(block, evidence.row ?? -1, evidence.column ?? -1);
+function placeOnPage(block: Block, evidence: TextRange): { boxes: Box[]; quality: Quality } {
+  if (isCellRange(evidence)) {
+    const cell = cellOf(block, evidence.row, evidence.column);
     const glyphs = boxesForRange(cell?.lines ?? [], evidence.start, evidence.end);
     if (glyphs.length > 0) {
       return { boxes: glyphs, quality: "glyph" };

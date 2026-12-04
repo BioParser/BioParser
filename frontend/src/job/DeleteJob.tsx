@@ -104,7 +104,7 @@ export function DeleteJob({
       {removal.isError && (
         <p role="alert">
           {removal.error instanceof ApiError && removal.error.code === "job_not_finished"
-            ? "Only a done or failed job can be deleted."
+            ? "Only a done, failed or cancelled job can be deleted."
             : "The job could not be deleted. Try again."}
         </p>
       )}

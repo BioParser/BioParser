@@ -1,5 +1,6 @@
 import type { JobStatusFullResponse } from "../api/client";
 import { ApiError } from "../api/client";
+import { inspectorAccess } from "../job/access";
 import { EvidenceDetails } from "./details/EvidenceDetails";
 import { artifactError } from "./messages";
 import type { indexBlocks, resolveObservation } from "./model";
@@ -28,6 +29,19 @@ export function EvidencePanel({
   // `toggle` is true only for the colored legend chips.
   onActive: (field: string, toggle?: boolean) => void;
 }) {
+  if (inspectorAccess(job) !== "full") {
+    return (
+      <div className="insp-waiting" role="status">
+        <p>
+          <b>No observations yet.</b>
+        </p>
+        <p>
+          The job is {job?.status ?? "not finished"}. Observations appear here when extraction
+          finishes. The Parse tab works now.
+        </p>
+      </div>
+    );
+  }
   if (extractionState.isPending) {
     return <p role="status">Loading the observations…</p>;
   }

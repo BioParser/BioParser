@@ -11,18 +11,22 @@ const STAGE_WHEN: Record<FailedStage, string> = {
   extracting: "while traits were being extracted",
 };
 
+export function stageWhen(stage: FailedStage): string {
+  return STAGE_WHEN[stage];
+}
+
 export function failureMessage(stage: FailedStage, code: FailureCode): string {
   if (code === "deferral_expired") {
-    return `A service the job needs did not answer for an hour ${STAGE_WHEN[stage]}.`;
+    return `A service the job needs did not answer for an hour ${stageWhen(stage)}.`;
   }
   if (code === "retries_exhausted") {
-    return `The job was tried until its attempt limit ${STAGE_WHEN[stage]}.`;
+    return `The job was tried until its attempt limit ${stageWhen(stage)}.`;
   }
   if (code === "timeout") {
-    return `The job took too long ${STAGE_WHEN[stage]}.`;
+    return `The job took too long ${stageWhen(stage)}.`;
   }
   if (code === "internal_error") {
-    return `An unexpected error stopped the job ${STAGE_WHEN[stage]}.`;
+    return `An unexpected error stopped the job ${stageWhen(stage)}.`;
   }
   if (code === "invalid_pdf") return "The file could not be read as a valid PDF.";
   if (code === "parse_failed") return "The PDF could not be parsed.";

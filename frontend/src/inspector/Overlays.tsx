@@ -4,13 +4,13 @@ import { outlineStyle } from "./outline";
 
 // What is drawn over the PDF page, in percentages of the page.
 
-export interface ParseToggles {
+export type ParseToggles = {
   blocks: boolean;
   glyphs: boolean;
   cells: boolean;
   order: boolean;
   labels: boolean;
-}
+};
 
 export const DEFAULT_TOGGLES: ParseToggles = {
   blocks: true,
@@ -20,10 +20,10 @@ export const DEFAULT_TOGGLES: ParseToggles = {
   labels: true,
 };
 
-export interface Pick {
+export type Pick = {
   blockId: string;
   cell: { row: number; column: number } | null;
-}
+};
 
 function area(box: Box): number {
   return (box.x1 - box.x0) * (box.y1 - box.y0);

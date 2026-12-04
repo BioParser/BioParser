@@ -1,18 +1,11 @@
 import type { JobStatusFullResponse } from "../api/client";
 import { JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
 import { STAGES } from "./access";
-import { failureMessage } from "./failure";
+import { failureMessage, stageWhen } from "./failure";
 
 function time(value: string): string {
   return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
-
-const CANCELLED_WHEN = {
-  queued: "while the job was queued",
-  parsing: "while the PDF was being parsed",
-  parsed: "while the job was waiting to be extracted",
-  extracting: "while traits were being extracted",
-} as const;
 
 // Five segments. The words are for screen readers and the caption, so the bar can stay thin.
 export function JobSteps({ job }: { job: JobStatusFullResponse }) {
@@ -53,7 +46,7 @@ export function JobSteps({ job }: { job: JobStatusFullResponse }) {
       </ol>
       {cancelled && (
         <p className="insp-steps-caption">
-          The job was cancelled {CANCELLED_WHEN[job.cancelled_stage]}.
+          The job was cancelled {stageWhen(job.cancelled_stage)}.
         </p>
       )}
       <p className="insp-steps-caption">

@@ -7,13 +7,13 @@ import { otherCodes, rowFields } from "./fields";
 import { reportedText, taxonText } from "./format";
 import { Flag } from "./ResultMarks";
 
-interface Entry {
+type Entry = {
   row: EtsRow;
   index: number;
   codes: string[];
   // At least one code flags the row (see INFORMATIONAL in warnings.ts).
   flagged: boolean;
-}
+};
 
 // Trait shows one ETS column, so it has that column's label. Taxon and Reported value each
 // combine several columns (see format.ts), so they keep names of their own.

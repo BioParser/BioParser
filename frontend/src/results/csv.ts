@@ -14,10 +14,10 @@ export function csvField(value: string | boolean | null | undefined): string {
   return NEEDS_QUOTES.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-export interface CsvDatasetMetadata {
+export type CsvDatasetMetadata = {
   bibliographicCitation: string;
   author: string;
-}
+};
 
 export const CSV_DATASET_COLUMNS = ["bibliographicCitation", "author"] as const;
 export const CSV_COLUMNS = [...ETS_COLUMNS, ...CSV_DATASET_COLUMNS] as const;

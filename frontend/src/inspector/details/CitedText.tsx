@@ -1,4 +1,4 @@
-import { type Field, fieldClass, piecesOf, type Target } from "../model";
+import { type Field, fieldClass, isCellRange, piecesOf, type Target } from "../model";
 
 const CONTEXT = 90;
 
@@ -20,7 +20,7 @@ export function CitedText({
   onActive: (field: string) => void;
 }) {
   const ranges = targets
-    .filter((target) => target.evidence.kind !== "cell")
+    .filter((target) => !isCellRange(target.evidence))
     .map((target) => ({
       start: target.evidence.start,
       end: target.evidence.end,
