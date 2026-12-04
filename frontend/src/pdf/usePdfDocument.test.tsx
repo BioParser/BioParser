@@ -3,9 +3,9 @@ import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { ApiError } from "../api/client";
+import { pdfQueryKey } from "../api/keys";
 import { shouldRetry } from "../api/queryClient";
-import { destroyPdfsOnRemove, pdfQueryKey } from "./cache";
-import { retryDocument, usePdfDocument } from "./usePdfDocument";
+import { destroyPdfsOnRemove, retryDocument, usePdfDocument } from "./usePdfDocument";
 
 // pdf.js needs a real browser; these tests check what is fetched and when.
 const openPdf = vi.hoisted(() => vi.fn());

@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError, getReadiness, type JobList, type JobStatus, listJobs } from "../api/client";
+import { jobsQueryKey, readinessQueryKey } from "../api/keys";
 import { shouldRetry } from "../api/queryClient";
-import type { DeletedJobState } from "../job/DeleteJob";
+import type { DeletedJobState } from "../job/DeleteDialog";
 import {
   isFinished,
   JOB_STATUS_LABELS,
@@ -74,7 +75,7 @@ export function DashboardPage() {
   const parser = params.get("parser") ?? "";
   const requestedPage = Number(params.get("page") ?? 1);
   const jobs = useQuery({
-    queryKey: ["jobs", apiStatus, parser],
+    queryKey: jobsQueryKey(apiStatus, parser),
     queryFn: ({ signal }) => listJobs(apiStatus, parser, signal),
     enabled: !invalidStatus,
     retry: false,
@@ -86,7 +87,7 @@ export function DashboardPage() {
     },
   });
   const readiness = useQuery({
-    queryKey: ["readiness"],
+    queryKey: readinessQueryKey(),
     queryFn: ({ signal }) => getReadiness(signal),
     retry: false,
     refetchOnWindowFocus: false,

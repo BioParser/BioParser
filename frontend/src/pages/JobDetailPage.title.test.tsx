@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobList, JobStatusFullResponse } from "../api/client";
-import { jobQueryKey } from "../job/query";
+import { jobQueryKey, jobsQueryKey } from "../api/keys";
 import { DashboardPage } from "./DashboardPage";
 import { JobDetailPage } from "./JobDetailPage";
 
@@ -75,8 +75,8 @@ function mount(
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   clients.push(client);
-  client.setQueryData(["jobs", "", ""], records);
-  client.setQueryData(["jobs", "done", "default"], [stored, peer]);
+  client.setQueryData(jobsQueryKey("", ""), records);
+  client.setQueryData(jobsQueryKey("done", "default"), [stored, peer]);
   client.setQueryData(jobQueryKey("peer"), peer);
   client.setQueryData(jobQueryKey("other"), other);
   const router = createMemoryRouter(
@@ -154,7 +154,7 @@ describe("Editing a document title", () => {
       "Other PDF",
     );
     expect(
-      client.getQueryData<JobList>(["jobs", "done", "default"])?.map((job) => job.title),
+      client.getQueryData<JobList>(jobsQueryKey("done", "default"))?.map((job) => job.title),
     ).toEqual(["Darwin's paper", "Darwin's paper"]);
     await act(() => router.navigate("/"));
     expect(screen.getAllByRole("link", { name: "Darwin's paper" })).toHaveLength(2);

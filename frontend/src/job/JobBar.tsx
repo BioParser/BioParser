@@ -3,7 +3,7 @@ import type { JobStatusFullResponse } from "../api/client";
 import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
 import { EditDocumentTitle } from "../pages/EditDocumentTitle";
 import { inspectorAccess } from "./access";
-import { CancelDialog } from "./CancelJob";
+import { CancelDialog } from "./CancelDialog";
 import { DeleteDialog } from "./DeleteDialog";
 import { DownloadIcon, DownloadMenu } from "./DownloadMenu";
 import { JobSteps } from "./JobSteps";

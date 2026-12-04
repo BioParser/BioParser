@@ -1,7 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-  type KeyboardEvent,
-  type PointerEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -11,14 +9,17 @@ import {
 } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ApiError, getJob } from "../api/client";
+import { jobQueryKey } from "../api/keys";
 import { Inspector, type Mode } from "../inspector/Inspector";
+import { SplitHandle } from "../inspector/SplitHandle";
 import { inspectorAccess } from "../job/access";
 import { JobBar } from "../job/JobBar";
-import { jobQueryKey } from "../job/query";
 import { isFinished } from "../jobStatus";
 import { JobResults } from "../results/JobResults";
 
 const SPLIT_KEY = "inspector.split";
+const SPLIT_MIN = 0.25;
+const SPLIT_MAX = 0.75;
 const SPLIT_DEFAULT = 0.5;
 const WIDE_QUERY = "(min-width: 60rem)";
 // Wide enough for Download, Inspector and More actions on one row, with the card padding.
@@ -128,7 +129,7 @@ export function JobDetailPage() {
 
   const [split, setSplit] = useState(() => {
     const saved = Number(localStorage.getItem(SPLIT_KEY));
-    return saved >= 0.25 && saved <= 0.75 ? saved : SPLIT_DEFAULT;
+    return saved >= SPLIT_MIN && saved <= SPLIT_MAX ? saved : SPLIT_DEFAULT;
   });
   useEffect(() => localStorage.setItem(SPLIT_KEY, String(split)), [split]);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -284,7 +285,18 @@ export function JobDetailPage() {
               </section>
             ) : null}
           </div>
-          {open && wide && <Splitter value={split} onChange={setSplit} containerRef={gridRef} />}
+          {open && wide && (
+            <SplitHandle
+              value={split}
+              onChange={setSplit}
+              orientation="vertical"
+              min={SPLIT_MIN}
+              max={SPLIT_MAX}
+              reset={SPLIT_DEFAULT}
+              label="Resize the table and the inspector"
+              className="insp-handle"
+            />
+          )}
           {open && (
             <aside className="insp-right">
               <Inspector
@@ -305,59 +317,5 @@ export function JobDetailPage() {
         </div>
       )}
     </div>
-  );
-}
-
-// A drag handle between the panes. Arrow keys move it too, Home and End go to the limits.
-function Splitter({
-  value,
-  onChange,
-  containerRef,
-}: {
-  value: number;
-  onChange: (value: number) => void;
-  containerRef: React.RefObject<HTMLDivElement | null>;
-}) {
-  const dragging = useRef(false);
-  const clamp = (next: number) => Math.min(0.75, Math.max(0.25, next));
-  function move(event: PointerEvent<HTMLDivElement>) {
-    const container = containerRef.current;
-    if (!dragging.current || container === null) {
-      return;
-    }
-    const rect = container.getBoundingClientRect();
-    onChange(clamp((event.clientX - rect.left) / rect.width));
-  }
-  function key(event: KeyboardEvent<HTMLDivElement>) {
-    const step = event.shiftKey ? 0.1 : 0.02;
-    if (event.key === "ArrowLeft") onChange(clamp(value - step));
-    else if (event.key === "ArrowRight") onChange(clamp(value + step));
-    else if (event.key === "Home") onChange(0.25);
-    else if (event.key === "End") onChange(0.75);
-    else return;
-    event.preventDefault();
-  }
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a window splitter is a separator that takes focus
-    <div
-      role="separator"
-      tabIndex={0}
-      aria-orientation="vertical"
-      aria-label="Resize the table and the inspector"
-      aria-valuemin={25}
-      aria-valuemax={75}
-      aria-valuenow={Math.round(value * 100)}
-      className="insp-handle"
-      onPointerDown={(event) => {
-        dragging.current = true;
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={move}
-      onPointerUp={() => {
-        dragging.current = false;
-      }}
-      onKeyDown={key}
-      onDoubleClick={() => onChange(SPLIT_DEFAULT)}
-    />
   );
 }
