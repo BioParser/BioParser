@@ -696,8 +696,15 @@
   margin: 0 0 var(--space-1);
 }
 
-.insp-title .job-id {
+.job-id {
   margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.job-id code {
+  color: var(--color-text);
 }
 
 .insp-details-body {

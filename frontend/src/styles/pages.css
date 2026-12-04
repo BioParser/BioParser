@@ -246,6 +246,7 @@
   font-weight: 600;
 }
 
+<<<<<<< HEAD
 /* The file is a PDF the API already has: its current name, and what a new title does. */
 .job-file-existing {
   flex-basis: 100%;
@@ -256,6 +257,8 @@
   overflow-wrap: anywhere;
 }
 
+=======
+>>>>>>> 7b94b435 (Keep the job page styles with their features)
 .job-file-title {
   display: flex;
   flex-direction: column;
@@ -444,18 +447,4 @@
   .dashboard-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-.job-id {
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
-.job-id code {
-  color: var(--color-text);
-}
-
-.job-section {
-  margin-top: var(--space-4);
 }
