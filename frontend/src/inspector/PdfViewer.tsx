@@ -22,7 +22,7 @@ const MIN_SCALE = 0.25;
 const MAX_SCALE = 6;
 const MAX_PIXEL_RATIO = 2;
 
-interface PdfViewerProps {
+type PdfViewerProps = {
   pdf: PDFDocumentProxy;
   page: number;
   onPage: (page: number) => void;
@@ -33,7 +33,7 @@ interface PdfViewerProps {
   // A click on the page that hit nothing: drop the current selection.
   onClear?: () => void;
   children?: ReactNode;
-}
+};
 
 // Where the page frame starts inside the scrolled content. offsetLeft and offsetTop are not
 // that: the scroller is not the frame's offset parent, so they count the toolbar above it too.

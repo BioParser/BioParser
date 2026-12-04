@@ -1,4 +1,4 @@
-import { fieldClass, type TableBlock, type Target } from "../model";
+import { fieldClass, isCellRange, type TableBlock, type Target } from "../model";
 import { TableGrid } from "./TableGrid";
 
 export function CitedTable({
@@ -19,10 +19,10 @@ export function CitedTable({
   const highlight = new Map<string, string[]>();
   const cited = new Set<number>();
   for (const target of targets) {
-    if (target.evidence.kind === "cell") {
+    if (isCellRange(target.evidence)) {
       const key = `${target.evidence.row}:${target.evidence.column}`;
       highlight.set(key, [...(highlight.get(key) ?? []), target.field]);
-      cited.add(target.evidence.row ?? 0);
+      cited.add(target.evidence.row);
     }
   }
   const total = Math.max(0, ...block.content.cells.map((cell) => cell.row + 1));

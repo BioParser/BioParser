@@ -33,7 +33,7 @@ export type RowEdits = Partial<Record<AnnotationColumn, string | null>>;
 const ANNOTATION_SET: ReadonlySet<EtsColumn> = new Set(ANNOTATION_COLUMNS);
 const REQUIRED_TEXT_COLUMNS: ReadonlySet<AnnotationColumn> = new Set(["verbatimTraitName"]);
 
-export interface Field {
+export type Field = {
   column: EtsColumn;
   label: string;
   // The value as text, or null for an empty column.
@@ -42,7 +42,7 @@ export interface Field {
   codes: string[];
   // True for the annotation.md row columns, which curators can edit in-browser before export.
   editable: boolean;
-}
+};
 
 export function isAnnotationColumn(column: EtsColumn): column is AnnotationColumn {
   return ANNOTATION_SET.has(column);

@@ -161,7 +161,6 @@ describe("resolveObservation", () => {
     } as Block;
     const resolved = resolveObservation(
       valueObservation("12.5", {
-        kind: "cell",
         block_id: "b0",
         row: 1,
         column: 2,
@@ -190,10 +189,73 @@ describe("resolveObservation", () => {
     );
     expect(resolved.fields[0]).toMatchObject({
       key: "traitName",
-      passage: true,
       reading: "body_mass",
     });
     expect(resolved.targets[0]).toMatchObject({ passage: true });
+  });
+
+  it("keeps a correction's printed token and the passage behind it", () => {
+    const resolved = resolveObservation(
+      {
+        genus: {
+          kind: "correction",
+          citation: {
+            kind: "citation",
+            text: "marmoset",
+            evidence: [{ block_id: "b0", start: 0, end: 3 }],
+          },
+          interpretation: {
+            kind: "interpretation",
+            value: "Callithrix",
+            passage: {
+              kind: "citation",
+              text: "Mus musculus",
+              evidence: [{ block_id: "b0", start: 0, end: 12 }],
+            },
+          },
+        },
+      } as unknown as Observation,
+      indexBlocks(artifact),
+    );
+    expect(resolved.fields[0]).toMatchObject({
+      key: "genus",
+      label: "Genus (corrected)",
+      reading: "Callithrix",
+    });
+    expect(resolved.targets.map((target) => target.passage)).toEqual([false, true]);
+  });
+
+  it("maps class and the measurement bounds onto the ETS column names", () => {
+    const resolved = resolveObservation(
+      {
+        taxonClass: {
+          kind: "citation",
+          text: "Mammalia",
+          evidence: [{ block_id: "b0", start: 0, end: 3 }],
+        },
+        measurementValueMin: {
+          kind: "citation",
+          text: "1",
+          evidence: [{ block_id: "b0", start: 4, end: 5 }],
+        },
+        measurementValueMax: {
+          kind: "citation",
+          text: "2",
+          evidence: [{ block_id: "b0", start: 6, end: 7 }],
+        },
+      } as unknown as Observation,
+      indexBlocks(artifact),
+    );
+    expect(resolved.fields.map((field) => field.key)).toEqual([
+      "class",
+      "measurementValue_min",
+      "measurementValue_max",
+    ]);
+    expect(resolved.targets.map((target) => target.field)).toEqual([
+      "class",
+      "measurementValue_min",
+      "measurementValue_max",
+    ]);
   });
 });
 

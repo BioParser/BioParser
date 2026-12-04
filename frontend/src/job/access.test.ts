@@ -31,4 +31,13 @@ describe("inspectorAccess", () => {
     expect(inspectorAccess(job({ status: "failed", failed_stage: "parsing" }))).toBe("none");
     expect(inspectorAccess(job({ status: "failed", failed_stage: "queued" }))).toBe("none");
   });
+
+  it("keeps parse for a cancel that happened after the parse was stored", () => {
+    expect(inspectorAccess(job({ status: "cancelled", cancelled_stage: "parsed" }))).toBe("parse");
+    expect(inspectorAccess(job({ status: "cancelled", cancelled_stage: "extracting" }))).toBe(
+      "parse",
+    );
+    expect(inspectorAccess(job({ status: "cancelled", cancelled_stage: "parsing" }))).toBe("none");
+    expect(inspectorAccess(job({ status: "cancelled", cancelled_stage: "queued" }))).toBe("none");
+  });
 });

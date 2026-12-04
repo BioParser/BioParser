@@ -268,7 +268,7 @@ export function JobDetailPage() {
               key={jobId}
               job={job.data}
               jobId={jobId}
-              error={job.isError}
+              error={job.isError && job.data === undefined}
               inspectorOpen={open}
               onToggleInspector={onToggleInspector}
             />
@@ -277,7 +277,6 @@ export function JobDetailPage() {
                 <JobResults
                   key={jobId}
                   jobId={jobId}
-                  displayName={job.data.display_name}
                   selectedIndex={observationIndex}
                   onSelect={select}
                   onField={onResultField}
