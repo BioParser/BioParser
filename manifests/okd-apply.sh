@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+# Apply or diff BioParser OKD manifests for the course cluster (biogpt-ohtu-s2026).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MANIFESTS="${ROOT}/manifests"
+
+# This repo's OKD manifests target one namespace and Route host. Override namespace with -n if needed.
+DEFAULT_OKD_NAMESPACE="biogpt-ohtu-s2026"
+EXPECTED_ROUTE_HOST="bioparser-biogpt-ohtu-s2026.ext.okd-cs-test-0.k8s.cs.helsinki.fi"
+
+usage() {
+  cat <<EOF
+Usage: manifests/okd-apply.sh <command> [options]
+
+Commands:
+  validate   Local checks (no cluster). Fails if vLLM patch wiring is incomplete.
+  list       Print manifest paths for a phase (one per line).
+  diff       Run oc diff on the selected manifest set (exit 1 when cluster differs).
+  apply      Run oc apply on the selected manifest set.
+
+Options:
+  -n NAMESPACE   OKD project (default: OKD_NAMESPACE, else ${DEFAULT_OKD_NAMESPACE})
+  --only PHASE   config | storage | services | core | app | redis | route | vllm | all
+                 (default: all for diff/apply/list; validate ignores --only)
+  --wait         After apply, run oc rollout status for touched Deployments (10m timeout each)
+
+Phases apply in this order when --only all:
+  1. config      bioparser-configmap.yaml, vllm CPU patch ConfigMap
+  2. storage     PersistentVolumeClaims
+  3. services    Services and ImageStreams
+  4. core        postgres, all manifests/vllm/*.yaml, mineru Deployments
+  5. app         API and worker Deployments
+  6. redis       redis Deployment
+  7. route       api-route.yaml (course host for ${DEFAULT_OKD_NAMESPACE})
+
+Secrets are not applied by this script. See manifests/README.md.
+
+Examples:
+  ./manifests/okd-apply.sh validate
+  ./manifests/okd-apply.sh diff
+  ./manifests/okd-apply.sh apply --wait
+  ./manifests/okd-apply.sh apply --only vllm --wait
+EOF
+}
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
+}
+
+resolve_namespace() {
+  if [[ -n "${OPT_NAMESPACE:-}" ]]; then
+    echo "$OPT_NAMESPACE"
+    return
+  fi
+  if [[ -n "${OKD_NAMESPACE:-}" ]]; then
+    echo "$OKD_NAMESPACE"
+    return
+  fi
+  echo "$DEFAULT_OKD_NAMESPACE"
+}
+
+require_files() {
+  local path
+  for path in "$@"; do
+    [[ -f "$path" ]] || die "missing manifest $path"
+    printf '%s\n' "$path"
+  done
+}
+
+gather_vllm_yamls() {
+  local paths found=0
+  while IFS= read -r path; do
+    found=1
+    printf '%s\n' "$path"
+  done < <(find "$MANIFESTS/vllm" -maxdepth 1 -name '*.yaml' -print 2>/dev/null | LC_ALL=C sort)
+  [[ "$found" -eq 1 ]] || die "no YAML under manifests/vllm"
+}
+
+files_for_phase() {
+  local phase="$1"
+  case "$phase" in
+    config)
+      require_files \
+        "$MANIFESTS/bioparser-configmap.yaml" \
+        "$MANIFESTS/vllm/vllm-cpu-patch-configmap.yaml"
+      ;;
+    storage)
+      require_files \
+        "$MANIFESTS/artifact-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/postgres/postgres-data-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/redis/redis-data-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/vllm/vllm-persistentvolumeclaim.yaml"
+      ;;
+    services)
+      require_files \
+        "$MANIFESTS/api/api-imagestream.yaml" \
+        "$MANIFESTS/api/migrate-imagestream.yaml" \
+        "$MANIFESTS/mineru/mineru-imagestream.yaml" \
+        "$MANIFESTS/parser-worker/parser-worker-imagestream.yaml" \
+        "$MANIFESTS/extractor-worker/extractor-worker-imagestream.yaml" \
+        "$MANIFESTS/api/api-service.yaml" \
+        "$MANIFESTS/postgres/postgres-service.yaml" \
+        "$MANIFESTS/redis/redis-service.yaml" \
+        "$MANIFESTS/mineru/mineru-service.yaml" \
+        "$MANIFESTS/vllm/vllm-service.yaml"
+      ;;
+    vllm)
+      gather_vllm_yamls
+      ;;
+    core)
+      {
+        require_files \
+          "$MANIFESTS/postgres/postgres-deployment.yaml" \
+          "$MANIFESTS/mineru/mineru-deployment.yaml"
+        gather_vllm_yamls
+      } | LC_ALL=C sort -u
+      ;;
+    app)
+      require_files \
+        "$MANIFESTS/api/api-deployment.yaml" \
+        "$MANIFESTS/parser-worker/parser-worker-deployment.yaml" \
+        "$MANIFESTS/extractor-worker/extractor-worker-deployment.yaml"
+      ;;
+    redis)
+      require_files "$MANIFESTS/redis/redis-deployment.yaml"
+      ;;
+    route)
+      require_files "$MANIFESTS/api/api-route.yaml"
+      ;;
+    all)
+      {
+        files_for_phase config
+        files_for_phase storage
+        files_for_phase services
+        files_for_phase core
+        files_for_phase app
+        files_for_phase redis
+        files_for_phase route
+      } | awk 'NF && !seen[$0]++'
+      ;;
+    *)
+      die "unknown phase: $phase (use config|storage|services|core|app|redis|route|vllm|all)"
+      ;;
+  esac
+}
+
+collect_files() {
+  local phase="$1"
+  FILES=()
+  while IFS= read -r line; do
+    FILES+=("$line")
+  done < <(files_for_phase "$phase")
+  (( ${#FILES[@]} > 0 )) || die "no manifests for phase $phase"
+}
+
+validate_vllm_patch() {
+  local deploy="$MANIFESTS/vllm/vllm-deployment.yaml"
+  local cm="$MANIFESTS/vllm/vllm-cpu-patch-configmap.yaml"
+  [[ -f "$deploy" ]] || die "missing $deploy"
+  [[ -f "$cm" ]] || die "missing $cm"
+
+  grep -q 'mountPath: /etc/bioparser/vllm-cpu-patch' "$deploy" \
+    || die "vllm-deployment.yaml must mount the CPU patch directory"
+  grep -q 'name: vllm-cpu-patch' "$deploy" \
+    || die "vllm-deployment.yaml must reference ConfigMap vllm-cpu-patch"
+  grep -q 'verify-cpu-logprob-patch.py' "$deploy" \
+    || die "vllm-deployment.yaml must run verify-cpu-logprob-patch.py before vllm serve"
+  grep -q 'sitecustomize.py' "$cm" \
+    || die "vllm-cpu-patch ConfigMap must include sitecustomize.py"
+  grep -q 'verify-cpu-logprob-patch.py' "$cm" \
+    || die "vllm-cpu-patch ConfigMap must include verify-cpu-logprob-patch.py"
+
+  [[ "$(gather_vllm_yamls | head -1)" == "$MANIFESTS/vllm/vllm-cpu-patch-configmap.yaml" ]] \
+    || die "vllm-cpu-patch-configmap.yaml must sort before vllm-deployment.yaml under manifests/vllm/"
+}
+
+cmd_validate() {
+  validate_vllm_patch
+  echo "ok: manifest sanity checks passed"
+}
+
+preflight_cluster() {
+  local ns="$1"
+  local server
+  server="$(oc whoami --show-server 2>/dev/null || true)"
+  if [[ -n "$server" ]]; then
+    echo "cluster: $server (namespace=$ns)"
+  else
+    echo "cluster: $(oc config current-context) (namespace=$ns)"
+  fi
+  oc get secret bioparser-secret -n "$ns" >/dev/null \
+    || die "secret bioparser-secret not found in $ns (create it first; see manifests/README.md)"
+}
+
+guard_route_phase() {
+  local ns="$1"
+  if [[ "$ns" != "$DEFAULT_OKD_NAMESPACE" ]]; then
+    die "route phase targets host in manifests/api/api-route.yaml for ${DEFAULT_OKD_NAMESPACE}, not $ns"
+  fi
+  local host
+  host="$(awk '$1 == "host:" { print $2; exit }' "$MANIFESTS/api/api-route.yaml")"
+  if [[ "$host" != "$EXPECTED_ROUTE_HOST" ]]; then
+    echo "warning: api-route.yaml host is $host (script expects $EXPECTED_ROUTE_HOST); edit the file if this is intentional" >&2
+  fi
+  echo "route: will apply host=$host"
+}
+
+run_oc() {
+  local subcommand="$1"
+  shift
+  local ns="$1"
+  shift
+  local -a files=("$@")
+  (( ${#files[@]} > 0 )) || die "no manifest files selected for $subcommand"
+
+  local -a oc_args=(-n "$ns")
+  local file
+  for file in "${files[@]}"; do
+    oc_args+=(-f "$file")
+  done
+
+  if [[ "$subcommand" == diff ]]; then
+    oc diff "${oc_args[@]}" || {
+      local code=$?
+      [[ "$code" -eq 1 ]] && exit 1
+      exit "$code"
+    }
+  else
+    oc apply "${oc_args[@]}"
+  fi
+}
+
+deployments_in_files() {
+  local file
+  for file in "$@"; do
+    awk '
+      /^kind: Deployment$/ { want = 1; next }
+      want && /^  name: / { print $2; want = 0 }
+    ' "$file"
+  done
+}
+
+cmd_apply_wait() {
+  local ns="$1"
+  shift
+  local -a files=("$@")
+  local dep
+  while IFS= read -r dep; do
+    [[ -n "$dep" ]] || continue
+    echo "waiting for deployment/$dep"
+    oc rollout status -n "$ns" "deployment/$dep" --timeout=10m
+  done < <(deployments_in_files "${files[@]}" | LC_ALL=C sort -u)
+}
+
+restart_vllm_if_patched() {
+  local ns="$1"
+  shift
+  local -a files=("$@")
+  local file
+  for file in "${files[@]}"; do
+    case "$file" in
+      */vllm/*)
+        echo "restarting deployment/vllm-server (CPU patch ConfigMap changes need a new pod)"
+        oc rollout restart -n "$ns" deployment/vllm-server
+        if [[ "$OPT_WAIT" -eq 1 ]]; then
+          oc rollout status -n "$ns" deployment/vllm-server --timeout=10m
+        fi
+        return
+        ;;
+    esac
+  done
+}
+
+COMMAND=""
+OPT_NAMESPACE=""
+OPT_ONLY="all"
+OPT_WAIT=0
+FILES=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    validate | list | diff | apply)
+      COMMAND="$1"
+      shift
+      ;;
+    -n)
+      [[ $# -ge 2 ]] || die "-n needs a namespace"
+      OPT_NAMESPACE="$2"
+      shift 2
+      ;;
+    --only)
+      [[ $# -ge 2 ]] || die "--only needs a phase name"
+      OPT_ONLY="$2"
+      shift 2
+      ;;
+    --wait)
+      OPT_WAIT=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $1 (try --help)"
+      ;;
+  esac
+done
+
+[[ -n "$COMMAND" ]] || {
+  usage
+  exit 1
+}
+
+validate_vllm_patch
+collect_files "$OPT_ONLY"
+
+if [[ "$COMMAND" == validate ]]; then
+  cmd_validate
+  exit 0
+fi
+
+if [[ "$COMMAND" == list ]]; then
+  printf '%s\n' "${FILES[@]}"
+  exit 0
+fi
+
+require_cmd oc
+NS="$(resolve_namespace)"
+
+if [[ "$OPT_ONLY" == route || "$OPT_ONLY" == all ]]; then
+  guard_route_phase "$NS"
+fi
+
+preflight_cluster "$NS"
+
+if [[ "$COMMAND" == diff ]]; then
+  echo "diff namespace=$NS phase=$OPT_ONLY (${#FILES[@]} files)"
+  run_oc diff "$NS" "${FILES[@]}"
+  echo "diff complete (no differences, or diff shown above)"
+  exit 0
+fi
+
+echo "apply namespace=$NS phase=$OPT_ONLY (${#FILES[@]} files)"
+run_oc apply "$NS" "${FILES[@]}"
+restart_vllm_if_patched "$NS" "${FILES[@]}"
+if [[ "$OPT_WAIT" -eq 1 ]]; then
+  cmd_apply_wait "$NS" "${FILES[@]}"
+fi
+echo "apply complete"

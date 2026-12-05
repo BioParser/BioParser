@@ -73,12 +73,25 @@ _URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'`]+")
 _VARIABLE = re.compile(r"\$\(([A-Z_][A-Z0-9_]*)\)")
 
 
-def _objects(kind: str) -> list[dict[str, Any]]:
-    objects: list[Any] = []
+def _manifest_paths() -> Iterator[Path]:
     for path in sorted(MANIFESTS.rglob("*.yaml")):
         if path.name not in LOCAL_COPIES:
-            objects += yaml.safe_load_all(path.read_text(encoding="utf-8"))
-    return [item for item in objects if item and item["kind"] == kind]
+            yield path
+
+
+def _load_manifest(path: Path) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in yaml.safe_load_all(path.read_text(encoding="utf-8"))
+        if item
+    ]
+
+
+def _objects(kind: str) -> list[dict[str, Any]]:
+    objects: list[Any] = []
+    for path in _manifest_paths():
+        objects += _load_manifest(path)
+    return [item for item in objects if item["kind"] == kind]
 
 
 def _pods() -> dict[str, dict[str, Any]]:
@@ -92,9 +105,17 @@ def _containers() -> Iterator[tuple[tuple[str, str], dict[str, Any], dict[str, A
             yield (name, container["name"]), pod, container
 
 
+def _bioparser_configmap() -> dict[str, Any]:
+    matches = [
+        item for item in _objects("ConfigMap") if item["metadata"]["name"] == "bioparser-config"
+    ]
+    assert matches, "manifests/bioparser-configmap.yaml must define ConfigMap bioparser-config"
+    [config] = matches
+    return config
+
+
 def _config() -> dict[str, str]:
-    [config] = _objects("ConfigMap")
-    data: dict[str, str] = config["data"]
+    data: dict[str, str] = _bioparser_configmap()["data"]
     return data
 
 
@@ -232,11 +253,24 @@ def test_no_secret_is_in_an_environment_variable_or_a_command() -> None:
             assert _url_passwords(text) == [], key
 
 
-def test_the_configmap_and_git_hold_no_secret() -> None:
-    config = _config()
-    assert [key for key in config if _is_secret_name(key)] == []
-    assert [key for key, value in config.items() if _url_passwords(value)] == []
+def test_no_secret_kind_in_git() -> None:
     assert _objects("Secret") == []  # the Secret comes from files, not from Git
+
+
+def test_every_configmap_in_git_holds_no_secret() -> None:
+    for configmap in _objects("ConfigMap"):
+        name = configmap["metadata"]["name"]
+        data = configmap.get("data") or {}
+        assert [key for key in data if _is_secret_name(key)] == [], name
+        bad_values = [key for key, value in data.items() if _url_passwords(value)]
+        assert bad_values == [], (name, bad_values)
+
+
+def test_no_committed_manifest_string_holds_a_url_password() -> None:
+    for path in _manifest_paths():
+        for document in _load_manifest(path):
+            for text in _strings(document):
+                assert _url_passwords(text) == [], path.as_posix()
 
 
 def test_only_migrate_connects_to_postgres_as_the_superuser() -> None:

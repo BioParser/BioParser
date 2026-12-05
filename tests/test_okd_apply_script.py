@@ -1,0 +1,56 @@
+"""manifests/okd-apply.sh phase lists and local validate."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "manifests" / "okd-apply.sh"
+
+
+def _run(*args: str) -> subprocess.CompletedProcess[str]:
+    if shutil.which("bash") is None:
+        pytest.skip("bash not available")
+    return subprocess.run(
+        [str(SCRIPT), *args],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_validate_passes() -> None:
+    proc = _run("validate")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_all_phase_includes_route() -> None:
+    proc = _run("list", "--only", "all")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    lines = [line for line in proc.stdout.splitlines() if line]
+    assert lines
+    assert any("api-route.yaml" in line for line in lines)
+
+
+def test_vllm_list_orders_patch_configmap_before_deployment() -> None:
+    proc = _run("list", "--only", "vllm")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    lines = [line for line in proc.stdout.splitlines() if line]
+    patch_index = next(i for i, line in enumerate(lines) if "vllm-cpu-patch-configmap.yaml" in line)
+    deploy_index = next(i for i, line in enumerate(lines) if "vllm-deployment.yaml" in line)
+    assert patch_index < deploy_index
+
+
+def test_only_requires_an_argument() -> None:
+    proc = _run("apply", "--only")
+    assert proc.returncode != 0
+    assert "error:" in proc.stderr
+
+
+def test_default_namespace_in_help() -> None:
+    proc = _run("--help")
+    assert proc.returncode == 0
+    assert "biogpt-ohtu-s2026" in proc.stdout
