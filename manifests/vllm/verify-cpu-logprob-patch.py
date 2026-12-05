@@ -3,6 +3,7 @@
 Does not import vLLM or PyTorch (that would add ~10s+ on every pod start). The import hook
 in sitecustomize.py is checked on sys.meta_path; the first logprob request loads the module.
 """
+
 from __future__ import annotations
 
 import os
