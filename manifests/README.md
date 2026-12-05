@@ -4,19 +4,19 @@ This folder includes the OKD/Kubernetes manifests (configs) for running BioParse
 
 ## Apply and diff
 
-Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster. The script defaults to namespace `biogpt-ohtu-s2026`. It runs `oc diff` and `oc apply` on the committed manifests in a fixed order, checks that Secret `bioparser-secret` exists, and restarts Deployment `vllm-server` when vLLM manifests change. Set `OKD_NAMESPACE` when you use a different project.
+Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster. The script defaults to namespace `biogpt-ohtu-s2026`. It runs `oc diff` and `oc apply` on the committed manifests in a fixed order, checks that Secret `bioparser-secret` exists, and restarts Deployment `vllm-server` only when the CPU patch ConfigMap changes without a Deployment update in the same apply. Set `OKD_NAMESPACE` when you use a different project.
 
 ```sh
 ./manifests/okd-apply.sh validate
 ./manifests/okd-apply.sh diff
 ./manifests/okd-apply.sh apply --wait
-./manifests/okd-apply.sh list --only all
+./manifests/okd-apply.sh list
 ```
 
 - `validate` runs local manifest checks without contacting the cluster.
-- `list` prints which manifest files a phase would use. Example above.
+- `list` prints which manifest files would be used (whole set by default, or one `--only` phase).
 - `diff` runs `oc diff` on the same paths as `apply`. A non-zero exit code means the cluster differs.
-- `apply` runs `oc apply` on those paths. It does not create or rotate secrets. Default phase is `all`; see `okd-apply.sh --help` for others.
+- `apply` runs `oc apply` on those paths. It does not create or rotate secrets. See `okd-apply.sh --help` for `--only` phases.
 
 ```sh
 ./manifests/okd-apply.sh apply --only config
@@ -36,9 +36,7 @@ vLLM on CPU requires the patch ConfigMap and startup verification. See [vllm/REA
 ./manifests/okd-apply.sh apply --only config
 ```
 
-If you still have a local untracked `manifests/bioparser-configmap.yaml` from the old copy instructions, `git pull` may refuse with untracked working tree files would be overwritten. Compare your copy with this file in git, keep anything you still need elsewhere, delete the local file, then pull again.
-
-For another cluster, copy this file, set `metadata.namespace`, and apply the copy. Other manifests have no namespace in yaml: pass `-n <project>` to [okd-apply.sh](okd-apply.sh) or `oc apply -n <project> -f …`.
+Other manifests have no namespace in yaml: pass `-n <project>` to [okd-apply.sh](okd-apply.sh) or `oc apply -n <project> -f …` when you fork the course setup.
 
 The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files. `tests/test_manifest_secrets.py` checks this file.
 
@@ -213,4 +211,4 @@ oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.open
 ```
 
 ## Other variables that need to be manually set/changed
-If the public API hostname changes, edit `spec.host` in [api-route.yaml](/manifests/api/api-route.yaml) and `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh) together.
+If the public API hostname changes, edit `spec.host` in [api-route.yaml](api/api-route.yaml) and `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh) together.

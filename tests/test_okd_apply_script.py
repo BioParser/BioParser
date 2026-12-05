@@ -27,12 +27,18 @@ def test_validate_passes() -> None:
     assert proc.returncode == 0, proc.stderr + proc.stdout
 
 
-def test_all_phase_includes_route() -> None:
-    proc = _run("list", "--only", "all")
+def test_default_list_includes_route() -> None:
+    proc = _run("list")
     assert proc.returncode == 0, proc.stderr + proc.stdout
     lines = [line for line in proc.stdout.splitlines() if line]
     assert lines
     assert any("api-route.yaml" in line for line in lines)
+
+
+def test_all_phase_is_not_valid() -> None:
+    proc = _run("list", "--only", "all")
+    assert proc.returncode != 0
+    assert "error:" in proc.stderr
 
 
 def test_vllm_list_orders_patch_configmap_before_deployment() -> None:

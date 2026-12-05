@@ -21,11 +21,11 @@ Commands:
 
 Options:
   -n NAMESPACE   OKD project (default: OKD_NAMESPACE, else ${DEFAULT_OKD_NAMESPACE})
-  --only PHASE   config | storage | services | core | app | redis | route | vllm | all
-                 (default: all for diff/apply/list; validate ignores --only)
+  --only PHASE   config | storage | services | core | app | redis | route | vllm
+                 (default: every manifest below; validate ignores --only)
   --wait         After apply, run oc rollout status for touched Deployments (10m timeout each)
 
-Phases apply in this order when --only all:
+Phases apply in this order (default apply uses the full list):
   1. config      bioparser-configmap.yaml, vllm CPU patch ConfigMap
   2. storage     PersistentVolumeClaims
   3. services    Services and ImageStreams
@@ -133,30 +133,37 @@ files_for_phase() {
     route)
       require_files "$MANIFESTS/api/api-route.yaml"
       ;;
-    all)
-      {
-        files_for_phase config
-        files_for_phase storage
-        files_for_phase services
-        files_for_phase core
-        files_for_phase app
-        files_for_phase redis
-        files_for_phase route
-      } | awk 'NF && !seen[$0]++'
-      ;;
     *)
-      die "unknown phase: $phase (use config|storage|services|core|app|redis|route|vllm|all)"
+      die "unknown phase: $phase (use config|storage|services|core|app|redis|route|vllm)"
       ;;
   esac
 }
 
+files_default() {
+  {
+    files_for_phase config
+    files_for_phase storage
+    files_for_phase services
+    files_for_phase core
+    files_for_phase app
+    files_for_phase redis
+    files_for_phase route
+  } | awk 'NF && !seen[$0]++'
+}
+
 collect_files() {
-  local phase="$1"
+  local phase="${1:-}"
   FILES=()
-  while IFS= read -r line; do
-    FILES+=("$line")
-  done < <(files_for_phase "$phase")
-  (( ${#FILES[@]} > 0 )) || die "no manifests for phase $phase"
+  if [[ -z "$phase" ]]; then
+    while IFS= read -r line; do
+      FILES+=("$line")
+    done < <(files_default)
+  else
+    while IFS= read -r line; do
+      FILES+=("$line")
+    done < <(files_for_phase "$phase")
+  fi
+  (( ${#FILES[@]} > 0 )) || die "no manifests selected"
 }
 
 validate_vllm_patch() {
@@ -199,16 +206,20 @@ preflight_cluster() {
 }
 
 guard_route_phase() {
-  local ns="$1"
-  if [[ "$ns" != "$DEFAULT_OKD_NAMESPACE" ]]; then
-    die "route phase targets host in manifests/api/api-route.yaml for ${DEFAULT_OKD_NAMESPACE}, not $ns"
-  fi
   local host
   host="$(awk '$1 == "host:" { print $2; exit }' "$MANIFESTS/api/api-route.yaml")"
   if [[ "$host" != "$EXPECTED_ROUTE_HOST" ]]; then
     echo "warning: api-route.yaml host is $host (script expects $EXPECTED_ROUTE_HOST); edit the file if this is intentional" >&2
   fi
   echo "route: will apply host=$host"
+}
+
+selection_includes_route() {
+  local file
+  for file in "$@"; do
+    [[ "$file" == */api/api-route.yaml ]] && return 0
+  done
+  return 1
 }
 
 run_oc() {
@@ -231,8 +242,22 @@ run_oc() {
       [[ "$code" -eq 1 ]] && exit 1
       exit "$code"
     }
+    return
+  fi
+
+  if [[ "$subcommand" != apply ]]; then
+    die "unknown oc subcommand: $subcommand"
+  fi
+
+  local out
+  if out="$(oc apply "${oc_args[@]}" 2>&1)"; then
+    printf '%s\n' "$out"
+    APPLY_OUTPUT="$out"
   else
-    oc apply "${oc_args[@]}"
+    local code=$?
+    printf '%s\n' "$out" >&2
+    APPLY_OUTPUT="$out"
+    exit "$code"
   fi
 }
 
@@ -258,30 +283,33 @@ cmd_apply_wait() {
   done < <(deployments_in_files "${files[@]}" | LC_ALL=C sort -u)
 }
 
-restart_vllm_if_patched() {
+maybe_restart_vllm_for_patch_configmap() {
   local ns="$1"
-  shift
-  local -a files=("$@")
-  local file
-  for file in "${files[@]}"; do
-    case "$file" in
-      */vllm/*)
-        echo "restarting deployment/vllm-server (CPU patch ConfigMap changes need a new pod)"
-        oc rollout restart -n "$ns" deployment/vllm-server
-        if [[ "$OPT_WAIT" -eq 1 ]]; then
-          oc rollout status -n "$ns" deployment/vllm-server --timeout=10m
-        fi
-        return
-        ;;
-    esac
-  done
+  local output="$2"
+  if ! grep -qE 'configmap/vllm-cpu-patch (configured|created)' <<<"$output"; then
+    return
+  fi
+  if grep -qE 'deployment\.apps/vllm-server (configured|created)' <<<"$output"; then
+    echo "skip vllm restart: deployment/vllm-server also changed in this apply"
+    return
+  fi
+  if ! oc get deployment vllm-server -n "$ns" >/dev/null 2>&1; then
+    echo "skip vllm restart: deployment/vllm-server not present yet"
+    return
+  fi
+  echo "restarting deployment/vllm-server (patch ConfigMap changed; running pods keep old code)"
+  oc rollout restart -n "$ns" deployment/vllm-server
+  if [[ "$OPT_WAIT" -eq 1 ]]; then
+    oc rollout status -n "$ns" deployment/vllm-server --timeout=10m
+  fi
 }
 
 COMMAND=""
 OPT_NAMESPACE=""
-OPT_ONLY="all"
+OPT_ONLY=""
 OPT_WAIT=0
 FILES=()
+APPLY_OUTPUT=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -334,22 +362,24 @@ fi
 require_cmd oc
 NS="$(resolve_namespace)"
 
-if [[ "$OPT_ONLY" == route || "$OPT_ONLY" == all ]]; then
-  guard_route_phase "$NS"
+PHASE_LABEL="${OPT_ONLY:-default}"
+
+if selection_includes_route "${FILES[@]}"; then
+  guard_route_phase
 fi
 
 preflight_cluster "$NS"
 
 if [[ "$COMMAND" == diff ]]; then
-  echo "diff namespace=$NS phase=$OPT_ONLY (${#FILES[@]} files)"
+  echo "diff namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files)"
   run_oc diff "$NS" "${FILES[@]}"
   echo "diff complete (no differences, or diff shown above)"
   exit 0
 fi
 
-echo "apply namespace=$NS phase=$OPT_ONLY (${#FILES[@]} files)"
+echo "apply namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files)"
 run_oc apply "$NS" "${FILES[@]}"
-restart_vllm_if_patched "$NS" "${FILES[@]}"
+maybe_restart_vllm_for_patch_configmap "$NS" "$APPLY_OUTPUT"
 if [[ "$OPT_WAIT" -eq 1 ]]; then
   cmd_apply_wait "$NS" "${FILES[@]}"
 fi

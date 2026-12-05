@@ -51,7 +51,11 @@ data:
     sys.meta_path.insert(0, _PatchRanksKernel)
   # Keep in sync with verify-cpu-logprob-patch.py
   verify-cpu-logprob-patch.py: |
-    """Exit non-zero unless the OKD CPU logprob patch is mounted and active."""
+    """Exit non-zero unless the OKD CPU logprob patch is mounted and registered.
+
+    Does not import vLLM or PyTorch (that would add ~10s+ on every pod start). The import hook
+    in sitecustomize.py is checked on sys.meta_path; the first logprob request loads the module.
+    """
     from __future__ import annotations
 
     import os
@@ -60,12 +64,20 @@ data:
 
     PATCH_DIR = Path("/etc/bioparser/vllm-cpu-patch")
     SITECUSTOMIZE = PATCH_DIR / "sitecustomize.py"
-    EXPECTED_RANKS_TYPE = "_TorchRanksKernel"
+    VERIFY_SELF = PATCH_DIR / "verify-cpu-logprob-patch.py"
+    PATCH_FINDER_NAME = "_PatchRanksKernel"
+
+
+    def _patch_finder_registered() -> bool:
+        return any(getattr(entry, "__name__", None) == PATCH_FINDER_NAME for entry in sys.meta_path)
 
 
     def main() -> int:
         if not SITECUSTOMIZE.is_file():
             print(f"error: missing {SITECUSTOMIZE}", file=sys.stderr)
+            return 1
+        if not VERIFY_SELF.is_file():
+            print(f"error: missing {VERIFY_SELF}", file=sys.stderr)
             return 1
 
         patch_dir = str(PATCH_DIR)
@@ -77,19 +89,15 @@ data:
             )
             return 1
 
-        import vllm.v1.worker.gpu.sample.logprob as logprob
-
-        ranks_type = type(logprob._ranks_kernel).__name__
-        if ranks_type != EXPECTED_RANKS_TYPE:
+        if not _patch_finder_registered():
             print(
-                "error: unpatched _ranks_kernel "
-                f"({ranks_type}); expected {EXPECTED_RANKS_TYPE}. "
-                "Apply manifests/vllm/ (ConfigMap + Deployment).",
+                f"error: {PATCH_FINDER_NAME} not on sys.meta_path; "
+                "sitecustomize.py was not loaded at interpreter startup",
                 file=sys.stderr,
             )
             return 1
 
-        print("ok: CPU logprob patch active")
+        print("ok: CPU logprob patch wiring")
         return 0
 
 
