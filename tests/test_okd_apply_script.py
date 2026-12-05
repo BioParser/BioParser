@@ -14,7 +14,7 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     if shutil.which("bash") is None:
         pytest.skip("bash not available")
     return subprocess.run(
-        [str(SCRIPT), *args],
+        ["bash", str(SCRIPT), *args],
         cwd=ROOT,
         check=False,
         capture_output=True,
