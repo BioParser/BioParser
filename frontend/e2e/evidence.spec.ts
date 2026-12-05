@@ -2,39 +2,42 @@ import { expect, test } from "@playwright/test";
 import { IDS } from "../mock/ids.ts";
 import { withApiKey } from "./apiKey.ts";
 
-// On a wide screen the evidence view opens beside the results table. Selecting a row must
-// leave the page where it is: a long table puts the row far below the top of the page.
+// On a wide screen the inspector opens beside the results table. Selecting a row must leave
+// that row where it is in the left pane: a long table puts the row far below the top.
 test.use({ viewport: { width: 1280, height: 800 } });
 
-test("selecting a row keeps the page where it is", async ({ page }) => {
+test("selecting a row keeps it where it is in the pane", async ({ page }) => {
   await withApiKey(page);
-  await page.goto(`/ui/jobs/${IDS.done}`);
+  await page.goto(`/ui/jobs/${IDS.doneTables}?inspect=1&pane=evidence`);
   const rows = page.getByRole("region", { name: "Observations" });
   await expect(rows).toBeVisible();
+  await expect(page.getByRole("region", { name: "Inspector" })).toBeVisible();
 
-  // The first selection opens the view, the second changes the observation in it. The row
-  // stays where it was on screen. The page may move a little: when the view opens, the table
-  // gets narrower and its rows taller, and the browser keeps the selected row in place.
-  const buttons = page.getByRole("button", { name: /^Show evidence for observation \d+$/ });
-  const count = await buttons.count();
-  for (const index of [count - 4, count - 1]) {
-    const row = buttons.nth(index);
-    const number = String(index + 1);
+  const left = page.locator(".insp-left");
+  const numbers = await page.locator(".results-open").allTextContents();
+  const targets = numbers.slice(-2);
+  for (const number of targets) {
+    const row = page
+      .locator("tbody tr")
+      .filter({ has: page.locator(".results-open", { hasText: new RegExp(`^${number}$`) }) })
+      .first();
     await row.scrollIntoViewIfNeeded();
     expect(
-      await page.evaluate(() => window.scrollY),
-      "the row is far down the page",
-    ).toBeGreaterThan(800);
-    const before = (await row.boundingBox())?.y ?? 0;
+      await left.evaluate((el) => el.scrollTop),
+      "the row is far down the pane",
+    ).toBeGreaterThan(100);
+    const beforeY = (await row.boundingBox())?.y ?? 0;
+    const beforeScroll = await left.evaluate((el) => el.scrollTop);
     await row.click();
-    await expect(page.locator('.pdf-page-frame[data-state="drawn"]')).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: `Evidence for observation ${number}` }),
-    ).toBeVisible();
-    const after = (await row.boundingBox())?.y ?? 0;
-    expect(Math.abs(after - before), "the selected row moved on screen").toBeLessThan(50);
+    await expect(row).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("tab", { name: "Evidence" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const afterY = (await row.boundingBox())?.y ?? 0;
+    const afterScroll = await left.evaluate((el) => el.scrollTop);
+    expect(Math.abs(afterY - beforeY), "the selected row moved on screen").toBeLessThan(80);
+    expect(Math.abs(afterScroll - beforeScroll), "the left pane jumped").toBeLessThan(80);
     await expect(row).toBeInViewport();
-    // The evidence is on screen beside the row.
-    await expect(page.locator(".evidence-quote mark.evidence-value").first()).toBeInViewport();
   }
 });

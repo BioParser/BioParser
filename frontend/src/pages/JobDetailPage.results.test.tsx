@@ -52,20 +52,35 @@ function stubApi(ets: () => Response) {
   vi.stubGlobal("fetch", fetchMock);
 }
 
-const DATASET_CITATION = "a".repeat(64);
-const DATASET_AUTHOR = "BioParser";
-
 function stubRows(rows: EtsRow[]) {
-  stubApi(() =>
-    Response.json({
-      bibliographicCitation: DATASET_CITATION,
-      author: DATASET_AUTHOR,
-      rows,
-    }),
-  );
+  stubApi(() => Response.json({ rows }));
+}
+
+function stubMatchMedia(matches = true) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+}
+
+function stubResizeObserver() {
+  class ResizeObserverStub {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  }
+  window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 }
 
 function renderPage(path = `/jobs/${JOB_ID}`) {
+  stubMatchMedia();
+  stubResizeObserver();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter([{ path: "/jobs/:jobId", element: <JobDetailPage /> }], {
     initialEntries: [path],
@@ -91,18 +106,10 @@ function fieldList(observationNumber: number): HTMLElement | null {
 function listedFields(observationNumber = 1): [string, string][] {
   const list = fieldList(observationNumber);
   if (list === null) throw new Error(`observation ${observationNumber} is not expanded`);
-  return [...list.querySelectorAll(".results-field")].map((field) => {
-    const label = field.querySelector("dt")?.textContent ?? "";
-    const dd = field.querySelector("dd");
-    const control = dd?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-    const valueText = control ? control.value || "Empty" : (dd?.textContent ?? "");
-    const warningText = control
-      ? [...(dd?.querySelectorAll(".results-field-warning") ?? [])]
-          .map((node) => node.textContent ?? "")
-          .join("")
-      : "";
-    return [label, control ? `${valueText}${warningText}` : valueText];
-  });
+  return [...list.querySelectorAll(".results-field")].map((field) => [
+    field.querySelector("dt")?.textContent ?? "",
+    field.querySelector("dd")?.textContent ?? "",
+  ]);
 }
 
 async function savedText(call: number): Promise<{ name: string; type: string; text: string }> {
@@ -110,6 +117,16 @@ async function savedText(call: number): Promise<{ name: string; type: string; te
   const bytes = new Uint8Array(await blob.arrayBuffer());
   // fatal: invalid UTF-8 throws instead of turning into replacement characters.
   return { name, type: blob.type, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+}
+
+function downloadCsv() {
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "CSV" }));
+}
+
+function downloadJson() {
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "JSON" }));
 }
 
 afterEach(() => {
@@ -128,10 +145,15 @@ describe("JobDetailPage results", () => {
     renderPage();
     const rows = await bodyRows();
     expect(rows).toHaveLength(2);
-    const cells = within(rows[0])
-      .getAllByRole("cell")
-      .map((cell) => cell.textContent);
-    expect(cells).toEqual(["1", "Mus musculus", "body mass", "21.5 g", "None", "▸ 20 fields"]);
+    const first = rows[0];
+    expect(
+      within(first).getByRole("button", { name: "Show fields of observation 1" }),
+    ).toBeDefined();
+    expect(within(first).getAllByRole("cell")[1].textContent).toBe("1");
+    expect(within(first).getByText("Mus musculus")).toBeDefined();
+    expect(within(first).getByText("body mass")).toBeDefined();
+    expect(within(first).getByText("21.5 g")).toBeDefined();
+    expect(within(first).getByText("None")).toBeDefined();
     // No scientificName: the printed name is shown.
     expect(within(rows[1]).getByText("Sorex sp.")).toBeDefined();
     expect(fetchMock).toHaveBeenCalledWith(`/api/jobs/${JOB_ID}/ets`, expect.anything());
@@ -164,15 +186,15 @@ describe("JobDetailPage results", () => {
     stubRows([etsRow({ warnings: "not_numeric:age" })]);
     renderPage();
     const [row] = await bodyRows();
-    const flag = within(row).getAllByRole("cell")[4];
-    expect(flag.textContent).toBe("⚑ 1 warning");
+    const flag = within(row).getAllByRole("cell")[5];
+    expect(flag.textContent).toBe("1 warning");
     // Not a disclosure: the field list explains each warning.
     expect(flag.querySelector("details, summary, button")).toBeNull();
     expect(screen.getByText("1 row of 1 flagged.")).toBeDefined();
 
-    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+    fireEvent.click(within(row).getByRole("button", { name: "Show fields of observation 1" }));
     expect(new Map(listedFields()).get("Age")).toBe(
-      "Empty⚑ The age is not a number. The printed text is kept.",
+      "EmptyThe age is not a number. The printed text is kept.",
     );
   });
 
@@ -183,16 +205,14 @@ describe("JobDetailPage results", () => {
     ]);
     renderPage();
     const [row] = await bodyRows();
-    expect(within(row).getAllByRole("cell")[4].textContent).toBe("Name not verified");
+    expect(within(row).getAllByRole("cell")[5].textContent).toBe("1 notice");
     expect(within(row).queryByText("⚑", { exact: false })).toBeNull();
     expect(screen.getByText("1 row of 2 flagged.")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Hide flagged rows" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide rows with warnings" }));
     const visible = await bodyRows();
     expect(visible).toHaveLength(1);
-    expect(within(visible[0]).getByRole("button", { name: /^Show evidence/ }).textContent).toBe(
-      "1",
-    );
+    expect(within(visible[0]).getAllByRole("cell")[1].textContent).toBe("1");
   });
 
   it("flags a row for a code the UI does not know", async () => {
@@ -212,10 +232,10 @@ describe("JobDetailPage results", () => {
     renderPage();
     const [row] = await bodyRows();
     expect(within(row).getByText("4 warnings")).toBeDefined();
-    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+    fireEvent.click(within(row).getByRole("button", { name: "Show fields of observation 1" }));
     const fields = listedFields();
     // Each code once, after the last field.
-    expect(fields.at(-1)).toEqual(["Other warnings", "⚑ no_colon⚑ new_kind:notAColumn"]);
+    expect(fields.at(-1)).toEqual(["Other warnings", "no_colonnew_kind:notAColumn"]);
     expect(fields.filter(([label]) => label === "Other warnings")).toHaveLength(1);
   });
 
@@ -223,7 +243,7 @@ describe("JobDetailPage results", () => {
     stubRows([etsRow({ warnings: "not_numeric:age" })]);
     renderPage();
     const [row] = await bodyRows();
-    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+    fireEvent.click(within(row).getByRole("button", { name: "Show fields of observation 1" }));
     expect(listedFields().map(([label]) => label)).not.toContain("Other warnings");
   });
 
@@ -237,16 +257,13 @@ describe("JobDetailPage results", () => {
     expect(await bodyRows()).toHaveLength(3);
     expect(screen.getByText("2 rows of 3 flagged.")).toBeDefined();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Hide flagged rows" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide rows with warnings" }));
     const visible = await bodyRows();
     expect(visible).toHaveLength(1);
-    // The row keeps its observation number.
-    expect(within(visible[0]).getByRole("button", { name: /^Show evidence/ }).textContent).toBe(
-      "2",
-    );
+    expect(within(visible[0]).getAllByRole("cell")[1].textContent).toBe("2");
     expect(screen.getByText("2 rows hidden. Showing 1 of 3.").getAttribute("role")).toBe("status");
 
-    fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+    downloadCsv();
     const { text } = await savedText(0);
     expect(text.split("\r\n").filter((line) => line !== "")).toHaveLength(4);
   });
@@ -255,9 +272,9 @@ describe("JobDetailPage results", () => {
     stubRows([etsRow({ warnings: "not_numeric:age" })]);
     renderPage();
     await bodyRows();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Hide flagged rows" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide rows with warnings" }));
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.getByText(/Every observation is flagged/)).toBeDefined();
+    expect(screen.getByText(/Every observation has a warning/)).toBeDefined();
   });
 
   it("says that no observations were found", async () => {
@@ -268,35 +285,94 @@ describe("JobDetailPage results", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("opens a row's evidence from its button and from a click on the row", async () => {
-    stubRows([etsRow(), etsRow({ measurementID: "2", warnings: "not_numeric:age" })]);
+  it("with inspector closed, row and flag clicks toggle fields and leave search empty", async () => {
+    stubRows([etsRow({ warnings: "not_numeric:age" }), etsRow({ measurementID: "2" })]);
     const { router } = renderPage();
+    const [flagged, clean] = await bodyRows();
+    expect(router.state.location.search).toBe("");
+
+    fireEvent.click(within(clean).getByText("Mus musculus"));
+    expect(router.state.location.search).toBe("");
+    expect(fieldList(2)).not.toBeNull();
+
+    fireEvent.click(within(clean).getByText("Mus musculus"));
+    expect(router.state.location.search).toBe("");
+    expect(fieldList(2)).toBeNull();
+
+    fireEvent.click(within(flagged).getByText("1 warning"));
+    expect(router.state.location.search).toBe("");
+    expect(fieldList(1)).not.toBeNull();
+  });
+
+  it("with inspector open, row click selects and a second click keeps the selection", async () => {
+    stubRows([etsRow(), etsRow({ measurementID: "2", warnings: "not_numeric:age" })]);
+    const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=parse`);
     const rows = await bodyRows();
 
-    const button = within(rows[1]).getByRole("button", {
-      name: "Show evidence for observation 2",
-    });
-    fireEvent.click(button);
-    expect(router.state.location.search).toBe("?observation=1");
-    expect(
-      await screen.findByRole("heading", { name: "Evidence for observation 2" }),
-    ).toBeDefined();
+    fireEvent.click(within(rows[1]).getByText("body mass"));
+    expect(router.state.location.search).toBe("?inspect=1&pane=parse&observation=1");
     const selected = (await bodyRows())[1];
     expect(selected.getAttribute("aria-current")).toBe("true");
+    expect(fieldList(2)).not.toBeNull();
 
-    fireEvent.click(within((await bodyRows())[0]).getByText("Mus musculus"));
-    expect(router.state.location.search).toBe("?observation=0");
+    fireEvent.click(within(rows[1]).getByText("body mass"));
+    expect(router.state.location.search).toBe("?inspect=1&pane=parse&observation=1");
+    const after = (await bodyRows())[1];
+    expect(after.getAttribute("aria-current")).toBe("true");
+    expect(fieldList(2)).toBeNull();
   });
 
-  it("opens evidence from a click on the flag text, like the rest of the row", async () => {
-    stubRows([etsRow({ warnings: "not_numeric:age" })]);
+  it("keeps the tab and the PDF page when selecting another row", async () => {
+    stubRows([etsRow(), etsRow({ measurementID: "2" })]);
+    const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=parse&observation=0&page=8`);
+    // observation=0 is expanded, so the second observation is the third body row.
+    const second = (await bodyRows())[2];
+
+    fireEvent.click(within(second).getByText("Mus musculus"));
+    expect(router.state.location.search).toBe("?inspect=1&pane=parse&observation=1&page=8");
+  });
+
+  it("keeps the evidence tab and the PDF page when selecting another row", async () => {
+    stubRows([etsRow(), etsRow({ measurementID: "2" })]);
+    const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=evidence&observation=0&page=8`);
+    const second = (await bodyRows())[2];
+
+    fireEvent.click(within(second).getByText("Mus musculus"));
+    expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=1&page=8");
+  });
+
+  it("switches to the evidence tab when a field is clicked", async () => {
+    stubRows([etsRow()]);
+    const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=parse&observation=0&page=8`);
+    await bodyRows();
+    const fields = fieldList(1);
+    expect(fields).not.toBeNull();
+
+    fireEvent.click(
+      within(fields as HTMLElement).getByRole("button", {
+        name: /Verbatim trait value/,
+      }),
+    );
+    expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=0&page=8");
+  });
+
+  it("expands fields via the chevron without selecting when the inspector is closed", async () => {
+    stubRows([etsRow(), etsRow({ measurementID: "2" })]);
     const { router } = renderPage();
-    const [row] = await bodyRows();
-    fireEvent.click(within(row).getByText("1 warning"));
-    expect(router.state.location.search).toBe("?observation=0");
+    const [first] = await bodyRows();
+    const toggle = within(first).getByRole("button", { name: "Show fields of observation 1" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(fieldList(1)).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(router.state.location.search).toBe("");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(fieldList(1)).not.toBeNull();
+    // Field labels are not links until the inspector is open.
+    expect(within(fieldList(1) as HTMLElement).queryByRole("button")).toBeNull();
   });
 
-  it("lists all annotation columns plus filled ETS columns in order when expanded", async () => {
+  it("lists a row's filled fields in ETS column order when it is expanded", async () => {
     stubRows([
       etsRow({
         traitID: "T1",
@@ -311,7 +387,7 @@ describe("JobDetailPage results", () => {
     ]);
     renderPage();
     const [row] = await bodyRows();
-    const toggle = within(row).getByRole("button", { name: "23 fields of observation 1" });
+    const toggle = within(row).getByRole("button", { name: "Show fields of observation 1" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(fieldList(1)).toBeNull();
 
@@ -320,65 +396,30 @@ describe("JobDetailPage results", () => {
     const rows = await bodyRows();
     expect(rows).toHaveLength(2);
     expect(toggle.getAttribute("aria-controls")).toBe(rows[1].id);
-    const fields = new Map(listedFields());
-    expect(fields.get("Trait ID")).toBe("T1");
-    expect(fields.get("Verbatim trait name")).toBe("body mass");
-    expect(fields.get("Scientific name")).toBe("Mus musculus");
-    expect(fields.get("Verbatim scientific name")).toBe("M. musculus");
-    expect(fields.get("Verbatim trait value")).toBe("21.5");
-    expect(fields.get("Verbatim trait unit")).toBe("g");
-    expect(fields.get("Life stage")).toBe("adult");
-    // Empty annotation columns stay visible for editing.
-    expect(fields.get("Sex")).toBe("Empty");
-    expect(fields.get("Individual count")).toBe("Empty");
-    expect(fields.get("Measurement method")).toBe("Empty");
-    expect(fields.get("Measurement accuracy")).toBe("Empty");
-    // Non-annotation empty columns stay hidden unless named by a warning.
-    expect(fields.get("Age")).toBe("Empty⚑ The age is not a number. The printed text is kept.");
-    expect(fields.get("Measurement remarks")).toBe("line 1\nline 2");
-    expect(fields.get("Aggregate measure")).toBe("No");
-    expect(fields.get("Measurement ID")).toBe("1");
-    expect(fields.get("References")).toBe("a".repeat(64));
-    expect(fields.get("Verbatim locality")).toBe("Åland");
-    expect(within(rows[1]).queryByText("Habitat")).toBeNull();
+    expect(listedFields()).toEqual([
+      ["Trait ID", "T1"],
+      ["Verbatim trait name", "body mass"],
+      ["Scientific name", "Mus musculus"],
+      ["Verbatim scientific name", "M. musculus"],
+      ["Verbatim trait value", "21.5"],
+      ["Verbatim trait unit", "g"],
+      ["Life stage", "adult"],
+      // age is empty, but its warning gives it a place.
+      ["Age", "EmptyThe age is not a number. The printed text is kept."],
+      ["Measurement remarks", "line 1\nline 2"],
+      ["Aggregate measure", "No"],
+      ["Measurement ID", "1"],
+      ["References", "a".repeat(64)],
+      ["Verbatim locality", "Åland"],
+    ]);
+    // Empty and blank columns, and the warnings column itself, are not listed.
+    expect(within(rows[1]).queryByText("Sex")).toBeNull();
+    expect(within(rows[1]).queryByText("Individual count")).toBeNull();
     expect(within(rows[1]).queryByText("Warnings")).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(await bodyRows()).toHaveLength(1);
-  });
-
-  it("lets curators edit empty and populated measurement columns and exports the edits", async () => {
-    stubRows([etsRow()]);
-    renderPage();
-    const [row] = await bodyRows();
-    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
-
-    expect(screen.queryByRole("button", { name: "Reset edits" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("Measurement method"), {
-      target: { value: "digital calipers" },
-    });
-    fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "female" } });
-    fireEvent.change(screen.getByLabelText("Verbatim trait value"), { target: { value: "22.0" } });
-
-    expect(within((await bodyRows())[0]).getByText("22.0 g")).toBeDefined();
-
-    fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
-    const csv = await savedText(0);
-    expect(csv.text).toContain("digital calipers");
-    expect(csv.text).toContain(",female,");
-    expect(csv.text).toContain(",22.0,");
-
-    fireEvent.click(screen.getByRole("button", { name: "Download JSON" }));
-    const exported = JSON.parse((await savedText(1)).text) as { rows: EtsRow[] };
-    expect(exported.rows[0].measurementMethod).toBe("digital calipers");
-    expect(exported.rows[0].sex).toBe("female");
-    expect(exported.rows[0].verbatimTraitValue).toBe("22.0");
-
-    fireEvent.click(screen.getByRole("button", { name: "Reset edits" }));
-    expect(within((await bodyRows())[0]).getByText("21.5 g")).toBeDefined();
-    expect((screen.getByLabelText("Measurement method") as HTMLInputElement).value).toBe("");
-    expect(screen.queryByRole("button", { name: "Reset edits" })).toBeNull();
   });
 
   it("marks each field that a warning names next to its value", async () => {
@@ -395,65 +436,55 @@ describe("JobDetailPage results", () => {
     ]);
     renderPage();
     const [row] = await bodyRows();
-    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+    fireEvent.click(within(row).getByRole("button", { name: "Show fields of observation 1" }));
     const fields = new Map(listedFields());
-    // An informational code is explained without the flag mark. A known code shows only its
+    // An informational code is explained with the info mark, in grey. A known code shows only its
     // explanation: the code itself is in the CSV.
     expect(fields.get("Scientific name")).toBe(
       "Mus musculusThe scientific name is the model's reading. No taxonomy lookup has confirmed it.",
     );
-    expect(fields.get("Age")).toBe("about 3⚑ The age is not a number. The printed text is kept.");
+    expect(fields.get("Age")).toBe("about 3The age is not a number. The printed text is kept.");
     // One code that names three columns marks each of them.
     for (const label of ["Year", "Month", "Day"]) {
       expect(fields.get(label)).toContain(
-        "⚑ The year, month, and day together are not a calendar day.",
+        "The year, month, and day together are not a calendar day.",
       );
     }
     // The adapter left the column empty, and the warning says why.
     expect(fields.get("Basis of record")).toBe(
-      "Empty⚑ The basis of record is not one of the accepted values. The column is left empty.",
+      "EmptyThe basis of record is not one of the accepted values. The column is left empty.",
     );
     // A kind the UI does not know is shown as its code.
-    expect(fields.get("Habitat")).toBe("Empty⚑ new_kind:habitat");
+    expect(fields.get("Habitat")).toBe("Emptynew_kind:habitat");
     // The flag sign is not read out: the text says what is wrong.
     const mark = within(fieldList(1) as HTMLElement).getByText("new_kind:habitat").parentElement;
-    expect(mark?.querySelector('[aria-hidden="true"]')?.textContent).toBe("⚑ ");
+    expect(mark?.querySelector("svg.results-mark")).not.toBeNull();
   });
 
-  it("expands a row without opening its evidence, and opens evidence without expanding", async () => {
+  it("with inspector open, selecting another row keeps an already-expanded row open", async () => {
     stubRows([etsRow(), etsRow({ measurementID: "2" })]);
-    const { router } = renderPage();
+    const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=parse`);
     const [first] = await bodyRows();
-    fireEvent.click(within(first).getByRole("button", { name: /fields of observation 1/ }));
-    expect(router.state.location.search).toBe("");
-    // A click in the field list does not open the evidence either.
-    fireEvent.click(screen.getByText("Verbatim scientific name"));
-    expect(router.state.location.search).toBe("");
+    fireEvent.click(within(first).getByRole("button", { name: "Show fields of observation 1" }));
+    expect(fieldList(1)).not.toBeNull();
+    expect(router.state.location.search).toBe("?inspect=1&pane=parse");
 
     const second = (await bodyRows())[2];
-    fireEvent.click(
-      within(second).getByRole("button", { name: "Show evidence for observation 2" }),
-    );
-    expect(router.state.location.search).toBe("?observation=1");
-    expect(
-      await screen.findByRole("heading", { name: "Evidence for observation 2" }),
-    ).toBeDefined();
-    // The first row stays expanded beside the evidence, and the second was not expanded.
+    fireEvent.click(within(second).getByText("Mus musculus"));
+    expect(router.state.location.search).toBe("?inspect=1&pane=parse&observation=1");
     const rows = await bodyRows();
-    expect(rows).toHaveLength(3);
-    expect(
-      within(rows[2])
-        .getByRole("button", { name: /fields of observation 2/ })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
+    expect(rows).toHaveLength(4);
+    expect(rows[2].getAttribute("aria-current")).toBe("true");
+    expect(fieldList(1)).not.toBeNull();
+    expect(fieldList(2)).not.toBeNull();
   });
 
   it("keeps a row expanded when flagged rows are hidden and shown again", async () => {
     stubRows([etsRow({ warnings: "not_numeric:age" }), etsRow({ measurementID: "2" })]);
     renderPage();
     const [flagged] = await bodyRows();
-    fireEvent.click(within(flagged).getByRole("button", { name: /fields of observation 1/ }));
-    const hide = screen.getByRole("checkbox", { name: "Hide flagged rows" });
+    fireEvent.click(within(flagged).getByRole("button", { name: "Show fields of observation 1" }));
+    const hide = screen.getByRole("checkbox", { name: "Hide rows with warnings" });
     fireEvent.click(hide);
     expect(await bodyRows()).toHaveLength(1);
     fireEvent.click(hide);
@@ -468,8 +499,6 @@ describe("JobDetailPage results", () => {
       const path = String(input);
       if (path.endsWith("/ets")) {
         return Response.json({
-          bibliographicCitation: DATASET_CITATION,
-          author: DATASET_AUTHOR,
           rows: [etsRow({ warnings: "not_numeric:age" }), etsRow({ measurementID: "2" })],
         });
       }
@@ -482,8 +511,8 @@ describe("JobDetailPage results", () => {
       await router.navigate(`/jobs/${OTHER_ID}`);
     });
     const [, second] = await bodyRows();
-    fireEvent.click(within(second).getByRole("button", { name: /fields of observation 2/ }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Hide flagged rows" }));
+    fireEvent.click(within(second).getByRole("button", { name: "Show fields of observation 2" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide rows with warnings" }));
     expect(fieldList(2)).not.toBeNull();
 
     // Back to the first job, whose record is cached, so the page shows it at once and the
@@ -495,7 +524,8 @@ describe("JobDetailPage results", () => {
     expect(await bodyRows()).toHaveLength(2);
     expect(fieldList(2)).toBeNull();
     expect(
-      (screen.getByRole("checkbox", { name: "Hide flagged rows" }) as HTMLInputElement).checked,
+      (screen.getByRole("checkbox", { name: "Hide rows with warnings" }) as HTMLInputElement)
+        .checked,
     ).toBe(false);
   });
 
@@ -511,7 +541,7 @@ describe("JobDetailPage results", () => {
     ]);
     renderPage();
     await bodyRows();
-    fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+    downloadCsv();
     const { name, type, text } = await savedText(0);
     expect(name).toBe(`study-${JOB_ID}.csv`);
     expect(type).toBe("text/csv;charset=utf-8");
@@ -523,13 +553,11 @@ describe("JobDetailPage results", () => {
       "scientificName",
       "verbatimScientificName",
     ]);
-    expect(header.slice(-2)).toEqual(["bibliographicCitation", "author"]);
     expect(text).toContain('"Sorex ""araneus"", juv."');
     expect(text).toContain('"line 1\nline 2"');
     expect(text).toContain("Åland");
     expect(text).toContain('"not_a_date:year,month,day | not_numeric:age"');
     expect(text).toContain(",true,");
-    expect(text).toContain(`,${DATASET_CITATION},${DATASET_AUTHOR}\r\n`);
     expect(text.endsWith("\r\n")).toBe(true);
   });
 
@@ -538,15 +566,11 @@ describe("JobDetailPage results", () => {
     stubRows(rows);
     renderPage();
     await bodyRows();
-    fireEvent.click(screen.getByRole("button", { name: "Download JSON" }));
+    downloadJson();
     const { name, type, text } = await savedText(0);
     expect(name).toBe(`study-${JOB_ID}.json`);
     expect(type).toBe("application/json");
-    expect(JSON.parse(text)).toEqual({
-      bibliographicCitation: DATASET_CITATION,
-      author: DATASET_AUTHOR,
-      rows,
-    });
+    expect(JSON.parse(text)).toEqual({ rows });
   });
 
   it("says the results cannot be read on artifact_invalid, and offers no downloads", async () => {
@@ -559,7 +583,9 @@ describe("JobDetailPage results", () => {
     renderPage();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The results of this job cannot be read.");
-    expect(screen.queryByRole("button", { name: /Download/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Download" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     // artifact_invalid is final: one request, no retries.
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/ets"))).toHaveLength(1);
@@ -570,11 +596,7 @@ describe("JobDetailPage results", () => {
     let available = false;
     stubApi(() =>
       available
-        ? Response.json({
-            bibliographicCitation: DATASET_CITATION,
-            author: DATASET_AUTHOR,
-            rows: [etsRow()],
-          })
+        ? Response.json({ rows: [etsRow()] })
         : Response.json(
             { detail: { code: "storage_unavailable", message: "Artifact storage unavailable" } },
             { status: 503 },
@@ -592,7 +614,9 @@ describe("JobDetailPage results", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "The results are temporarily unavailable. Try again in a moment.",
     );
-    expect(screen.queryByRole("button", { name: /Download/ })).toBeNull();
+    expect((screen.getByRole("button", { name: "Download" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
 
     available = true;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
