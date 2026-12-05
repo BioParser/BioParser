@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { DONE, FAILED, LONG_NAME, mockApi, QUEUED } from "./mockApi.ts";
+import { DONE, FAILED, LONG_NAME, mockApi, QUEUED, STORED_SUM } from "./mockApi.ts";
 
 // Every page and view at 360 px, the narrowest phone width #323 asks for. A page fails when
 // it scrolls sideways: a wide table, a long file name or a grid that does not wrap.
@@ -45,6 +45,18 @@ test("Start a job with files in the list", async ({ page }) => {
   });
   await page.getByLabel("Add PDF files").setInputFiles([pdf(LONG_NAME), pdf("b.pdf")]);
   await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
+  // Both files are the stored PDF, whose long title is in the note.
+  await expect(page.getByText(/Already in BioParser as/)).toHaveCount(2);
+  await expectNoSidewaysScroll(page);
+});
+
+test("Start a job with a PDF already in BioParser", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/ui/jobs/new");
+  await page.getByLabel("Or add a PDF already in BioParser").selectOption(STORED_SUM);
+  await page.getByRole("button", { name: "Add to list", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
+  await expect(page.getByText(/Already in BioParser as/)).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
@@ -52,6 +64,8 @@ test("Enter in an upload title does not start jobs", async ({ page }) => {
   await mockApi(page);
   let uploads = 0;
   await page.route("**/api/documents", (route) => {
+    // The page also lists the stored PDFs when it opens; only a POST is an upload.
+    if (route.request().method() !== "POST") return route.fallback();
     uploads += 1;
     return route.fulfill({
       status: 400,
