@@ -1,18 +1,18 @@
-# THIS IS AN EXAMPLE CONFIGMAP. Copy it and name the copy `bioparser-configmap.yaml`.
+# ConfigMap for the OKD project biogpt-ohtu-s2026.
 # The ConfigMap holds no secret. Do not put a password in it, also not in a URL.
+# Passwords and the API key are files in bioparser-secret. See manifests/README.md.
 
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: bioparser-config
-  # add your namespace here
-  namespace:
+  namespace: biogpt-ohtu-s2026
 data:
   # MinerU settings
   MINERU_API_CONCURRENCY: "1"
   BIOPARSER_MINERU_BASE_URL: "http://mineru:8000"
   BIOPARSER_MINERU_TIMEOUT_SECONDS: "600"
-  # MinerU's own limit for a parse, in seconds of parsing. 
+  # MinerU's own limit for a parse, in seconds of parsing.
   # Keep it above the client's wait (BIOPARSER_PARSE_TIME_LIMIT_SECONDS minus 30 seconds).
   # A parse that reaches this limit makes mineru-api refuse all work until the container restarts.
   MINERU_API_TASK_TIMEOUT: "2100"

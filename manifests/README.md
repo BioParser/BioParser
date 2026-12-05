@@ -6,15 +6,19 @@ This folder includes the OKD/Kubernetes manifests (configs) for running BioParse
 
 ### Configs (ConfigMap)
 
-Copy [bioparser-configmap-example.yaml](bioparser-configmap-example.yaml) to `bioparser-configmap.yaml` in this folder. Git ignores the copy. Set `namespace` in the copy, then run:
+[bioparser-configmap.yaml](bioparser-configmap.yaml) is the ConfigMap for the OKD project `biogpt-ohtu-s2026`. Apply it with:
 
 ```sh
 oc apply -f manifests/bioparser-configmap.yaml
 ```
 
-The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files.
+If you still have a local untracked `manifests/bioparser-configmap.yaml` from the old copy instructions, `git pull` may refuse with untracked working tree files would be overwritten. Compare your copy with this file in git, keep anything you still need elsewhere, delete the local file, then pull again.
 
-Because the OKD `vllm-server` manifest runs vLLM on CPU (`--max-num-seqs 1`), the example ConfigMap sets `BIOPARSER_EXTRACT_SAMPLES: "0"` so the default extraction path uses its single-pass greedy fast path. If you point `BIOPARSER_VLLM_BASE_URL` at a GPU vLLM server (`--max-num-seqs 8`, `--max-model-len 32768`), set `BIOPARSER_EXTRACT_SAMPLES: "8"` and `BIOPARSER_EXTRACT_MIN_VOTES: "5"` for full consensus voting.
+For another cluster, copy this file, set `metadata.namespace`, and apply the copy. Other manifests have no namespace in yaml: apply them with `oc apply -n <project> -f …`.
+
+The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files. `tests/test_manifest_secrets.py` checks this file.
+
+Because the OKD `vllm-server` manifest runs vLLM on CPU (`--max-num-seqs 1`), the committed ConfigMap sets `BIOPARSER_EXTRACT_SAMPLES: "0"` so the default extraction path uses its single-pass greedy fast path. If you point `BIOPARSER_VLLM_BASE_URL` at a GPU vLLM server (`--max-num-seqs 8`, `--max-model-len 32768`), set `BIOPARSER_EXTRACT_SAMPLES: "8"` and `BIOPARSER_EXTRACT_MIN_VOTES: "5"` for full consensus voting.
 
 ### Secrets (Secret)
 
@@ -149,7 +153,7 @@ Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU
    BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
    oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password"
    ```
-3. Copy `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` from the example to your `bioparser-configmap.yaml`, without a password. Then run `oc apply -f manifests/bioparser-configmap.yaml`.
+3. Make sure `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` in `manifests/bioparser-configmap.yaml` hold no password (as in git). Then run `oc apply -f manifests/bioparser-configmap.yaml`.
 4. Look at the change of each Deployment. Each line that the command below shows must start with `-`. A line that starts with a space or `+` is an old `secretKeyRef` that stays. Then the Deployment has no `last-applied-configuration` annotation: use `oc replace -f` instead of `oc apply -f` for that file.
    ```sh
    oc diff -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml | grep secretKeyRef
@@ -252,6 +256,4 @@ oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.open
 ```
 
 ## Other variables that need to be manually set/changed
-In [api-route.yaml](/manifests/api/api-route.yaml), the following variables need to be updated:
-- namespace
-- host - host URL of the BioParser API
+In [api-route.yaml](/manifests/api/api-route.yaml), update `spec.host` to the public URL of the BioParser API. Apply with `oc apply -n <project> -f manifests/api/api-route.yaml`.
