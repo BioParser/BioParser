@@ -41,9 +41,12 @@ FROM build AS cpu-build
 # build gives the output the fixtures were made with.
 COPY docker/patches/patchkit /tmp/patches/patchkit
 COPY docker/patches/mineru /tmp/patches/mineru
+# FastAPI 0.165 native telemetry calls opentelemetry._logs.get_logger with positional
+# version and provider arguments. opentelemetry-api 1.46.0 broke that (keyword-only);
+# 1.46.1 restored it. Skip 1.46.0 so /v1/health does not return 500 on the CPU image.
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && uv pip install --python /opt/mineru/bin/python "mineru==4.2.3" "docvortex==0.6.24" \
+    && uv pip install --python /opt/mineru/bin/python "mineru==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1" \
     && /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages
 
 # g=u gives OpenShift's random UID (group 0) the owner's access.
@@ -59,7 +62,7 @@ COPY docker/patches/patchkit /tmp/patches/patchkit
 COPY docker/patches/mineru /tmp/patches/mineru
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && uv pip install --python /opt/mineru/bin/python "mineru[full]==4.2.3" "docvortex==0.6.24" \
+    && uv pip install --python /opt/mineru/bin/python "mineru[full]==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1" \
     && /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages
 
 # Fail the build if torch is not a CUDA build or vLLM does not import.
