@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -11,44 +12,73 @@ import pytest
 from bioparser.parser.backend.mineru.schema import DOCVORTEX_VERSION, MINERU_VERSION
 from bioparser.services.mineru.client import DEFAULT_TIER, MAX_WAIT_SECONDS
 
-_DOCKERFILE = Path(__file__).resolve().parents[3] / "docker" / "mineru.Dockerfile"
-_PIN = re.compile(r"mineru(?:\[(?:torch|full)\])?==([0-9]+\.[0-9]+\.[0-9]+)")
-_INSTALL = re.compile(r"uv pip install [^\n]*\"mineru[^\n]*")
-_DOCVORTEX_PIN = re.compile(r"\"docvortex==([0-9]+\.[0-9]+\.[0-9]+)\"")
-_OTEL_PIN = '"opentelemetry-api>=1.46.1"'
-_COMPOSE = [
-    _DOCKERFILE.parents[1] / f"docker-compose{suffix}.yml" for suffix in ("", ".cpu", ".gpu")
-]
+_REPO = Path(__file__).resolve().parents[3]
+_DOCKERFILE = _REPO / "docker" / "mineru.Dockerfile"
+_MINERU_LOCKS = _REPO / "docker" / "mineru"
+_COMPOSE = [_REPO / f"docker-compose{suffix}.yml" for suffix in ("", ".cpu", ".gpu")]
 _STAGE = re.compile(r"^FROM runtime AS (\w+)$(.*?)(?=^FROM |\Z)", re.MULTILINE | re.DOTALL)
 _SERVED = re.compile(r'^CMD \["--tier", "([a-z]+)"', re.MULTILINE)
 _VERIFIED = re.compile(r"models verify --tier ([a-z]+)")
 _ENTRYPOINT = re.compile(r"^ENTRYPOINT (\[.*\])$", re.MULTILINE)
 # A --tier is a ceiling. Model sets come in basic and standard; Advanced runs on Standard's.
 _MODELS_FOR_TIER = {"basic": "basic", "standard": "standard", "advanced": "standard"}
+_OTEL_FLOOR = "opentelemetry-api>=1.46.1"
+
+
+def _lock_dependencies(target: str) -> list[str]:
+    path = _MINERU_LOCKS / target / "pyproject.toml"
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    return list(data["project"]["dependencies"])
+
+
+def _locked_opentelemetry_api_version(target: str) -> str:
+    lock = tomllib.loads((_MINERU_LOCKS / target / "uv.lock").read_text(encoding="utf-8"))
+    for package in lock["package"]:
+        if package["name"] == "opentelemetry-api":
+            return str(package["version"])
+    raise AssertionError(f"opentelemetry-api missing from docker/mineru/{target}/uv.lock")
 
 
 def test_mineru_image_pins_the_schema_version() -> None:
-    pins = set(_PIN.findall(_DOCKERFILE.read_text(encoding="utf-8")))
-    assert pins == {MINERU_VERSION}
+    cpu = _lock_dependencies("cpu")
+    gpu = _lock_dependencies("gpu")
+    assert f"mineru=={MINERU_VERSION}" in cpu
+    assert f"mineru[full]=={MINERU_VERSION}" in gpu
 
 
 def test_each_mineru_install_pins_the_docvortex_the_fixtures_came_from() -> None:
     # mineru accepts a range of docvortex releases, and docvortex makes the middle.json.
-    installs = _INSTALL.findall(_DOCKERFILE.read_text(encoding="utf-8"))
-    assert len(installs) == 2  # cpu and gpu
-    assert [_DOCVORTEX_PIN.findall(line) for line in installs] == [[DOCVORTEX_VERSION]] * 2
+    pin = f"docvortex=={DOCVORTEX_VERSION}"
+    assert pin in _lock_dependencies("cpu")
+    assert pin in _lock_dependencies("gpu")
 
 
 def test_mineru_image_skips_opentelemetry_api_1_46_0_for_fastapi_telemetry() -> None:
     # FastAPI 0.165 calls get_logger with positional args; 1.46.0 broke that, 1.46.1 fixed it.
+    for target in ("cpu", "gpu"):
+        assert _OTEL_FLOOR in _lock_dependencies(target)
+        assert _locked_opentelemetry_api_version(target) != "1.46.0"
+
+
+def test_mineru_dockerfile_syncs_locked_dependencies_for_each_target() -> None:
     text = _DOCKERFILE.read_text(encoding="utf-8")
-    assert text.count(_OTEL_PIN) == 2
+    assert text.count("uv sync --locked --no-install-project --directory /tmp/mineru-deps") == 2
+    assert 'uv pip install --python /opt/mineru/bin/python "mineru' not in text
+
+
+@pytest.mark.parametrize("target", ["cpu", "gpu"])
+def test_mineru_lockfile_matches_its_pyproject(target: str) -> None:
+    subprocess.run(
+        ["uv", "lock", "--check"],
+        cwd=_MINERU_LOCKS / target,
+        check=True,
+    )
 
 
 def test_mineru_fixtures_come_from_the_pinned_service() -> None:
     # The image, the mapper and the fixtures move together. A fixture from another
     # version would let the mapper tests pass against a document the service never sends.
-    fixtures = sorted(_DOCKERFILE.parents[1].glob("tests/parser/fixtures/mineru-middle*.json"))
+    fixtures = sorted(_REPO.glob("tests/parser/fixtures/mineru-middle*.json"))
     assert fixtures
     for path in fixtures:
         producer = json.loads(path.read_text(encoding="utf-8"))["metadata"]["producer"]

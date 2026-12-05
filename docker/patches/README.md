@@ -1,6 +1,6 @@
 # Image patches
 
-Scripts here rewrite installed Python packages in the same Docker layer as the install. BioParser does not import them. Version pins stay on the `uv pip install` line.
+Scripts here rewrite installed Python packages in the same Docker layer as the install. BioParser does not import them. `mineru` and `docvortex` version pins live in [`docker/mineru/`](../mineru/) lock inputs; see [`docker/mineru/README.md`](../mineru/README.md).
 
 ```
 patchkit/hooks.py            generic: Hook, Feature, apply_feature. Knows no package.
