@@ -94,6 +94,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN"] # fixtures and tests do not need full annotations
+"manifests/vllm/**" = ["ANN"] # OKD sitecustomize hook, not typed application code
 
 [tool.mypy]
 python_version = "3.13"

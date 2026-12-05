@@ -80,11 +80,7 @@ def _manifest_paths() -> Iterator[Path]:
 
 
 def _load_manifest(path: Path) -> list[dict[str, Any]]:
-    return [
-        item
-        for item in yaml.safe_load_all(path.read_text(encoding="utf-8"))
-        if item
-    ]
+    return [item for item in yaml.safe_load_all(path.read_text(encoding="utf-8")) if item]
 
 
 def _objects(kind: str) -> list[dict[str, Any]]:
