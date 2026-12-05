@@ -35,7 +35,7 @@ def _locked_opentelemetry_api_version(target: str) -> str:
     lock = tomllib.loads((_MINERU_LOCKS / target / "uv.lock").read_text(encoding="utf-8"))
     for package in lock["package"]:
         if package["name"] == "opentelemetry-api":
-            return package["version"]
+            return str(package["version"])
     raise AssertionError(f"opentelemetry-api missing from docker/mineru/{target}/uv.lock")
 
 
@@ -62,12 +62,7 @@ def test_mineru_image_skips_opentelemetry_api_1_46_0_for_fastapi_telemetry() -> 
 
 def test_mineru_dockerfile_syncs_locked_dependencies_for_each_target() -> None:
     text = _DOCKERFILE.read_text(encoding="utf-8")
-    assert (
-        text.count(
-            "uv sync --locked --no-install-project --directory /tmp/mineru-deps"
-        )
-        == 2
-    )
+    assert text.count("uv sync --locked --no-install-project --directory /tmp/mineru-deps") == 2
     assert 'uv pip install --python /opt/mineru/bin/python "mineru' not in text
 
 
