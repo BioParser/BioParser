@@ -65,40 +65,46 @@ resolve_namespace() {
   echo "$DEFAULT_OKD_NAMESPACE"
 }
 
-require_files() {
+emit_required_files() {
   local path
   for path in "$@"; do
-    [[ -f "$path" ]] || die "missing manifest $path"
+    if [[ ! -f "$path" ]]; then
+      echo "error: missing manifest $path" >&2
+      return 1
+    fi
     printf '%s\n' "$path"
   done
 }
 
 gather_vllm_yamls() {
-  local paths found=0
+  local path found=0
   while IFS= read -r path; do
     found=1
     printf '%s\n' "$path"
   done < <(find "$MANIFESTS/vllm" -maxdepth 1 -name '*.yaml' -print 2>/dev/null | LC_ALL=C sort)
-  [[ "$found" -eq 1 ]] || die "no YAML under manifests/vllm"
+  if [[ "$found" -ne 1 ]]; then
+    echo "error: no YAML under manifests/vllm" >&2
+    return 1
+  fi
 }
 
 files_for_phase() {
   local phase="$1"
   case "$phase" in
     config)
-      require_files \
+      emit_required_files \
         "$MANIFESTS/bioparser-configmap.yaml" \
         "$MANIFESTS/vllm/vllm-cpu-patch-configmap.yaml"
       ;;
     storage)
-      require_files \
+      emit_required_files \
         "$MANIFESTS/artifact-persistentvolumeclaim.yaml" \
         "$MANIFESTS/postgres/postgres-data-persistentvolumeclaim.yaml" \
         "$MANIFESTS/redis/redis-data-persistentvolumeclaim.yaml" \
         "$MANIFESTS/vllm/vllm-persistentvolumeclaim.yaml"
       ;;
     services)
-      require_files \
+      emit_required_files \
         "$MANIFESTS/api/api-imagestream.yaml" \
         "$MANIFESTS/api/migrate-imagestream.yaml" \
         "$MANIFESTS/mineru/mineru-imagestream.yaml" \
@@ -114,55 +120,61 @@ files_for_phase() {
       gather_vllm_yamls
       ;;
     core)
-      {
-        require_files \
-          "$MANIFESTS/postgres/postgres-deployment.yaml" \
-          "$MANIFESTS/mineru/mineru-deployment.yaml"
-        gather_vllm_yamls
-      } | LC_ALL=C sort -u
+      local core_tmp
+      core_tmp="$(mktemp)"
+      emit_required_files \
+        "$MANIFESTS/postgres/postgres-deployment.yaml" \
+        "$MANIFESTS/mineru/mineru-deployment.yaml" >"$core_tmp" \
+        || { rm -f "$core_tmp"; return 1; }
+      gather_vllm_yamls >>"$core_tmp" || { rm -f "$core_tmp"; return 1; }
+      LC_ALL=C sort -u "$core_tmp"
+      rm -f "$core_tmp"
       ;;
     app)
-      require_files \
+      emit_required_files \
         "$MANIFESTS/api/api-deployment.yaml" \
         "$MANIFESTS/parser-worker/parser-worker-deployment.yaml" \
         "$MANIFESTS/extractor-worker/extractor-worker-deployment.yaml"
       ;;
     redis)
-      require_files "$MANIFESTS/redis/redis-deployment.yaml"
+      emit_required_files "$MANIFESTS/redis/redis-deployment.yaml"
       ;;
     route)
-      require_files "$MANIFESTS/api/api-route.yaml"
+      emit_required_files "$MANIFESTS/api/api-route.yaml"
       ;;
     *)
-      die "unknown phase: $phase (use config|storage|services|core|app|redis|route|vllm)"
+      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|route|vllm)" >&2
+      return 1
       ;;
   esac
 }
 
 files_default() {
-  {
-    files_for_phase config
-    files_for_phase storage
-    files_for_phase services
-    files_for_phase core
-    files_for_phase app
-    files_for_phase redis
-    files_for_phase route
-  } | awk 'NF && !seen[$0]++'
+  local tmp combined phase
+  tmp="$(mktemp)"
+  combined="$(mktemp)"
+  for phase in config storage services core app redis route; do
+    files_for_phase "$phase" >>"$tmp" || { rm -f "$tmp" "$combined"; return 1; }
+  done
+  awk 'NF && !seen[$0]++' "$tmp" >"$combined"
+  cat "$combined"
+  rm -f "$tmp" "$combined"
 }
 
 collect_files() {
   local phase="${1:-}"
+  local list_tmp
+  list_tmp="$(mktemp)"
   FILES=()
   if [[ -z "$phase" ]]; then
-    while IFS= read -r line; do
-      FILES+=("$line")
-    done < <(files_default)
+    files_default >"$list_tmp" || { rm -f "$list_tmp"; die "failed to collect manifest list"; }
   else
-    while IFS= read -r line; do
-      FILES+=("$line")
-    done < <(files_for_phase "$phase")
+    files_for_phase "$phase" >"$list_tmp" || { rm -f "$list_tmp"; die "failed to collect manifest list"; }
   fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && FILES+=("$line")
+  done <"$list_tmp"
+  rm -f "$list_tmp"
   (( ${#FILES[@]} > 0 )) || die "no manifests selected"
 }
 
@@ -183,7 +195,12 @@ validate_vllm_patch() {
   grep -q 'verify-cpu-logprob-patch.py' "$cm" \
     || die "vllm-cpu-patch ConfigMap must include verify-cpu-logprob-patch.py"
 
-  [[ "$(gather_vllm_yamls | head -1)" == "$MANIFESTS/vllm/vllm-cpu-patch-configmap.yaml" ]] \
+  local vllm_list_tmp first_vllm
+  vllm_list_tmp="$(mktemp)"
+  gather_vllm_yamls >"$vllm_list_tmp" || { rm -f "$vllm_list_tmp"; die "no YAML under manifests/vllm"; }
+  first_vllm="$(head -1 "$vllm_list_tmp")"
+  rm -f "$vllm_list_tmp"
+  [[ "$first_vllm" == "$MANIFESTS/vllm/vllm-cpu-patch-configmap.yaml" ]] \
     || die "vllm-cpu-patch-configmap.yaml must sort before vllm-deployment.yaml under manifests/vllm/"
 }
 
@@ -249,16 +266,15 @@ run_oc() {
     die "unknown oc subcommand: $subcommand"
   fi
 
-  local out
-  if out="$(oc apply "${oc_args[@]}" 2>&1)"; then
+  local out code=0
+  out="$(oc apply "${oc_args[@]}" 2>&1)" || code=$?
+  APPLY_OUTPUT="$out"
+  if [[ "$code" -eq 0 ]]; then
     printf '%s\n' "$out"
-    APPLY_OUTPUT="$out"
   else
-    local code=$?
     printf '%s\n' "$out" >&2
-    APPLY_OUTPUT="$out"
-    exit "$code"
   fi
+  return "$code"
 }
 
 deployments_in_files() {
@@ -287,10 +303,6 @@ maybe_restart_vllm_for_patch_configmap() {
   local ns="$1"
   local output="$2"
   if ! grep -qE 'configmap/vllm-cpu-patch (configured|created)' <<<"$output"; then
-    return
-  fi
-  if grep -qE 'deployment\.apps/vllm-server (configured|created)' <<<"$output"; then
-    echo "skip vllm restart: deployment/vllm-server also changed in this apply"
     return
   fi
   if ! oc get deployment vllm-server -n "$ns" >/dev/null 2>&1; then
@@ -378,9 +390,13 @@ if [[ "$COMMAND" == diff ]]; then
 fi
 
 echo "apply namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files)"
-run_oc apply "$NS" "${FILES[@]}"
+apply_rc=0
+run_oc apply "$NS" "${FILES[@]}" || apply_rc=$?
 maybe_restart_vllm_for_patch_configmap "$NS" "$APPLY_OUTPUT"
-if [[ "$OPT_WAIT" -eq 1 ]]; then
+if [[ "$OPT_WAIT" -eq 1 && "$apply_rc" -eq 0 ]]; then
   cmd_apply_wait "$NS" "${FILES[@]}"
+fi
+if [[ "$apply_rc" -ne 0 ]]; then
+  exit "$apply_rc"
 fi
 echo "apply complete"

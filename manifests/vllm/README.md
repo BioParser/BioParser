@@ -8,4 +8,4 @@ On the course CPU nodes (AVX2), vLLM 0.34’s Triton `_ranks_kernel` can time ou
 
 Edit `cpu-logprob-sitecustomize.py` and `verify-cpu-logprob-patch.py`, then sync into `vllm-cpu-patch-configmap.yaml` (`tests/test_vllm_cpu_patch_manifest.py`). Verify is file and `PYTHONPATH` checks only (no vLLM import on every start).
 
-Changing only the ConfigMap updates files on disk but does not restart the pod; the running process keeps the old code. A Deployment spec change triggers a rollout from `oc apply`. `okd-apply.sh` restarts `vllm-server` only when the patch ConfigMap changed and the Deployment was not updated in the same apply.
+Changing only the ConfigMap updates files on disk but does not restart the pod; the running process keeps the old code. `okd-apply.sh` rollout-restarts `vllm-server` when `oc apply` reports the patch ConfigMap created or configured (even if a later manifest in the same apply failed).
