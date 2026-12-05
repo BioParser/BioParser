@@ -224,9 +224,10 @@ preflight_cluster() {
 
 guard_route_phase() {
   local host
-  host="$(awk '$1 == "host:" { print $2; exit }' "$MANIFESTS/api/api-route.yaml")"
+  host="$(awk '$1 == "host:" { gsub(/"/, "", $2); print $2; exit }' "$MANIFESTS/api/api-route.yaml")"
+  [[ -n "$host" ]] || die "api-route.yaml has no spec.host"
   if [[ "$host" != "$EXPECTED_ROUTE_HOST" ]]; then
-    echo "warning: api-route.yaml host is $host (script expects $EXPECTED_ROUTE_HOST); edit the file if this is intentional" >&2
+    die "api-route.yaml host is $host but okd-apply.sh expects $EXPECTED_ROUTE_HOST; edit both together (see manifests/README.md)"
   fi
   echo "route: will apply host=$host"
 }
@@ -303,6 +304,10 @@ maybe_restart_vllm_for_patch_configmap() {
   local ns="$1"
   local output="$2"
   if ! grep -qE 'configmap/vllm-cpu-patch (configured|created)' <<<"$output"; then
+    return
+  fi
+  if grep -qE 'deployment\.apps/vllm-server (configured|created)' <<<"$output"; then
+    echo "skip vllm restart: deployment/vllm-server also changed in this apply"
     return
   fi
   if ! oc get deployment vllm-server -n "$ns" >/dev/null 2>&1; then
