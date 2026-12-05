@@ -7,6 +7,14 @@ repos:
     rev: "81f5f4cd875cc74ecfdfae601ae47d3fd200ad8d"
     hooks:
       - id: uv-lock
+      - id: uv-lock
+        name: uv lock (mineru cpu)
+        files: ^docker/mineru/cpu/(pyproject\.toml|uv\.lock)$
+        args: [--directory, docker/mineru/cpu]
+      - id: uv-lock
+        name: uv lock (mineru gpu)
+        files: ^docker/mineru/gpu/(pyproject\.toml|uv\.lock)$
+        args: [--directory, docker/mineru/gpu]
 
   - repo: local
     hooks:

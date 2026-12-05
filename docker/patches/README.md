@@ -1,6 +1,6 @@
 # Image patches
 
-Scripts here rewrite installed Python packages. The MinerU image runs `apply_patches.py` in its own layer after the model download, so `APPLY_PATCHES=0` can share the install and the models. BioParser does not import them. Version pins stay on the `uv pip install` line.
+Scripts here rewrite installed Python packages. The MinerU image runs `apply_patches.py` in its own layer after the model download, so `APPLY_PATCHES=0` can share the install and the models. BioParser does not import them. `mineru` and `docvortex` version pins live in [`docker/mineru/`](../mineru/) lock inputs; see [`docker/mineru/README.md`](../mineru/README.md).
 
 ```
 patchkit/hooks.py            generic: Hook, Feature, apply_feature. Knows no package.
