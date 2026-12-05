@@ -1,4 +1,5 @@
-/* Pieces more than one page uses: the job status badge and the progress steps. */
+/* Pieces more than one page uses: the job status badge. The progress steps below are the
+   dashboard's. The job page draws its own steps. */
 
 /* One badge per job status, on the dashboard and the job page, and one for a waiting job
    on the dashboard. The word is always shown; the dot and the color only repeat it. */
