@@ -19,10 +19,21 @@ spec:
       containers:
         - name: vllm
           image: vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
-          command: ["/bin/sh", "-c"]
-          args: [
-            "vllm serve bioparser/bioparser-qwen3.5-4b-b4v6 --dtype bfloat16 --max-model-len 20000 --kv-cache-memory-bytes 2147483648 --max-num-seqs 1 --enforce-eager --language-model-only --enable-prefix-caching"
-          ]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              patch_dir=/etc/bioparser/vllm-cpu-patch
+              test -f "$patch_dir/sitecustomize.py"
+              test -f "$patch_dir/verify-cpu-logprob-patch.py"
+              python3 "$patch_dir/verify-cpu-logprob-patch.py"
+              exec vllm serve bioparser/bioparser-qwen3.5-0.8b-b08v7 \
+                --dtype bfloat16 \
+                --max-model-len 20000 \
+                --kv-cache-memory-bytes 2147483648 \
+                --max-num-seqs 1 \
+                --enforce-eager \
+                --language-model-only \
+                --enable-prefix-caching
           env:
             - name: HOME
               value: "/data"
@@ -37,6 +48,8 @@ spec:
               value: "/data/.cache"
             - name: VLLM_CACHE_ROOT
               value: "/data/.cache/vllm"
+            - name: PYTHONPATH
+              value: "/etc/bioparser/vllm-cpu-patch"
           ports:
             - containerPort: 8000
           startupProbe:
@@ -46,7 +59,7 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
-            failureThreshold: 60
+            failureThreshold: 75
           readinessProbe:
             httpGet:
               path: /health
@@ -71,6 +84,9 @@ spec:
             - name: secrets
               mountPath: /etc/bioparser/secrets
               readOnly: true
+            - name: vllm-cpu-patch
+              mountPath: /etc/bioparser/vllm-cpu-patch
+              readOnly: true
           resources:
             requests:
               cpu: "12"
@@ -94,3 +110,6 @@ spec:
             items:
               - key: HF_TOKEN
                 path: hf_token
+        - name: vllm-cpu-patch
+          configMap:
+            name: vllm-cpu-patch

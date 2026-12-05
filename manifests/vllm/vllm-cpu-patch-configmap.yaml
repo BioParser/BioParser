@@ -1,0 +1,106 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vllm-cpu-patch
+data:
+  # Keep in sync with cpu-logprob-sitecustomize.py (sitecustomize is loaded from this directory).
+  sitecustomize.py: |
+    import sys
+    from importlib.machinery import PathFinder
+
+
+    class _PatchRanksKernel:
+        @classmethod
+        def find_spec(cls, fullname, path=None, target=None):
+            if fullname != "vllm.v1.worker.gpu.sample.logprob":
+                return None
+            if cls in sys.meta_path:
+                sys.meta_path.remove(cls)
+            spec = PathFinder.find_spec(fullname, path, target)
+            if spec and spec.loader:
+                orig_exec = spec.loader.exec_module
+
+                def _exec(module):
+                    orig_exec(module)
+                    import torch
+
+                    class _TorchRanksKernel:
+                        def __getitem__(self, grid):
+                            def _call(
+                                output_ptr,
+                                logits_ptr,
+                                logits_stride,
+                                token_ids_ptr,
+                                vocab_size,
+                                **kwargs,
+                            ):
+                                logits = logits_ptr[:, :vocab_size]
+                                selected = logits.gather(
+                                    -1, token_ids_ptr.to(torch.int64).unsqueeze(-1)
+                                )
+                                output_ptr.copy_((logits >= selected).sum(-1))
+
+                            return _call
+
+                    module._ranks_kernel = _TorchRanksKernel()
+
+                spec.loader.exec_module = _exec
+            return spec
+
+
+    sys.meta_path.insert(0, _PatchRanksKernel)
+  # Keep in sync with verify-cpu-logprob-patch.py
+  verify-cpu-logprob-patch.py: |
+    """Exit non-zero unless the OKD CPU logprob patch is mounted and registered.
+
+    Does not import vLLM or PyTorch (that would add ~10s+ on every pod start). The import hook
+    in sitecustomize.py is checked on sys.meta_path; the first logprob request loads the module.
+    """
+
+    from __future__ import annotations
+
+    import os
+    import sys
+    from pathlib import Path
+
+    PATCH_DIR = Path("/etc/bioparser/vllm-cpu-patch")
+    SITECUSTOMIZE = PATCH_DIR / "sitecustomize.py"
+    VERIFY_SELF = PATCH_DIR / "verify-cpu-logprob-patch.py"
+    PATCH_FINDER_NAME = "_PatchRanksKernel"
+
+
+    def _patch_finder_registered() -> bool:
+        return any(getattr(entry, "__name__", None) == PATCH_FINDER_NAME for entry in sys.meta_path)
+
+
+    def main() -> int:
+        if not SITECUSTOMIZE.is_file():
+            print(f"error: missing {SITECUSTOMIZE}", file=sys.stderr)
+            return 1
+        if not VERIFY_SELF.is_file():
+            print(f"error: missing {VERIFY_SELF}", file=sys.stderr)
+            return 1
+
+        patch_dir = str(PATCH_DIR)
+        pythonpath = os.environ.get("PYTHONPATH", "")
+        if patch_dir not in pythonpath.split(":"):
+            print(
+                "error: PYTHONPATH must include the patch directory before Python starts",
+                file=sys.stderr,
+            )
+            return 1
+
+        if not _patch_finder_registered():
+            print(
+                f"error: {PATCH_FINDER_NAME} not on sys.meta_path; "
+                "sitecustomize.py was not loaded at interpreter startup",
+                file=sys.stderr,
+            )
+            return 1
+
+        print("ok: CPU logprob patch wiring")
+        return 0
+
+
+    if __name__ == "__main__":
+        raise SystemExit(main())

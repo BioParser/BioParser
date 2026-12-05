@@ -84,9 +84,9 @@ Published ports bind to `127.0.0.1` only. Ports, environment variables, log quer
 - **GPU vs CPU mode:** The GPU Compose stack (`docker-compose.gpu.yml`) runs 8 sampled passes with 5-vote value and context consensus (`BIOPARSER_EXTRACT_SAMPLES=8`, `BIOPARSER_EXTRACT_MIN_VOTES=5`, `temperature=1.0`, `min_p=0.2`). The CPU Compose stack (`docker-compose.cpu.yml`) and OKD CPU ConfigMap default to `BIOPARSER_EXTRACT_SAMPLES=0` (single-pass greedy fast path).
 - **Deterministic grounding:** Links each extracted record back to exact table cells (`row`, `column`) or text spans in the `ParserArtifact`, resolves abbreviated taxa and table headers, discards ungrounded values, and maps verified observations to ETS v0.10 rows via the [ETS adapter](docs/ets-adapter.md).
 
-## Running on an OKD-cluster (kubernetes)
+## Running on an OKD cluster (Kubernetes)
 
-The manifest files can be found [here](manifests/). For more info on running BioParser on an OKD-cluster see [here](manifests/README.md).
+Manifests live under [manifests/](manifests/). Run `./manifests/okd-apply.sh validate`, then `diff` and `apply` ([manifests/README.md](manifests/README.md)). vLLM on OKD CPU uses the logprob patch in [manifests/vllm/](manifests/vllm/).
 
 ## Local development (uv)
 
