@@ -36,17 +36,13 @@ ENV UV_CACHE_DIR=/root/.cache/uv \
 
 FROM build AS cpu-build
 
-# The mineru and docvortex pins are checked against MINERU_VERSION and DOCVORTEX_VERSION.
-# mineru takes any docvortex 0.6.x, the library that builds its middle.json: pinned so a new
-# build gives the output the fixtures were made with.
+# Direct deps and the locked transitive set live under docker/mineru/cpu (see docker/mineru/README.md).
+COPY docker/mineru/cpu/pyproject.toml docker/mineru/cpu/uv.lock /tmp/mineru-deps/
 COPY docker/patches/patchkit /tmp/patches/patchkit
 COPY docker/patches/mineru /tmp/patches/mineru
-# FastAPI 0.165 native telemetry calls opentelemetry._logs.get_logger with positional
-# version and provider arguments. opentelemetry-api 1.46.0 broke that (keyword-only);
-# 1.46.1 restored it. Skip 1.46.0 so /v1/health does not return 500 on the CPU image.
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && uv pip install --python /opt/mineru/bin/python "mineru==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1" \
+    && UV_PROJECT_ENVIRONMENT=/opt/mineru uv sync --locked --no-install-project --directory /tmp/mineru-deps \
     && /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages
 
 # g=u gives OpenShift's random UID (group 0) the owner's access.
@@ -58,11 +54,12 @@ FROM build AS gpu-build
 
 # full = torch and vLLM. vLLM pins its torch, so no torch index is chosen here: the PyPI
 # wheels (vLLM 0.30, torch 2.13) are CUDA 13 builds and need an NVIDIA driver for CUDA 13.
+COPY docker/mineru/gpu/pyproject.toml docker/mineru/gpu/uv.lock /tmp/mineru-deps/
 COPY docker/patches/patchkit /tmp/patches/patchkit
 COPY docker/patches/mineru /tmp/patches/mineru
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && uv pip install --python /opt/mineru/bin/python "mineru[full]==4.2.3" "docvortex==0.6.24" "opentelemetry-api>=1.46.1" \
+    && UV_PROJECT_ENVIRONMENT=/opt/mineru uv sync --locked --no-install-project --directory /tmp/mineru-deps \
     && /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages
 
 # Fail the build if torch is not a CUDA build or vLLM does not import.

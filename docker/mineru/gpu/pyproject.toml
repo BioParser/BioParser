@@ -1,0 +1,18 @@
+# Locked dependency set for the MinerU gpu Docker target (mineru-api, Advanced tier).
+# Regenerate: (cd docker/mineru/gpu && uv lock)
+# Pins must match MINERU_VERSION and DOCVORTEX_VERSION in bioparser.parser.backend.mineru.schema.
+
+[project]
+name = "bioparser-mineru-gpu-image"
+version = "0"
+requires-python = "==3.13.*"
+dependencies = [
+    "mineru[full]==4.2.3",
+    "docvortex==0.6.24",
+    # FastAPI 0.165 native telemetry calls get_logger with positional args; 1.46.0 broke that.
+    "opentelemetry-api>=1.46.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.14.0"]
+build-backend = "uv_build"
