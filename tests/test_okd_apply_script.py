@@ -2,9 +2,15 @@
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="okd-apply.sh is a POSIX OKD helper",
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "manifests" / "okd-apply.sh"
