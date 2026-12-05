@@ -119,20 +119,50 @@ def repeat_jitter(documents: Sequence[Any]) -> RepeatJitter:
     return RepeatJitter(tuple(paths), tuple(tables))
 
 
+def length_jitter_paths(baseline: RepeatJitter, patched: RepeatJitter) -> tuple[str, ...]:
+    """Jitter paths that are a list length.
+
+    One added or removed item shifts every later index. Those indexes are not
+    independent movement, so a PDF with one of these paths is inconclusive.
+    """
+    found: list[str] = []
+    for path in (*baseline.diffs, *patched.diffs):
+        if _is_length_path(path) and path not in found:
+            found.append(path)
+    return tuple(found)
+
+
+def under_length_jitter(path: str, length_paths: Sequence[str]) -> bool:
+    """True when ``path`` is a length change or an index on that list."""
+    for prefix in _length_prefixes(length_paths):
+        if prefix == "":
+            if path == "length" or path.startswith("["):
+                return True
+            continue
+        if path == f"{prefix}.length" or path.startswith(f"{prefix}["):
+            return True
+    return False
+
+
 def stable_diffs(
     compared: Sequence[CompareResult], baseline: RepeatJitter, patched: RepeatJitter
 ) -> tuple[str, ...]:
     """Cross-image differences that neither image moved between its own repeats.
 
     A path that changes from one repeat to the next is MinerU moving its own output.
-    It stays in the jitter report and does not fail the run. Two repeats can miss a
-    path that would move on a third.
+    It stays in the jitter report and does not fail the run. A list length is not
+    that kind of movement. The length path and the indexes after it stay in the
+    result, and the PDF is inconclusive. Two repeats can miss a path that would
+    move on a third.
     """
     unstable = set(baseline.diffs) | set(patched.diffs)
+    length_paths = length_jitter_paths(baseline, patched)
     found: list[str] = []
     for result in compared:
         for path in result.diffs:
-            if path not in unstable and path not in found:
+            if path in unstable and not under_length_jitter(path, length_paths):
+                continue
+            if path not in found:
                 found.append(path)
     return tuple(found)
 
@@ -237,3 +267,18 @@ def _table_html_changes(
 
 def _here(prefix: str) -> str:
     return prefix or "$"
+
+
+def _is_length_path(path: str) -> bool:
+    return path == "length" or path.endswith(".length")
+
+
+def _length_prefixes(length_paths: Sequence[str]) -> tuple[str, ...]:
+    prefixes: list[str] = []
+    for path in length_paths:
+        if not _is_length_path(path):
+            continue
+        prefix = "" if path == "length" else path[: -len(".length")]
+        if prefix not in prefixes:
+            prefixes.append(prefix)
+    return tuple(prefixes)

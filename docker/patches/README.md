@@ -13,7 +13,7 @@ patchkit/guard.py            isolated(). A patch failure stays inside the patch.
 
 A hook swaps one exact piece of installed source for a few lines that call the feature's runtime. The runtime holds the logic: plain typed Python that tests import. It may import ``patchkit.guard``. Applying a feature copies that package into site-packages. Applying a feature twice changes nothing. A hook whose source has moved stops the script, so a new release never gets half a patch.
 
-To add a feature, create `<image>/<feature>/` with a `hooks.py` that defines `FEATURE`, then add it to `FEATURES` in the image's `apply_patches.py`. The Dockerfile copies `patchkit` and the image directory after the model download, and runs `apply_patches.py` with the site-packages path unless `APPLY_PATCHES=0`.
+To add a feature, create `<image>/<feature>/` with a `hooks.py` that defines `FEATURE`, then add it to `FEATURES` in the image's `apply_patches.py`. The Dockerfile copies `patchkit` and the image directory after the model download, and runs `apply_patches.py` with the site-packages path unless `APPLY_PATCHES=0`. A value other than 0 or 1 fails the build.
 
 ## mineru image
 

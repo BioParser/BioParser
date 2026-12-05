@@ -3,7 +3,8 @@
 #   docker build -f docker/mineru.Dockerfile --target gpu -t bioparser-mineru:gpu .
 #
 # APPLY_PATCHES=0 skips the patch step. The install and the model download stay in earlier
-# layers, so a baseline tag and a patched tag share them. The parity harness uses that.
+# layers, so a baseline tag and a patched tag share them. A value other than 0 or 1 fails
+# the build. The parity harness uses that.
 #
 # cpu: mineru with ONNX small models, serving the Basic tier (layout, OCR, formula and table
 # models, no VLM). gpu: mineru[full], torch small models plus MinerU's VLM on vLLM, serving
@@ -60,6 +61,9 @@ COPY docker/patches/mineru /tmp/patches/mineru
 ARG APPLY_PATCHES=1
 RUN if [ "$APPLY_PATCHES" = 1 ]; then \
       /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages; \
+    elif [ "$APPLY_PATCHES" != 0 ]; then \
+      echo "APPLY_PATCHES must be 0 or 1, got: ${APPLY_PATCHES}" >&2; \
+      exit 1; \
     fi
 
 FROM build AS gpu-build
@@ -85,6 +89,9 @@ COPY docker/patches/mineru /tmp/patches/mineru
 ARG APPLY_PATCHES=1
 RUN if [ "$APPLY_PATCHES" = 1 ]; then \
       /opt/mineru/bin/python /tmp/patches/mineru/apply_patches.py /opt/mineru/lib/python3.13/site-packages; \
+    elif [ "$APPLY_PATCHES" != 0 ]; then \
+      echo "APPLY_PATCHES must be 0 or 1, got: ${APPLY_PATCHES}" >&2; \
+      exit 1; \
     fi
 
 #-------------------------------------------

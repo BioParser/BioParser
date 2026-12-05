@@ -33,11 +33,13 @@ from .compare import (
     TableHtmlChange,
     compare_documents,
     json_size,
+    length_jitter_paths,
     path_pattern,
     percent_change,
     repeat_jitter,
     stable_diffs,
     stripped_document,
+    under_length_jitter,
 )
 
 BASE_URL = "http://127.0.0.1:8001"
@@ -221,7 +223,8 @@ async def _visit(
             for tier in tiers
         }
         try:
-            await _warmup(clients[tiers[0]], warmup_bytes)
+            for tier in tiers:
+                await _warmup(clients[tier], tier, warmup_bytes)
             for cell in chunk:
                 run = runs[cell.tier][cell.name]
                 slot = run.baseline if role == "baseline" else run.patched
@@ -248,6 +251,7 @@ def _tier_body(runs: dict[str, _PdfRun], gpu: bool) -> tuple[dict[str, Any], int
         baseline_jitter = repeat_jitter(run.baseline_docs)
         patched_jitter = repeat_jitter(run.patched_docs)
         diffs = stable_diffs(run.compared, baseline_jitter, patched_jitter)
+        length_paths = length_jitter_paths(baseline_jitter, patched_jitter)
         grouped: dict[str, int] = {}
         for path in diffs:
             pattern = path_pattern(path)
@@ -255,7 +259,10 @@ def _tier_body(runs: dict[str, _PdfRun], gpu: bool) -> tuple[dict[str, Any], int
         leaks = list(dict.fromkeys(path for item in run.compared for path in item.leaks))
         errors = max((item.errors for item in run.compared), default=0)
         patch_log = any(sample.patch_log for sample in run.baseline + run.patched)
-        ok = not leaks and errors == 0 and not patch_log and not diffs
+        real = [path for path in diffs if not under_length_jitter(path, length_paths)]
+        hard = bool(leaks or errors or patch_log or real)
+        inconclusive = bool(length_paths) and not hard
+        ok = not hard and not inconclusive
         if not ok:
             failed = 1
         change = _changes(run, gpu)
@@ -265,6 +272,8 @@ def _tier_body(runs: dict[str, _PdfRun], gpu: bool) -> tuple[dict[str, Any], int
             worst_change = wall
         pdfs[name] = {
             "ok": ok,
+            "inconclusive": inconclusive,
+            "length_jitter": list(length_paths),
             "patch_log": patch_log,
             "leaks": leaks,
             "diffs": list(diffs),
@@ -318,8 +327,8 @@ async def _leak(options: Options, pdfs: Sequence[tuple[str, bytes]]) -> dict[str
     return {"passes": passes}
 
 
-async def _warmup(client: MinerUClient, warmup_bytes: bytes) -> None:
-    _say(f"warm-up {NOISE_PDF.name}")
+async def _warmup(client: MinerUClient, tier: str, warmup_bytes: bytes) -> None:
+    _say(f"warm-up {tier} {NOISE_PDF.name}")
     await client.parse(filename=NOISE_PDF.name, content=warmup_bytes)
 
 
@@ -617,8 +626,9 @@ def _print_report(report: dict[str, Any], run_dir: Path) -> None:
             memory = pdf["change_percent"].get("memory_peak_bytes")
             base = pdf["baseline"]["wall_s"]["median"]
             patched = pdf["patched"]["wall_s"]["median"]
+            mark = "inc" if pdf["inconclusive"] else str(pdf["ok"])
             print(
-                f"{tier:<10} {name[:28]:<28} {pdf['ok']!s:<5} "
+                f"{tier:<10} {name[:28]:<28} {mark:<5} "
                 f"{_pair(base, patched):>14} {_pct(wall):>8} {_pct(memory):>8}"
             )
         worst = body["worst_pdf"]
@@ -627,9 +637,18 @@ def _print_report(report: dict[str, Any], run_dir: Path) -> None:
         for name, pdf in body["pdfs"].items():
             if pdf["ok"]:
                 continue
+            if pdf["inconclusive"]:
+                print(f"  {tier} {name} inconclusive")
+                for path in pdf["length_jitter"]:
+                    print(f"    {path}")
+                for path in pdf["diffs"][:FIRST_PATHS]:
+                    print(f"    {path}")
+                continue
             print(f"  {tier} {name} failed")
             for path in pdf["diffs"][:FIRST_PATHS]:
                 print(f"    {path}")
+            for path in pdf["length_jitter"]:
+                print(f"    length {path}")
             if pdf["leaks"]:
                 print(f"    leaked {', '.join(pdf['leaks'])}")
             if pdf["errors"]:

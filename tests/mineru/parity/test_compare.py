@@ -3,11 +3,13 @@ from typing import Any
 
 from .compare import (
     compare_documents,
+    length_jitter_paths,
     line_errors,
     path_pattern,
     percent_change,
     repeat_jitter,
     stable_diffs,
+    under_length_jitter,
 )
 
 _PAGE = {
@@ -112,6 +114,21 @@ def test_a_path_that_moves_between_repeats_does_not_fail_the_run() -> None:
     assert stable_diffs([moving, held], jitter, repeat_jitter([])) == (
         "pages[0].blocks[0].content",
     )
+
+
+def test_a_length_change_does_not_hide_the_later_index() -> None:
+    first = _document()
+    second = _document()
+    inserted = copy.deepcopy(_PAGE)
+    inserted["content"] = "inserted"
+    second["pages"][0]["blocks"].insert(0, inserted)
+    jitter = repeat_jitter([first, second])
+    assert length_jitter_paths(jitter, repeat_jitter([])) == ("pages[0].blocks.length",)
+    assert under_length_jitter("pages[0].blocks[0].content", ("pages[0].blocks.length",))
+    patched = _document()
+    patched["pages"][0]["blocks"][0]["content"] = "patched"
+    result = compare_documents(first, patched)
+    assert stable_diffs([result], jitter, repeat_jitter([])) == ("pages[0].blocks[0].content",)
 
 
 def test_one_repeat_has_no_jitter() -> None:

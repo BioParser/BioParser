@@ -4,7 +4,7 @@ Compares one unpatched MinerU image with the patched image and writes one folder
 
 ## Images
 
-`APPLY_PATCHES=0` skips the patch step. The install and the model download are earlier layers, so the two tags share them.
+`APPLY_PATCHES=0` skips the patch step. The install and the model download are earlier layers, so the two tags share them. A value other than 0 or 1 fails the build.
 
 ```sh
 docker build -f docker/mineru.Dockerfile --target gpu --build-arg APPLY_PATCHES=0 -t bioparser-mineru:gpu-baseline .
@@ -42,7 +42,7 @@ uv run python -m tests.mineru.parity \
 
 For a first look, pass one tier and `--repeats 1`, and point `--pdf-dir` at a directory with one short PDF.
 
-One container runs at a time, and it stays up across tiers and repeats. The work is split into batches of about 30 measured parses. A batch ends on a whole PDF and tier, so the count can land a little over or under 30. One PDF at one tier is never split. The images alternate which one starts a batch. Each container start parses `tests/parser/fixtures/plos-biology-3000248.pdf` once and discards that time, so the timed parse is not the first request against a cold model. With two or more repeats, the report lists JSON paths that differ between those repeats of each PDF, on the baseline image and on the patched image. A path that moves there is left out of the failure. A path that stays put on both images and still differs between them fails the run. Two repeats can miss a path that would move on a third.
+One container runs at a time, and it stays up across tiers and repeats. The work is split into batches of about 30 measured parses. A batch ends on a whole PDF and tier, so the count can land a little over or under 30. One PDF at one tier is never split. The images alternate which one starts a batch. Each container start parses `tests/parser/fixtures/plos-biology-3000248.pdf` once for every tier in that batch and discards that time, so the timed parse is not the first request on that tier. With two or more repeats, the report lists JSON paths that differ between those repeats of each PDF, on the baseline image and on the patched image. A path that moves there is left out of the failure. A list length is not left out. That PDF is inconclusive, and the indexes after the length stay in the comparison. A path that stays put on both images and still differs between them fails the run. Two repeats can miss a path that would move on a third.
 
 ## What fails
 
