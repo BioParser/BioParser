@@ -259,3 +259,6 @@ frontend/dist/
 # Traefik Basic Auth users hold password hashes. See docker/traefik/users.example.
 docker/traefik/users
 .artifacts/
+
+# MinerU parity harness output.
+parity-out/
