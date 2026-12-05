@@ -778,6 +778,26 @@ def test_entry_points_return_no_cells_when_they_fail(
         assert messages.count(f"patch function {name} failed") == 1
 
 
+def test_span_keys_match_the_stored_table_parser() -> None:
+    from bioparser.parser.backend.mineru.tables import table_from_html
+
+    html = (
+        "<table>"
+        "<tr><th rowspan='2'>A</th><td>B</td><td colspan='2'>C</td></tr>"
+        "<tr><td>D</td><td>E</td><td>F</td></tr>"
+        "<tr><td colspan='2'>G</td><td>H</td><td>I</td></tr>"
+        "</table>"
+    )
+    parser = _MATCH._VlmCellTexts()
+    parser.feed(html)
+    parser.close()
+    table = table_from_html(html)
+    assert table is not None
+    stored = [(cell.row, cell.column) for cell in table.cells]
+    assert stored == parser.order
+    assert set(stored) == parser.keys
+
+
 def test_vlm_geometry_error_stays_in_the_patch(caplog: pytest.LogCaptureFixture) -> None:
     def boom(*_args: object) -> None:
         raise RuntimeError("crop")
@@ -788,8 +808,8 @@ def test_vlm_geometry_error_stays_in_the_patch(caplog: pytest.LogCaptureFixture)
     fragment = textwrap.dedent(window.new)
     start = fragment.index("if effort")
     fragment = fragment[start:].replace(
-        "from .tables import _apply_vlm_table_cell_geometry",
-        "_apply_vlm_table_cell_geometry = _boom",
+        "bioparser_tables._bioparser_apply_vlm_table_cell_geometry(",
+        "_boom(",
     )
     namespace: dict[str, Any] = {
         "_boom": boom,
@@ -804,6 +824,6 @@ def test_vlm_geometry_error_stays_in_the_patch(caplog: pytest.LogCaptureFixture)
         assert namespace["_run"]() == []
     assert take_errors() == 1
     assert any(
-        record.getMessage() == "patch function _apply_vlm_table_cell_geometry failed"
+        record.getMessage() == "patch function _bioparser_apply_vlm_table_cell_geometry failed"
         for record in caplog.records
     )

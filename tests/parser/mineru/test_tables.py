@@ -125,6 +125,29 @@ def test_a_table_without_the_extension_keeps_empty_cells() -> None:
     assert content.cells[0].lines == []
 
 
+def test_cells_with_geometry_keeps_the_cell_when_lines_do_not_fit_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from bioparser.parser.backend.mineru import tables as tables_mod
+    from bioparser.parser.models import TableCell, TextLine
+
+    bad = TextLine(
+        start=0,
+        end=4,
+        y0=0.2,
+        y1=0.3,
+        x0=[0.1, 0.2, 0.3, 0.4],
+        x1=[0.2, 0.3, 0.4, 0.5],
+    )
+    monkeypatch.setattr(tables_mod, "text_lines_for_block", lambda _text, _raw: [bad])
+    cell = TableCell(row=0, column=0, text="ab")
+    updated = tables_mod.cells_with_geometry(
+        [cell],
+        {(0, 0): {"bbox": [0.1, 0.2, 0.5, 0.4], "lines": [{"glyphs": []}]}},
+    )
+    assert updated == [cell]
+
+
 def test_cell_lines_drop_glyph_spans_wider_than_the_measured_box() -> None:
     from bioparser.parser.backend.mineru.tables import _cell_lines, _lines_fit_cell
     from bioparser.parser.models import BoundingBox

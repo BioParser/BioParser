@@ -25,6 +25,16 @@ _TABLES = "mineru/backend/analysis/pdf/tables.py"
 _WINDOW = "mineru/backend/analysis/pdf/window.py"
 _HYBRID = "mineru/model/runtime/hybrid.py"
 _GLYPHS = "bioparser_glyphs.py"
+# Private MinerU names the vision cell pass calls. A rename fails the image build.
+_VLM_HELPERS = (
+    "BlockType",
+    "_bbox_to_pixel_bbox",
+    "_has_non_empty_table_content",
+    "_normalize_visual_block_angle",
+    "_prepare_medium_table_ocr_results",
+    "_rotate_visual_block_image_to_upright",
+    "normalize_to_int_bbox",
+)
 
 # -- 1. DocVortex native recovery: cells on the HTML and through PDFTableResult ------
 
@@ -246,84 +256,6 @@ MINERU_TABLE_HOOKS = (
 
 VLM_GEOMETRY_HOOKS = (
     Hook(
-        _TABLES,
-        """def _remove_flash_ocr_table_inner_blocks(
-""",
-        """def _collect_vlm_table_geometry_tasks(
-    model_list: list[list[dict[str, Any]]],
-    np_images: list[np.ndarray],
-) -> list[dict[str, Any]]:
-    \"\"\"Tables that already have VLM HTML but no measured cell boxes.\"\"\"
-    table_tasks: list[dict[str, Any]] = []
-    for page_idx, (page_model_list, np_image) in enumerate(zip(model_list, np_images, strict=False)):
-        if not isinstance(page_model_list, list):
-            continue
-        image_h, image_w = np_image.shape[:2]
-        page_size = (image_w, image_h)
-        for block in page_model_list:
-            if not isinstance(block, dict) or block.get("type") != BlockType.TABLE:
-                continue
-            if not _has_non_empty_table_content(block):
-                continue
-            existing = block.get("bioparser_table_cells")
-            if isinstance(existing, list) and existing:
-                continue
-            vlm_html = bioparser_tables._bioparser_vlm_table_html(block)
-            if not vlm_html:
-                continue
-            pixel_bbox = _bbox_to_pixel_bbox(block.get("bbox"), page_size)
-            table_bbox = normalize_to_int_bbox(pixel_bbox, image_size=(image_h, image_w))
-            if table_bbox is None:
-                continue
-            x0, y0, x1, y1 = table_bbox
-            table_crop = np_image[y0:y1, x0:x1].copy()
-            if table_crop.size == 0:
-                continue
-            angle = _normalize_visual_block_angle(block.get("angle", 0))
-            rotated_crop = _rotate_visual_block_image_to_upright(table_crop, angle)
-            table_tasks.append(
-                {
-                    "page_idx": page_idx,
-                    "table_block": block,
-                    "table_bbox": table_bbox,
-                    "angle": angle,
-                    "table_img": rotated_crop,
-                    "wired_table_img": rotated_crop,
-                    "page_size": page_size,
-                    "ocr_result": [],
-                    "atomic_token_indices": frozenset(),
-                    "table_res": {},
-                    "inline_objects": [],
-                    "vlm_html": vlm_html,
-                }
-            )
-    return table_tasks
-
-
-def _apply_vlm_table_cell_geometry(
-    local_model_context: HybridLocalModelContext,
-    model_list: list[list[dict[str, Any]]],
-    np_images: list[np.ndarray],
-) -> None:
-    \"\"\"Second pass: keep the vision HTML and find each cell's ink on the crop.\"\"\"
-    table_tasks = _collect_vlm_table_geometry_tasks(model_list, np_images)
-    if not table_tasks:
-        return
-
-    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
-
-    # The matcher fits its own row and column bands from the OCR, so no structure
-    # model runs here.
-    for table_task in table_tasks:
-        if isinstance(table_task.get("table_block"), dict):
-            bioparser_tables._bioparser_attach_vlm_cells(table_task)
-
-
-def _remove_flash_ocr_table_inner_blocks(
-""",
-        marker="def _collect_vlm_table_geometry_tasks(",
-    ),
-    Hook(
         _WINDOW,
         """    with stage_timer("pdf.image_assets"):
         _attach_visual_block_images(
@@ -341,9 +273,9 @@ def _remove_flash_ocr_table_inner_blocks(
         )
     if effort in {"high", "xhigh"}:
         try:
-            from .tables import _apply_vlm_table_cell_geometry
-
-            _apply_vlm_table_cell_geometry(local_model_context, window_model_list, np_images)
+            bioparser_tables._bioparser_apply_vlm_table_cell_geometry(
+                local_model_context, window_model_list, np_images
+            )
         except Exception:
             import logging
 
@@ -353,12 +285,14 @@ def _remove_flash_ocr_table_inner_blocks(
             # keeps the vision HTML and gets no cell boxes.
             note_failure()
             logging.getLogger("bioparser.patchkit").exception(
-                "patch function _apply_vlm_table_cell_geometry failed"
+                "patch function _bioparser_apply_vlm_table_cell_geometry failed"
             )
     return window_model_list
 """,
+        marker="bioparser_tables._bioparser_apply_vlm_table_cell_geometry(",
     ),
 )
+
 
 # The detector shrinks a crop until its long side is 960. A wide table of small digits
 # is then read from about half size. Table OCR keeps the crop up to the 4000px cap.
@@ -567,4 +501,5 @@ FEATURE = Feature(
         ),
         "Apply glyph_edges before table_cells": (_GLYPHS,),
     },
+    symbols={_TABLES: _VLM_HELPERS},
 )

@@ -213,8 +213,9 @@ def cells_with_geometry(
         try:
             measured_bbox = _cell_bbox(raw.get("bbox"))
             updated.append(
-                cell.model_copy(
-                    update={
+                TableCell.model_validate(
+                    {
+                        **cell.model_dump(),
                         "bbox": measured_bbox,
                         "lines": _cell_lines(cell.text, raw.get("lines"), measured_bbox),
                     }

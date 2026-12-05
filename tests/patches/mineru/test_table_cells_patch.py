@@ -93,7 +93,12 @@ def _assert_table_patch(site: Path) -> None:
     assert "bioparser_tables._bioparser_structure_cells" in _text(site, _TABLE_PATCH._TABLES)
     assert "register_document_extension" in runtime.read_text(encoding="utf-8")
     assert "bioparser_tables" not in glyphs.read_text(encoding="utf-8")
-    assert "def _apply_vlm_table_cell_geometry" in _text(site, _TABLE_PATCH._TABLES)
+    runtime_text = runtime.read_text(encoding="utf-8")
+    assert "def _bioparser_apply_vlm_table_cell_geometry" in runtime_text
+    assert "def _apply_vlm_table_cell_geometry" not in _text(site, _TABLE_PATCH._TABLES)
+    assert "bioparser_tables._bioparser_apply_vlm_table_cell_geometry" in _text(
+        site, _TABLE_PATCH._WINDOW
+    )
     assert 'block.get("bioparser_table_cells")' in _text(site, "bioparser_tables.py")
 
 

@@ -11,6 +11,7 @@ a new release never gets half a patch.
 from __future__ import annotations
 
 import ast
+import re
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
@@ -38,6 +39,8 @@ class Feature(NamedTuple):
     hooks: tuple[Hook, ...]
     # A reason to a list of files that must exist, so a wrong version fails clearly.
     required: dict[str, tuple[str, ...]]
+    # Names that must still be bound in a file. A renamed private helper fails the build.
+    symbols: dict[str, tuple[str, ...]] | None = None
 
 
 def install_support(site_packages: Path) -> None:
@@ -85,6 +88,10 @@ def ensure_import(path: Path, module: str) -> None:
     raise SystemExit(f"patch does not match {path}. It has no import to anchor on.")
 
 
+def _name_is_bound(text: str, name: str) -> bool:
+    return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+
 def apply_feature(site_packages: Path, feature: Feature) -> None:
     for reason, files in feature.required.items():
         for relative in files:
@@ -92,6 +99,15 @@ def apply_feature(site_packages: Path, feature: Feature) -> None:
                 raise SystemExit(
                     f"patch {feature.name} does not match {site_packages / relative}. {reason}."
                 )
+    for relative, names in (feature.symbols or {}).items():
+        path = site_packages / relative
+        if not path.is_file():
+            raise SystemExit(f"patch {feature.name} does not match {path}. The file is missing.")
+        text = path.read_text(encoding="utf-8")
+        missing = [name for name in names if not _name_is_bound(text, name)]
+        if missing:
+            joined = ", ".join(missing)
+            raise SystemExit(f"patch {feature.name} does not match {path}. Missing {joined}.")
     install_support(site_packages)
     for name in feature.modules:
         shutil.copyfile(feature.source / f"{name}.py", site_packages / f"{name}.py")

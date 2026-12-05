@@ -511,6 +511,87 @@ def _bioparser_place_upright_cells(
     return placed
 
 
+def _bioparser_collect_vlm_table_geometry_tasks(
+    model_list: Any, np_images: Any
+) -> list[dict[str, Any]]:
+    """Tables that already have vision HTML but no measured cell boxes."""
+    from mineru.backend.analysis.pdf.tables import (  # type: ignore[import-not-found]
+        BlockType,
+        _bbox_to_pixel_bbox,
+        _has_non_empty_table_content,
+        _normalize_visual_block_angle,
+        _rotate_visual_block_image_to_upright,
+        normalize_to_int_bbox,
+    )
+
+    table_tasks: list[dict[str, Any]] = []
+    for page_idx, (page_model_list, np_image) in enumerate(
+        zip(model_list, np_images, strict=False)
+    ):
+        if not isinstance(page_model_list, list):
+            continue
+        image_h, image_w = np_image.shape[:2]
+        page_size = (image_w, image_h)
+        for block in page_model_list:
+            if not isinstance(block, dict) or block.get("type") != BlockType.TABLE:
+                continue
+            if not _has_non_empty_table_content(block):
+                continue
+            existing = block.get("bioparser_table_cells")
+            if isinstance(existing, list) and existing:
+                continue
+            vlm_html = _bioparser_vlm_table_html(block)
+            if not vlm_html:
+                continue
+            pixel_bbox = _bbox_to_pixel_bbox(block.get("bbox"), page_size)
+            table_bbox = normalize_to_int_bbox(pixel_bbox, image_size=(image_h, image_w))
+            if table_bbox is None:
+                continue
+            x0, y0, x1, y1 = table_bbox
+            table_crop = np_image[y0:y1, x0:x1].copy()
+            if table_crop.size == 0:
+                continue
+            angle = _normalize_visual_block_angle(block.get("angle", 0))
+            rotated_crop = _rotate_visual_block_image_to_upright(table_crop, angle)
+            table_tasks.append(
+                {
+                    "page_idx": page_idx,
+                    "table_block": block,
+                    "table_bbox": table_bbox,
+                    "angle": angle,
+                    "table_img": rotated_crop,
+                    "wired_table_img": rotated_crop,
+                    "page_size": page_size,
+                    "ocr_result": [],
+                    "atomic_token_indices": frozenset(),
+                    "table_res": {},
+                    "inline_objects": [],
+                    "vlm_html": vlm_html,
+                }
+            )
+    return table_tasks
+
+
+def _bioparser_apply_vlm_table_cell_geometry(
+    local_model_context: Any,
+    model_list: Any,
+    np_images: Any,
+) -> None:
+    """Second pass: keep the vision HTML and find each cell's ink on the crop.
+
+    No structure model runs. The matcher fits its own row and column bands from the OCR.
+    """
+    from mineru.backend.analysis.pdf.tables import _prepare_medium_table_ocr_results
+
+    table_tasks = _bioparser_collect_vlm_table_geometry_tasks(model_list, np_images)
+    if not table_tasks:
+        return
+    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
+    for table_task in table_tasks:
+        if isinstance(table_task.get("table_block"), dict):
+            _bioparser_attach_vlm_cells(table_task)
+
+
 @isolated(nothing)
 def _bioparser_attach_vlm_cells(table_task: Any) -> None:
     """Find each cell of a VLM table on its crop and store the result on the block.
@@ -560,7 +641,11 @@ def _bioparser_cells_matching(content: str) -> list[dict[str, object]]:
 
 
 def _bioparser_split_tables(harvested: dict[str, object]) -> dict[str, object] | None:
-    """Move cell geometry out of the glyph snapshot into its own extension."""
+    """Move cell geometry out of the glyph snapshot into its own extension.
+
+    This pops ``cells`` off the live capture. ``attach_lines`` runs it before copying
+    ``bioparser_lines``, so that copy does not keep the cell payload.
+    """
     pages = harvested.get("pages")
     if not isinstance(pages, list):
         return None

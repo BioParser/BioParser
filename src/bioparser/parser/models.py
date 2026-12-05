@@ -172,7 +172,10 @@ class TextLine(BaseModel):
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema: Any, handler: Any) -> dict[str, Any]:
-        """The serializer returns a dict, so publish the field schema instead."""
+        """The wrap serializer makes Pydantic publish that serializer's schema.
+
+        The serializer returns a dict, so publish the field schema instead.
+        """
         schema = cast(dict[str, Any], handler(core_schema))
         if "properties" in schema:
             return schema

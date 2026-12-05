@@ -212,6 +212,11 @@ def _runs(placed: _Placements) -> list[list[int]]:
     return runs
 
 
+# How far character tops or bottoms may drift, as a fraction of the page, and still
+# share one horizontal band. A larger spread is a vertical line, in body text or a cell.
+_VERTICAL_SPREAD = 0.004
+
+
 def _line_for_run(run: list[int], placed: _Placements) -> TextLine:
     start, end = run[0], run[-1] + 1
     x0: list[float | None] = [None] * (end - start)
@@ -226,8 +231,9 @@ def _line_for_run(run: list[int], placed: _Placements) -> TextLine:
     tops = [value for value in glyph_y0 if value is not None]
     bottoms = [value for value in glyph_y1 if value is not None]
     # Letters in one band share the line's y. Letters stacked down the page keep a band each.
+    # Body text and table cells use the same cutoff, as a fraction of the page.
     stacked = bool(tops and bottoms) and (
-        max(tops) - min(tops) > 0.004 or max(bottoms) - min(bottoms) > 0.004
+        max(tops) - min(tops) > _VERTICAL_SPREAD or max(bottoms) - min(bottoms) > _VERTICAL_SPREAD
     )
     first = placed[start]
     if not stacked:

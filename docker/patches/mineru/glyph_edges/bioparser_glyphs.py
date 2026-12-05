@@ -838,15 +838,17 @@ def attach_lines(middle_json: Any) -> Any:
     try:
         captured = _captured.get()
         if isinstance(captured, dict) and captured.get("pages"):
-            published = _published_lines(captured)
-            middle_json.extensions = {**middle_json.extensions, "bioparser_lines": published}
+            # Cell geometry rides in this capture. Extensions lift it out before the
+            # lines are copied, so a later copy of bioparser_lines cannot keep it.
             for contributor in tuple(_document_extensions):
                 _apply_document_extension(middle_json, contributor, captured)
+            published = _published_lines(captured)
             errors = take_errors()
             if errors:
                 published["errors"] = errors
-                middle_json.extensions = {**middle_json.extensions, "bioparser_lines": published}
+            middle_json.extensions = {**middle_json.extensions, "bioparser_lines": published}
         else:
+            # No captured pages, so there is no cell payload to publish either.
             errors = take_errors()
             if errors:
                 # No lines, but a patch failed. The count is the only sign in the output.
