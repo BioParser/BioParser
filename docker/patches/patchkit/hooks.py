@@ -1,8 +1,8 @@
 """Apply source hooks to installed Python packages.
 
-A patch is a ``Feature``: a runtime module plus the hooks that call it. A hook swaps one
-exact piece of installed source for a few lines. The runtime module holds the logic, so
-it is plain Python that tests import. This file knows no package and no feature.
+A patch is a ``Feature``: runtime modules plus the hooks that call the first. A hook swaps
+one exact piece of installed source for a few lines. The runtime modules hold the logic,
+so they are plain Python that tests import. This file knows no package and no feature.
 
 Applying a feature twice does nothing. A hook whose source has moved stops the script, so
 a new release never gets half a patch.
@@ -11,6 +11,7 @@ a new release never gets half a patch.
 from __future__ import annotations
 
 import ast
+import re
 import shutil
 from collections.abc import Iterable
 from pathlib import Path
@@ -23,18 +24,23 @@ class Hook(NamedTuple):
     path: str
     old: str
     new: str
+    # Text that proves the hook is already in. Use it when ``new`` has since changed, so a
+    # reapplied hook does not stack a second copy.
+    marker: str = ""
 
 
 class Feature(NamedTuple):
-    """One patch: a runtime module copied into site-packages, and the hooks that call it."""
+    """One patch: runtime modules copied into site-packages, and the hooks that call them."""
 
     name: str
-    # The runtime module's name. Its source is ``source / f"{module}.py"``.
-    module: str
+    # Runtime module names, copied from ``source / f"{name}.py"``. Hooks import the first.
+    modules: tuple[str, ...]
     source: Path
     hooks: tuple[Hook, ...]
     # A reason to a list of files that must exist, so a wrong version fails clearly.
     required: dict[str, tuple[str, ...]]
+    # Names that must still be bound in a file. A renamed private helper fails the build.
+    symbols: dict[str, tuple[str, ...]] | None = None
 
 
 def install_support(site_packages: Path) -> None:
@@ -54,7 +60,7 @@ def apply_hook(site_packages: Path, hook: Hook) -> None:
     if not path.is_file():
         raise SystemExit(f"patch does not match {path}. The file is missing.")
     text = path.read_text(encoding="utf-8")
-    if hook.new in text:
+    if hook.new in text or (hook.marker and hook.marker in text):
         return
     if hook.old not in text:
         raise SystemExit(
@@ -82,6 +88,10 @@ def ensure_import(path: Path, module: str) -> None:
     raise SystemExit(f"patch does not match {path}. It has no import to anchor on.")
 
 
+def _name_is_bound(text: str, name: str) -> bool:
+    return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+
 def apply_feature(site_packages: Path, feature: Feature) -> None:
     for reason, files in feature.required.items():
         for relative in files:
@@ -89,12 +99,22 @@ def apply_feature(site_packages: Path, feature: Feature) -> None:
                 raise SystemExit(
                     f"patch {feature.name} does not match {site_packages / relative}. {reason}."
                 )
+    for relative, names in (feature.symbols or {}).items():
+        path = site_packages / relative
+        if not path.is_file():
+            raise SystemExit(f"patch {feature.name} does not match {path}. The file is missing.")
+        text = path.read_text(encoding="utf-8")
+        missing = [name for name in names if not _name_is_bound(text, name)]
+        if missing:
+            joined = ", ".join(missing)
+            raise SystemExit(f"patch {feature.name} does not match {path}. Missing {joined}.")
     install_support(site_packages)
-    shutil.copyfile(feature.source / f"{feature.module}.py", site_packages / f"{feature.module}.py")
+    for name in feature.modules:
+        shutil.copyfile(feature.source / f"{name}.py", site_packages / f"{name}.py")
     for hook in feature.hooks:
         apply_hook(site_packages, hook)
     for relative in dict.fromkeys(hook.path for hook in feature.hooks):
-        ensure_import(site_packages / relative, feature.module)
+        ensure_import(site_packages / relative, feature.modules[0])
 
 
 def apply_features(site_packages: Path, features: Iterable[Feature]) -> None:

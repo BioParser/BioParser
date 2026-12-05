@@ -5424,6 +5424,13 @@
                 "type": "null"
               }
             ]
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/TextLine"
+            },
+            "type": "array",
+            "title": "Lines"
           }
         },
         "additionalProperties": false,
@@ -5433,7 +5440,8 @@
           "column",
           "text"
         ],
-        "title": "TableCell"
+        "title": "TableCell",
+        "description": "One table cell.\n\n``lines`` index ``text`` the same way a text block's lines index its text.\nAn empty box and empty lines mean MinerU did not measure this cell."
       },
       "TableContent": {
         "properties": {
@@ -5541,6 +5549,48 @@
             },
             "type": "array",
             "title": "X1"
+          },
+          "glyph_y0": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glyph Y0"
+          },
+          "glyph_y1": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glyph Y1"
           }
         },
         "additionalProperties": false,
@@ -5554,7 +5604,7 @@
           "x1"
         ],
         "title": "TextLine",
-        "description": "One horizontal line, with a horizontal edge for each stored character.\n\n``x0[i]`` and ``x1[i]`` are the glyph edges of ``text[start + i]`` on the block\nthat owns this line. A null pair is a stored character with no ink: a space\ninserted between words, a hyphen removed at a line join, or MinerU's ``^{}``\nand ``_{}`` markers. A rewritten span shares the box of the ink that did not\nmatch those characters. A glyph that covers several characters shares its box\nin equal slices. Coordinates are stored to four decimal places."
+        "description": "One line of text, with an edge for each stored character.\n\n``x0[i]`` and ``x1[i]`` are the glyph edges of ``text[start + i]`` on the block\nthat owns this line. A null pair is a stored character with no ink: a space\ninserted between words, a hyphen removed at a line join, or MinerU's ``^{}``\nand ``_{}`` markers. A rewritten span shares the box of the ink that did not\nmatch those characters. A glyph that covers several characters shares its box\nin equal slices. A horizontal line shares ``y0`` and ``y1``. A vertical line\nalso stores ``glyph_y0`` and ``glyph_y1``, one band per character, and the\nline's own y is the union of those bands. Coordinates are stored to four\ndecimal places."
       },
       "TextRange": {
         "properties": {

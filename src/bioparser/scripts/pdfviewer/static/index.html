@@ -90,6 +90,9 @@
         font-size: 0.85rem;
         color: var(--muted);
       }
+      label.toggle[hidden] {
+        display: none;
+      }
       #status {
         font-size: 0.8rem;
         color: var(--muted);
@@ -97,7 +100,7 @@
       }
       main {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) 320px;
+        grid-template-columns: minmax(0, 1fr) 480px;
         min-height: 0;
       }
       #stage {
@@ -150,6 +153,12 @@
         pointer-events: none;
         z-index: 2;
       }
+      #overlay .box.cell-pick {
+        background: rgba(255, 210, 70, 0.28);
+        border: 2px solid #ffc850;
+        pointer-events: none;
+        z-index: 4;
+      }
       #hits .hit {
         position: absolute;
         background: var(--hit);
@@ -201,6 +210,46 @@
         color: var(--muted);
         margin-bottom: 0.6rem;
       }
+      #detail .body-text {
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      #detail .table-artifact {
+        display: grid;
+        gap: 2px;
+        font-size: 0.75rem;
+        width: 100%;
+      }
+      #detail .table-artifact .cell-slot {
+        border: 1px solid #444;
+        padding: 0.25rem 0.35rem;
+        word-break: break-word;
+        min-width: 0;
+        line-height: 1.3;
+        color: var(--fg);
+        white-space: pre-wrap;
+      }
+      #detail .table-artifact .cell-slot.has-bbox {
+        box-shadow: inset 0 0 0 2px rgba(61, 156, 240, 0.65);
+      }
+      #detail .table-artifact .cell-slot.no-bbox {
+        border-style: dashed;
+        border-color: #555;
+      }
+      #detail .table-artifact .cell-slot {
+        cursor: pointer;
+      }
+      #detail .table-artifact .cell-slot:hover {
+        background: #2e2e2e;
+      }
+      #detail .table-artifact .cell-slot.cell-pick {
+        box-shadow: inset 0 0 0 2px #ffc850;
+        background: #353018;
+      }
+      #detail .table-artifact .cell-gap {
+        background: #222;
+        min-height: 0.35rem;
+      }
     </style>
   </head>
   <body>
@@ -210,7 +259,16 @@
         Backend
         <select id="backend">
           <option value="default">default</option>
-          <option value="mineru">mineru (CPU)</option>
+          <option value="mineru">mineru</option>
+        </select>
+      </label>
+      <label class="toggle" id="mineru-tier-wrap" hidden>
+        MinerU tier
+        <select id="mineru-tier">
+          <option value="flash">flash</option>
+          <option value="basic">basic</option>
+          <option value="standard">standard</option>
+          <option value="advanced">advanced</option>
         </select>
       </label>
       <input id="file" type="file" accept="application/pdf,.pdf" />
@@ -259,6 +317,8 @@
         "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
 
       const backendSelect = document.getElementById("backend");
+      const mineruTierWrap = document.getElementById("mineru-tier-wrap");
+      const mineruTierSelect = document.getElementById("mineru-tier");
       const fileInput = document.getElementById("file");
       const reparseBtn = document.getElementById("reparse");
       const prevBtn = document.getElementById("prev");
@@ -283,6 +343,7 @@
       let artifact = null;
       let pageNumber = 1;
       let selectedId = null;
+      let selectedCell = null;
       let rendering = false;
       let searchMatches = [];
       let searchIndex = -1;
@@ -291,47 +352,123 @@
         statusEl.textContent = text;
       }
 
+      const MINERU_TIERS = ["flash", "basic", "standard", "advanced"];
+      let mineruServed = new Set(MINERU_TIERS);
+      let suppressParseTargetSwitch = false;
+
       function selectedBackend() {
         return backendSelect.value || "default";
       }
 
+      function selectedMineruTier() {
+        return mineruTierSelect.value || "basic";
+      }
+
+      function parseQuery() {
+        const params = new URLSearchParams({ backend: selectedBackend() });
+        if (selectedBackend() === "mineru") {
+          params.set("tier", selectedMineruTier());
+        }
+        return params.toString();
+      }
+
       function parsingMessage() {
-        return selectedBackend() === "mineru"
-          ? "Parsing with MinerU (CPU)… this can take minutes"
-          : "Parsing…";
+        if (selectedBackend() !== "mineru") return "Parsing…";
+        return `Parsing with MinerU (${selectedMineruTier()})… this can take minutes`;
       }
 
       function setBusy(busy) {
         backendSelect.disabled = busy;
+        mineruTierSelect.disabled = busy;
         fileInput.disabled = busy;
         reparseBtn.disabled = busy || !pdfDoc;
         searchGoBtn.disabled = busy;
       }
 
       function backendLabel(value) {
-        return value === "mineru" ? "mineru (CPU)" : value;
+        return value;
+      }
+
+      function mineruTierCached(tier) {
+        return `mineru:${tier}`;
+      }
+
+      function updateMineruTierVisibility() {
+        const show = selectedBackend() === "mineru";
+        mineruTierWrap.hidden = !show;
+      }
+
+      function applyMineruTierOptions(data) {
+        const served = new Set(data.served ?? []);
+        mineruServed = served.size > 0 ? served : new Set([data.active ?? "basic"]);
+        for (const opt of mineruTierSelect.options) {
+          opt.disabled = !mineruServed.has(opt.value);
+        }
+        if (!mineruServed.has(mineruTierSelect.value)) {
+          const first = MINERU_TIERS.find((tier) => mineruServed.has(tier));
+          if (first) mineruTierSelect.value = first;
+        }
+        if (data.reachable === false && data.error) {
+          setStatus(`MinerU tier list unavailable: ${data.error}`);
+        }
+      }
+
+      async function loadMineruOptions() {
+        const res = await fetch("/mineru-options.json");
+        if (!res.ok) return;
+        applyMineruTierOptions(await res.json());
+        updateMineruTierVisibility();
+        await refreshCacheMarks();
       }
 
       async function refreshCacheMarks() {
         const res = await fetch("/cache.json");
         if (!res.ok) return;
         const data = await res.json();
-        const cached = data.cached ?? [];
+        const cached = new Set(data.cached ?? []);
         for (const opt of backendSelect.options) {
-          opt.textContent = cached.includes(opt.value)
-            ? `${backendLabel(opt.value)} · cached`
-            : backendLabel(opt.value);
+          if (opt.value === "mineru") {
+            const tiers = MINERU_TIERS.filter((tier) => cached.has(mineruTierCached(tier)));
+            const tag =
+              tiers.length > 0
+                ? ` · cached (${tiers.join(", ")})`
+                : "";
+            opt.textContent = `${backendLabel("mineru")}${tag}`;
+          } else {
+            opt.textContent = cached.has(opt.value)
+              ? `${backendLabel(opt.value)} · cached`
+              : backendLabel(opt.value);
+          }
+        }
+        for (const opt of mineruTierSelect.options) {
+          const base = opt.value;
+          opt.textContent = cached.has(mineruTierCached(base)) ? `${base} · cached` : base;
         }
       }
 
       function applyArtifact(next, { draw = true } = {}) {
-        artifact = next;
-        if (artifact.parser?.name) {
-          backendSelect.value = artifact.parser.name;
+        suppressParseTargetSwitch = true;
+        try {
+          artifact = next;
+          if (artifact.parser?.name) {
+            backendSelect.value = artifact.parser.name;
+          }
+          const tier = artifact.parser?.configuration?.tier;
+          if (artifact.parser?.name === "mineru" && typeof tier === "string") {
+            mineruTierSelect.value = tier;
+          }
+          updateMineruTierVisibility();
+        } finally {
+          suppressParseTargetSwitch = false;
         }
         selectedId = null;
+        selectedCell = null;
+        const parserName = artifact.parser?.name ?? "parser";
+        const parserVersion = artifact.parser?.version ?? "";
+        const tier = artifact.parser?.configuration?.tier;
+        const tierPart = parserName === "mineru" && typeof tier === "string" ? ` · ${tier}` : "";
         setStatus(
-          `${artifact.pages.length} page(s) · ${artifact.parser?.name ?? "parser"} ${artifact.parser?.version ?? ""}`.trim(),
+          `${artifact.pages.length} page(s) · ${parserName} ${parserVersion}${tierPart}`.trim(),
         );
         if (!draw) return;
         if (searchInput.value) {
@@ -349,16 +486,126 @@
       function contentText(block) {
         if (!block.content) return "";
         if (block.content.type === "text") return block.content.text ?? "";
-        if (block.content.type === "table") {
-          const cells = block.content.cells ?? [];
-          return cells.map((cell) => cell.text ?? "").join(" | ");
+        return "";
+      }
+
+      function tableCells(block) {
+        return block.content?.type === "table" ? (block.content.cells ?? []) : [];
+      }
+
+      function tableMeasuredCount(cells) {
+        return cells.filter((cell) => cell.bbox).length;
+      }
+
+      function blockListLabel(block) {
+        if (block.content?.type === "table") {
+          const cells = tableCells(block);
+          return `table · ${cells.length} cells · ${tableMeasuredCount(cells)} with bbox`;
         }
-        return JSON.stringify(block.content);
+        const text = contentText(block);
+        return text.length > 100 ? `${text.slice(0, 100)}…` : text;
+      }
+
+      function tableGridFromCells(cells) {
+        let rows = 0;
+        let cols = 0;
+        for (const cell of cells) {
+          const rs = cell.rowspan ?? 1;
+          const cs = cell.colspan ?? 1;
+          rows = Math.max(rows, cell.row + rs);
+          cols = Math.max(cols, cell.column + cs);
+        }
+        const grid = Array.from({ length: rows }, () => Array(cols).fill(null));
+        for (const cell of cells) {
+          const rs = cell.rowspan ?? 1;
+          const cs = cell.colspan ?? 1;
+          grid[cell.row][cell.column] = cell;
+          for (let dr = 0; dr < rs; dr += 1) {
+            for (let dc = 0; dc < cs; dc += 1) {
+              if (dr === 0 && dc === 0) continue;
+              grid[cell.row + dr][cell.column + dc] = "span";
+            }
+          }
+        }
+        return { grid, rows, cols };
+      }
+
+      function sameCellPick(blockId, row, column) {
+        return (
+          selectedCell?.blockId === blockId
+          && selectedCell?.row === row
+          && selectedCell?.column === column
+        );
+      }
+
+      function renderTableArtifact(cells, blockId) {
+        const wrap = document.createElement("div");
+        if (!cells.length) {
+          wrap.textContent = "(content.cells is empty)";
+          return wrap;
+        }
+        const { grid, rows, cols } = tableGridFromCells(cells);
+        const gridEl = document.createElement("div");
+        gridEl.className = "table-artifact";
+        gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        for (let row = 0; row < rows; row += 1) {
+          for (let col = 0; col < cols; col += 1) {
+            const slot = grid[row][col];
+            if (slot === "span") continue;
+            const el = document.createElement("div");
+            if (slot === null) {
+              el.className = "cell-gap";
+              el.style.gridColumn = `${col + 1}`;
+              el.style.gridRow = `${row + 1}`;
+              gridEl.appendChild(el);
+              continue;
+            }
+            const cell = slot;
+            const rs = cell.rowspan ?? 1;
+            const cs = cell.colspan ?? 1;
+            const classes = ["cell-slot", cell.bbox ? "has-bbox" : "no-bbox"];
+            if (sameCellPick(blockId, cell.row, cell.column)) {
+              classes.push("cell-pick");
+            }
+            el.className = classes.join(" ");
+            el.style.gridColumn = `${col + 1} / span ${cs}`;
+            el.style.gridRow = `${row + 1} / span ${rs}`;
+            const boxNote = cell.bbox ? " · bbox" : " · no bbox";
+            el.title = `row ${cell.row}, column ${cell.column}${boxNote}`;
+            el.textContent = cell.text ?? "";
+            el.addEventListener("click", (event) => {
+              event.stopPropagation();
+              selectCell(blockId, cell.row, cell.column);
+            });
+            gridEl.appendChild(el);
+          }
+        }
+        wrap.append(gridEl);
+        return wrap;
+      }
+
+      function selectCell(blockId, row, column) {
+        if (sameCellPick(blockId, row, column)) {
+          selectedCell = null;
+        } else {
+          selectedCell = { blockId, row, column };
+          selectedId = blockId;
+        }
+        applySelection();
+        drawBoxes();
       }
 
       function applySelection() {
         overlay.querySelectorAll(".box").forEach((el) => {
-          el.classList.toggle("selected", el.dataset.blockId === selectedId);
+          if (el.classList.contains("glyph") || el.classList.contains("cell")) {
+            return;
+          }
+          const match = el.dataset.blockId === selectedId;
+          const cellFocus =
+            selectedCell
+            && selectedCell.blockId === selectedId
+            && el.dataset.kind === "table";
+          el.classList.toggle("selected", match && !cellFocus);
         });
         blockList.querySelectorAll("li").forEach((el) => {
           el.classList.toggle("selected", el.dataset.blockId === selectedId);
@@ -394,17 +641,52 @@
           ? `\n${cells.length} cells, ${cells.filter((cell) => cell.bbox).length} with a box`
           : "";
         meta.textContent = `${block.block_id}\norder ${block.order} · ${block.kind} / ${block.role}\n${continuation}\n${bbox}${glyphNote}${cellNote}`;
-        const body = document.createElement("div");
-        body.textContent = contentText(block);
-        detail.append(meta, body);
+        detail.append(meta);
+        if (block.content?.type === "table") {
+          detail.append(renderTableArtifact(block.content.cells ?? [], block.block_id));
+        } else {
+          const body = document.createElement("div");
+          body.className = "body-text";
+          body.textContent = contentText(block);
+          detail.append(body);
+        }
       }
 
       function selectBlock(blockId) {
-        selectedId = selectedId === blockId ? null : blockId;
+        const next = selectedId === blockId ? null : blockId;
+        if (next !== selectedId) {
+          selectedCell = null;
+        }
+        selectedId = next;
         applySelection();
+        drawBoxes();
       }
 
-      function glyphBoxes(lines) {
+      function placePickedCellBox() {
+        if (!selectedCell) return;
+        const page = currentPageArtifact();
+        if (!page) return;
+        const block = page.blocks.find((item) => item.block_id === selectedCell.blockId);
+        if (!block || block.content?.type !== "table") return;
+        const cell = (block.content.cells ?? []).find(
+          (item) => item.row === selectedCell.row && item.column === selectedCell.column,
+        );
+        if (!cell?.bbox) return;
+        const title = (cell.text ?? "").slice(0, 120);
+        placeBox("box cell cell-pick", cell.bbox, title || `row ${cell.row}, column ${cell.column}`);
+      }
+
+      function intersectBox(outer, inner) {
+        if (!outer || !inner) return inner;
+        const x0 = Math.max(outer.x0, inner.x0);
+        const y0 = Math.max(outer.y0, inner.y0);
+        const x1 = Math.min(outer.x1, inner.x1);
+        const y1 = Math.min(outer.y1, inner.y1);
+        if (x1 <= x0 || y1 <= y0) return null;
+        return { x0, y0, x1, y1 };
+      }
+
+      function glyphBoxes(lines, clip) {
         const boxes = [];
         for (const line of lines ?? []) {
           const lefts = line.x0 ?? [];
@@ -413,8 +695,17 @@
           for (let index = 0; index < count; index += 1) {
             const x0 = lefts[index];
             const x1 = rights[index];
-            if (x0 == null || x1 == null || x1 < x0 || line.y1 < line.y0) continue;
-            boxes.push({ x0, y0: line.y0, x1, y1: line.y1 });
+            const tops = line.glyph_y0;
+            const bottoms = line.glyph_y1;
+            const y0 = tops && tops[index] != null ? tops[index] : line.y0;
+            const y1 = bottoms && bottoms[index] != null ? bottoms[index] : line.y1;
+            if (x0 == null || x1 == null || x1 < x0 || y1 < y0) continue;
+            let box = { x0, y0, x1, y1 };
+            if (clip) {
+              box = intersectBox(clip, box);
+              if (!box) continue;
+            }
+            boxes.push(box);
           }
         }
         return boxes;
@@ -439,7 +730,7 @@
         if (page) {
           for (const block of page.blocks) {
             if (showBlocks.checked && block.bbox) {
-              const el = placeBox("box", block.bbox, contentText(block).slice(0, 120));
+              const el = placeBox("box", block.bbox, blockListLabel(block).slice(0, 120));
               if (el) {
                 el.dataset.blockId = block.block_id;
                 el.dataset.kind = block.kind;
@@ -449,16 +740,23 @@
                 });
               }
             }
-            if (showGlyphs.checked && block.content?.type === "text") {
-              for (const box of glyphBoxes(block.content.lines)) placeBox("box glyph", box);
+            const cells = block.content?.type === "table" ? (block.content.cells ?? []) : [];
+            if (showGlyphs.checked) {
+              if (block.content?.type === "text") {
+                for (const box of glyphBoxes(block.content.lines)) placeBox("box glyph", box);
+              }
+              for (const cell of cells) {
+                for (const box of glyphBoxes(cell.lines, cell.bbox)) placeBox("box glyph", box);
+              }
             }
-            if (showTables.checked && block.content?.type === "table") {
-              for (const cell of block.content.cells ?? []) {
+            if (showTables.checked) {
+              for (const cell of cells) {
                 if (!cell.bbox) continue;
                 placeBox("box cell", cell.bbox, (cell.text ?? "").slice(0, 120));
               }
             }
           }
+          placePickedCellBox();
           fillList();
           applySelection();
         }
@@ -472,22 +770,32 @@
         const needleLower = needle.toLowerCase();
         for (const page of artifact.pages) {
           for (const block of page.blocks) {
-            if (block.content?.type !== "text") continue;
-            const text = block.content.text ?? "";
-            const haystack = text.toLowerCase();
-            const lines = block.content.lines ?? [];
-            let from = 0;
-            while (true) {
-              const at = haystack.indexOf(needleLower, from);
-              if (at < 0) break;
-              matches.push({
-                page: page.page_number,
-                blockId: block.block_id,
-                start: at,
-                end: at + needle.length,
-                lines,
-              });
-              from = at + 1;
+            const sources =
+              block.content?.type === "text"
+                ? [{ text: block.content.text ?? "", lines: block.content.lines ?? [] }]
+                : block.content?.type === "table"
+                  ? (block.content.cells ?? []).map((cell) => ({
+                      text: cell.text ?? "",
+                      lines: cell.lines ?? [],
+                      fallback: cell.bbox ?? null,
+                    }))
+                  : [];
+            for (const source of sources) {
+              const haystack = source.text.toLowerCase();
+              let from = 0;
+              while (true) {
+                const at = haystack.indexOf(needleLower, from);
+                if (at < 0) break;
+                matches.push({
+                  page: page.page_number,
+                  blockId: block.block_id,
+                  start: at,
+                  end: at + needle.length,
+                  lines: source.lines,
+                  fallback: source.fallback ?? null,
+                });
+                from = at + 1;
+              }
             }
           }
         }
@@ -503,15 +811,25 @@
           const offset = lo - line.start;
           let x0 = Infinity;
           let x1 = -Infinity;
+          let y0 = Infinity;
+          let y1 = -Infinity;
           for (let index = 0; index < hi - lo; index += 1) {
             const left = line.x0[offset + index];
             const right = line.x1[offset + index];
             if (left == null || right == null) continue;
+            const top = line.glyph_y0 && line.glyph_y0[offset + index] != null
+              ? line.glyph_y0[offset + index]
+              : line.y0;
+            const bottom = line.glyph_y1 && line.glyph_y1[offset + index] != null
+              ? line.glyph_y1[offset + index]
+              : line.y1;
             x0 = Math.min(x0, left);
             x1 = Math.max(x1, right);
+            y0 = Math.min(y0, top);
+            y1 = Math.max(y1, bottom);
           }
-          if (x0 <= x1) {
-            boxes.push({ x0, y0: line.y0, x1, y1: line.y1 });
+          if (x0 <= x1 && y0 <= y1) {
+            boxes.push({ x0, y0, x1, y1 });
           }
         }
         return boxes;
@@ -534,7 +852,9 @@
         searchMatches.forEach((match, index) => {
           if (match.page !== pageNumber) return;
           const current = index === searchIndex;
-          for (const box of lineBoxesForRange(match.lines, match.start, match.end)) {
+          const ranged = lineBoxesForRange(match.lines, match.start, match.end);
+          const boxes = ranged.length || !match.fallback ? ranged : [match.fallback];
+          for (const box of boxes) {
             const el = document.createElement("div");
             el.className = current ? "hit current" : "hit";
             el.style.left = `${box.x0 * 100}%`;
@@ -582,7 +902,7 @@
           const li = document.createElement("li");
           li.dataset.blockId = block.block_id;
           const mark = block.continuation_of ? "↳ " : "";
-          li.textContent = `${block.order}  ${mark}${contentText(block)}`;
+          li.textContent = `${block.order}  ${mark}${blockListLabel(block)}`;
           li.addEventListener("click", () => selectBlock(block.block_id));
           blockList.appendChild(li);
         }
@@ -615,7 +935,7 @@
       }
 
       async function loadFromServer() {
-        const artifactRes = await fetch("/artifact.json");
+        const artifactRes = await fetch(`/artifact.json?${parseQuery()}`);
         if (artifactRes.status === 404) {
           pdfDoc = null;
           artifact = null;
@@ -648,11 +968,10 @@
 
       async function reparseCurrent() {
         if (reparseBtn.disabled) return;
+        const query = parseQuery();
         setBusy(true);
         setStatus(parsingMessage());
-        const res = await fetch(`/reparse?backend=${encodeURIComponent(selectedBackend())}`, {
-          method: "POST",
-        });
+        const res = await fetch(`/reparse?${query}`, { method: "POST" });
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
           setStatus(err.detail ?? "Parse failed");
@@ -665,14 +984,23 @@
         setBusy(false);
       }
 
-      async function switchBackend() {
-        if (!pdfDoc) return;
+      function artifactMatchesSelection(art) {
+        if (selectedBackend() !== "mineru") return true;
+        return art?.parser?.configuration?.tier === selectedMineruTier();
+      }
+
+      async function switchParseTarget() {
+        if (suppressParseTargetSwitch || !pdfDoc) return;
+        updateMineruTierVisibility();
         const name = selectedBackend();
-        const res = await fetch(`/artifact.json?backend=${encodeURIComponent(name)}`);
+        const res = await fetch(`/artifact.json?${parseQuery()}`);
         if (res.ok) {
-          applyArtifact(await res.json());
-          await refreshCacheMarks();
-          return;
+          const next = await res.json();
+          if (artifactMatchesSelection(next)) {
+            applyArtifact(next);
+            await refreshCacheMarks();
+            return;
+          }
         }
         artifact = null;
         selectedId = null;
@@ -680,15 +1008,17 @@
         hitsLayer.replaceChildren();
         blockList.replaceChildren();
         detail.textContent = "Click a box or a row.";
-        setStatus(`No ${backendLabel(name)} result yet — Re-parse to cache it`);
+        const tierHint = name === "mineru" ? ` (${selectedMineruTier()})` : "";
+        setStatus(`No ${backendLabel(name)}${tierHint} result yet — Re-parse to cache it`);
         await refreshCacheMarks();
       }
 
       async function uploadPdf(file) {
+        const query = parseQuery();
         setBusy(true);
         setStatus(parsingMessage());
         const body = await file.arrayBuffer();
-        const res = await fetch(`/parse?backend=${encodeURIComponent(selectedBackend())}`, {
+        const res = await fetch(`/parse?${query}`, {
           method: "POST",
           headers: { "Content-Type": "application/pdf" },
           body,
@@ -707,7 +1037,12 @@
         const file = fileInput.files?.[0];
         if (file) uploadPdf(file);
       });
-      backendSelect.addEventListener("change", () => switchBackend());
+      backendSelect.addEventListener("change", () => {
+        updateMineruTierVisibility();
+        switchParseTarget();
+      });
+      mineruTierSelect.addEventListener("change", () => switchParseTarget());
+      updateMineruTierVisibility();
       reparseBtn.addEventListener("click", () => reparseCurrent());
       searchGoBtn.addEventListener("click", () => runSearch());
       searchInput.addEventListener("keydown", (event) => {
@@ -736,6 +1071,7 @@
         if (pdfDoc) renderPage();
       });
 
+      await loadMineruOptions();
       await loadFromServer();
     </script>
   </body>

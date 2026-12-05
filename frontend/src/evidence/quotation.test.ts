@@ -176,6 +176,65 @@ describe("indexTextBlocks", () => {
       { text: "g", mark: "unit" },
     ]);
   });
+
+  it("highlights a hit inside a cell from that cell's glyph lines", () => {
+    const cellBox = { x0: 0.2, y0: 0.4, x1: 0.5, y1: 0.5 };
+    const tablePaper: ParserArtifact = {
+      ...PARSER,
+      pages: [
+        {
+          page_number: 1,
+          width: 612,
+          height: 792,
+          blocks: [
+            {
+              block_id: "t0",
+              order: 0,
+              kind: "table",
+              role: "body",
+              bbox: BOX,
+              content: {
+                type: "table",
+                cells: [
+                  {
+                    row: 0,
+                    column: 0,
+                    text: "12.5 g",
+                    rowspan: 1,
+                    colspan: 1,
+                    bbox: cellBox,
+                    lines: [
+                      {
+                        start: 0,
+                        end: 6,
+                        y0: 0.41,
+                        y1: 0.46,
+                        x0: [0.2, 0.24, 0.28, 0.32, null, 0.4],
+                        x1: [0.24, 0.28, 0.32, 0.36, null, 0.44],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const value = {
+      kind: "citation" as const,
+      text: "12.5",
+      evidence: [{ block_id: "t0", row: 0, column: 0, start: 0, end: 4 }],
+    };
+    const obs: Observation = {
+      verbatimTraitName: value,
+      verbatimTraitValue: value,
+    };
+    const [quoted] = buildQuotation(obs, indexTextBlocks(tablePaper));
+    expect(quoted?.highlights).toEqual([
+      { mark: "value", bbox: { x0: 0.2, y0: 0.41, x1: 0.36, y1: 0.46 } },
+    ]);
+  });
 });
 
 describe("codePointOffsets", () => {

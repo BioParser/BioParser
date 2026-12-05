@@ -44,6 +44,23 @@ def placed(text: str, *drawn_lines: list[Glyph]) -> list[Run]:
     ]
 
 
+def test_stacked_letters_stay_one_line_with_their_own_bands() -> None:
+    raw = [
+        {
+            "y0": 0.2,
+            "y1": 0.8,
+            "glyphs": [
+                {"t": "A", "x0": 0.7, "x1": 0.72, "y0": 0.2, "y1": 0.4},
+                {"t": "B", "x0": 0.7, "x1": 0.72, "y0": 0.6, "y1": 0.8},
+            ],
+        }
+    ]
+    (line,) = text_lines_for_block("AB", raw)
+    assert (line.start, line.end, line.y0, line.y1) == (0, 2, 0.2, 0.8)
+    assert line.glyph_y0 == [0.2, 0.6]
+    assert line.glyph_y1 == [0.4, 0.8]
+
+
 def test_a_formula_box_goes_to_its_latex() -> None:
     glyphs = [
         ink("a", 0.1, 0.15),

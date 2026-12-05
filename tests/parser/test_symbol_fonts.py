@@ -73,7 +73,7 @@ def test_symbol_font_problems_keep_only_what_the_view_should_say() -> None:
 
 def test_the_2014_biology_paper_recovers_the_symbol_glyphs() -> None:
     text, artifact = _artifact_text(BIOLOGY)
-    assert artifact.schema_version == "2"
+    assert artifact.schema_version == "4"
     assert artifact.parser.version == "3"
     assert artifact.problems == []
     assert artifact.checksum == hashlib.sha256(BIOLOGY.read_bytes()).hexdigest()

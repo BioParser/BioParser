@@ -102,6 +102,27 @@ def test_a_mid_word_range_uses_only_its_glyph_edges() -> None:
     assert boxes[0].x1 == 0.26
 
 
+def test_a_vertical_line_stores_one_band_per_character() -> None:
+    line = TextLine(
+        start=0,
+        end=2,
+        y0=0.2,
+        y1=0.2,
+        x0=[0.1, 0.1],
+        x1=[0.12, 0.12],
+        glyph_y0=[0.1, 0.3],
+        glyph_y1=[0.2, 0.4],
+    )
+    assert (line.y0, line.y1) == (0.1, 0.4)
+    boxes = boxes_for_range([line], 1, 2)
+    assert [(box.y0, box.y1) for box in boxes] == [(0.3, 0.4)]
+    stored = line.model_dump()
+    assert stored["glyph_y0"] == [0.1, 0.3]
+    horizontal = TextLine(start=0, end=1, y0=0.1, y1=0.2, x0=[0.1], x1=[0.2])
+    assert "glyph_y0" not in horizontal.model_dump()
+    assert "glyph_y0" not in horizontal.model_dump_json()
+
+
 def test_inverted_bbox_is_rejected() -> None:
     with pytest.raises(ValueError, match="x1 must be greater than or equal to x0"):
         BoundingBox(x0=0.5, y0=0.1, x1=0.2, y1=0.2)

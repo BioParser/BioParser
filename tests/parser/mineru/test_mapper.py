@@ -25,8 +25,8 @@ from bioparser.parser.models import (
 )
 from bioparser.parser_names import MINERU_PARSER_NAME, PARSER_VERSIONS
 
-FIXTURE = Path(__file__).parent / "fixtures" / "mineru-middle.json"
-ARTICLE = Path(__file__).parent / "fixtures" / "mineru-middle-1002000.json"
+FIXTURE = Path(__file__).parent.parent / "fixtures" / "mineru-middle.json"
+ARTICLE = Path(__file__).parent.parent / "fixtures" / "mineru-middle-1002000.json"
 CHECKSUM = "a" * 64
 
 

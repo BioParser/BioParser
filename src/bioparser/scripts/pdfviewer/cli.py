@@ -8,6 +8,7 @@ import uvicorn
 
 from bioparser.parser import DEFAULT_PARSER_NAME, PARSER_BACKENDS, ParserBackendUnavailableError
 from bioparser.scripts.pdfviewer.server import create_app
+from bioparser.services.mineru.client import MINERU_TIERS
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +34,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_PARSER_NAME,
         help="Parser backend for the initial parse and as the UI default",
     )
+    parser.add_argument(
+        "--mineru-tier",
+        choices=MINERU_TIERS,
+        default=None,
+        help="MinerU tier when using the mineru backend (else BIOPARSER_MINERU_TIER, default basic)",
+    )
     return parser
 
 
@@ -47,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         initial = pdf_path
 
     try:
-        app = create_app(initial, backend=args.backend)
+        app = create_app(initial, backend=args.backend, mineru_tier=args.mineru_tier)
     except ParserBackendUnavailableError as exc:
         print(str(exc), file=sys.stderr)
         return 3

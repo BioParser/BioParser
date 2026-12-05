@@ -16,7 +16,7 @@ from bioparser.parser.child import CHILD_ENV, child_environment
 from bioparser.parser.models import ParserArtifact
 from bioparser.parser_names import DEFAULT_PARSER_NAME, PARSER_VERSIONS
 
-FIXTURE = Path(__file__).parent / "fixtures" / "plos-biology-3000248.pdf"
+FIXTURE = Path(__file__).parent.parent / "fixtures" / "plos-biology-3000248.pdf"
 
 EMPTY_PAGE_PDF = b"""%PDF-1.1
 1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj

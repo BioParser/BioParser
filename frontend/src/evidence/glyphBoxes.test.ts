@@ -53,6 +53,21 @@ describe("boxesForRange", () => {
     expect(boxesForRange([HELLO], 2, 2)).toEqual([]);
   });
 
+  it("uses one character's vertical band on a sideways line", () => {
+    // Same line as tests/parser/test_models.py after the shared band is expanded.
+    const vertical: TextLine = {
+      start: 0,
+      end: 2,
+      y0: 0.1,
+      y1: 0.4,
+      x0: [0.1, 0.1],
+      x1: [0.12, 0.12],
+      glyph_y0: [0.1, 0.3],
+      glyph_y1: [0.2, 0.4],
+    };
+    expect(boxesForRange([vertical], 1, 2)).toEqual([{ x0: 0.1, y0: 0.3, x1: 0.12, y1: 0.4 }]);
+  });
+
   it("boxes a superscript unit from its measured letters, not MinerU's markers", () => {
     // km^{2}: from the k to the 2.
     expect(boxesForRange([SUPERSCRIPT], 3, 9)).toEqual([{ x0: 0.16, y0: 0.4, x1: 0.22, y1: 0.45 }]);

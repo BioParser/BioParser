@@ -18,6 +18,7 @@ _PATCHES = Path(__file__).resolve().parents[3] / "docker" / "patches"
 sys.path[:0] = [str(_PATCHES), str(_PATCHES / "mineru")]
 
 import glyph_edges.hooks as glyph_hooks
+from patchkit.guard import clear_errors
 
 _SPEC = importlib.util.spec_from_file_location(
     "bioparser_glyphs",
@@ -104,6 +105,130 @@ def test_attach_lines_clears_state_when_storing_fails() -> None:
     assert glyphs._native_page.get() is None
     glyphs.set_native_page(1)
     assert glyphs._pending_lines_for_block({"bbox": [0.1, 0.2, 0.3, 0.4]}) is None
+
+
+def test_registered_extra_keeps_lines_and_a_cell_only_block() -> None:
+    def cells(block: dict[str, object]) -> dict[str, object] | None:
+        found = block.get("bioparser_table_cells")
+        if isinstance(found, list) and found:
+            return {"cells": found}
+        return None
+
+    glyphs.register_block_extra(cells)
+    glyphs.register_block_extra(cells)
+    try:
+        glyphs.start_capture()
+        glyphs.note_flat(
+            [
+                {
+                    "index": 1,
+                    "lines": [
+                        {"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a", "x0": 0.1, "x1": 0.2}]}
+                    ],
+                },
+                {"index": 2, "bioparser_table_cells": [{"row": 0, "col": 0}]},
+                {"index": False},
+                {"index": 3},
+            ]
+        )
+        pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+            "pages"
+        ]
+        blocks = pages[0]["blocks"]
+        assert blocks[0]["index"] == 1
+        assert blocks[0]["lines"][0]["y0"] == 0.1
+        assert "cells" not in blocks[0]
+        assert blocks[1] == {"index": 2, "cells": [{"row": 0, "col": 0}]}
+        assert len(blocks) == 2
+        assert glyphs._block_extras.count(cells) == 1
+    finally:
+        glyphs._block_extras.remove(cells)
+
+
+def test_failing_block_extra_does_not_drop_lines() -> None:
+    def boom(_block: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("cells")
+
+    glyphs._block_extras.append(boom)
+    try:
+        glyphs.start_capture()
+        glyphs.note_flat(
+            [
+                {
+                    "index": 0,
+                    "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a"}]}],
+                }
+            ]
+        )
+        pages = glyphs.attach_lines(SimpleNamespace(extensions={})).extensions["bioparser_lines"][
+            "pages"
+        ]
+        assert pages[0]["blocks"][0]["lines"][0]["glyphs"] == [{"t": "a"}]
+    finally:
+        glyphs._block_extras.remove(boom)
+
+
+def test_document_extension_is_stored_beside_lines() -> None:
+    def tables(_captured: object, _middle: object) -> dict[str, object]:
+        return {"bioparser_tables": {"version": 1}}
+
+    glyphs.register_document_extension(tables)
+    glyphs.register_document_extension(tables)
+    try:
+        glyphs.start_capture()
+        glyphs.note_flat(
+            [
+                {
+                    "index": 0,
+                    "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a"}]}],
+                }
+            ]
+        )
+        document = glyphs.attach_lines(SimpleNamespace(extensions={}))
+        assert "bioparser_lines" in document.extensions
+        assert document.extensions["bioparser_tables"] == {"version": 1}
+        assert glyphs._document_extensions.count(tables) == 1
+    finally:
+        glyphs._document_extensions.remove(tables)
+
+
+def test_failing_document_extension_keeps_lines_and_clears_state() -> None:
+    def boom(_captured: object, _middle: object) -> dict[str, object]:
+        raise RuntimeError("tables")
+
+    glyphs._document_extensions.append(boom)
+    clear_errors()
+    glyphs.note_native_page_blocks(
+        1,
+        [
+            {
+                "bbox": [0.1, 0.2, 0.3, 0.4],
+                "lines": [{"glyphs": [{"t": "z"}]}],
+            }
+        ],
+    )
+    glyphs._native_page.set(4)
+    try:
+        glyphs.start_capture()
+        glyphs.note_flat(
+            [
+                {
+                    "index": 0,
+                    "lines": [{"bbox": [0, 0.1, 1, 0.2], "glyphs": [{"t": "a"}]}],
+                }
+            ]
+        )
+        document = glyphs.attach_lines(SimpleNamespace(extensions={}))
+        lines = document.extensions["bioparser_lines"]
+        assert lines["pages"][0]["blocks"][0]["index"] == 0
+        assert lines["errors"] == 1
+        assert "_pending_native" not in lines
+        assert glyphs._captured.get() is None
+        assert glyphs._native_page.get() is None
+        glyphs.set_native_page(1)
+        assert glyphs._pending_lines_for_block({"bbox": [0.1, 0.2, 0.3, 0.4]}) is None
+    finally:
+        glyphs._document_extensions.remove(boom)
 
 
 def test_char_box_rejects_unusable_characters() -> None:

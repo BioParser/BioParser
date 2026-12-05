@@ -35,6 +35,25 @@ def test_a_formula_falls_back_to_its_line_span_and_counts_the_letters_before_it(
     assert (formula.box.y0, formula.box.y1) == (0.1, 0.2)
 
 
+def test_a_glyph_keeps_its_own_band_when_the_line_is_taller() -> None:
+    geometry = parse_block(
+        [
+            {
+                "y0": 0.1,
+                "y1": 0.9,
+                "glyphs": [
+                    {"t": "A", "x0": 0.7, "x1": 0.72, "y0": 0.2, "y1": 0.3},
+                    {"t": "B", "x0": 0.7, "x1": 0.72, "y0": 0.4, "y1": 0.5},
+                ],
+            }
+        ]
+    )
+    assert [(glyph.y0, glyph.y1) for glyph in geometry.glyphs] == [
+        pytest.approx((0.2, 0.3)),
+        pytest.approx((0.4, 0.5)),
+    ]
+
+
 def test_lines_by_block_needs_version_one_and_integer_keys() -> None:
     block = {"index": 2, "lines": []}
     extension = {

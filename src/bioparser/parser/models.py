@@ -1,11 +1,12 @@
+import copy
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from bioparser.hashing import Sha256Hex
 
-PARSER_ARTIFACT_SCHEMA_VERSION = "2"
+PARSER_ARTIFACT_SCHEMA_VERSION = "4"
 _EDGE_PLACES = 4
 
 
@@ -60,14 +61,17 @@ class BoundingBox(BaseModel):
 
 
 class TextLine(BaseModel):
-    """One horizontal line, with a horizontal edge for each stored character.
+    """One line of text, with an edge for each stored character.
 
     ``x0[i]`` and ``x1[i]`` are the glyph edges of ``text[start + i]`` on the block
     that owns this line. A null pair is a stored character with no ink: a space
     inserted between words, a hyphen removed at a line join, or MinerU's ``^{}``
     and ``_{}`` markers. A rewritten span shares the box of the ink that did not
     match those characters. A glyph that covers several characters shares its box
-    in equal slices. Coordinates are stored to four decimal places.
+    in equal slices. A horizontal line shares ``y0`` and ``y1``. A vertical line
+    also stores ``glyph_y0`` and ``glyph_y1``, one band per character, and the
+    line's own y is the union of those bands. Coordinates are stored to four
+    decimal places.
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -78,6 +82,8 @@ class TextLine(BaseModel):
     y1: float
     x0: list[float | None]
     x1: list[float | None]
+    glyph_y0: list[float | None] | None = None
+    glyph_y1: list[float | None] | None = None
 
     @model_validator(mode="after")
     def _edges_match_the_range(self) -> "TextLine":
@@ -101,6 +107,28 @@ class TextLine(BaseModel):
                 raise ValueError("glyph edges must be in [0, 1]")
             if right < left:
                 raise ValueError("x1 must be greater than or equal to x0")
+        if (self.glyph_y0 is None) != (self.glyph_y1 is None):
+            raise ValueError("glyph_y0 and glyph_y1 must both be set")
+        if self.glyph_y0 is not None and self.glyph_y1 is not None:
+            if len(self.glyph_y0) != width or len(self.glyph_y1) != width:
+                raise ValueError("glyph_y0 and glyph_y1 must have one entry per character")
+            for left, right, top, bottom in zip(
+                self.x0, self.x1, self.glyph_y0, self.glyph_y1, strict=True
+            ):
+                if top is None and bottom is None:
+                    if left is not None or right is not None:
+                        raise ValueError("a glyph edge must set its vertical band")
+                    continue
+                if top is None or bottom is None:
+                    raise ValueError("a vertical band must set both glyph_y0 and glyph_y1")
+                if left is None or right is None:
+                    raise ValueError("a vertical band must have horizontal edges")
+                if not 0.0 <= top <= 1.0 or not 0.0 <= bottom <= 1.0:
+                    raise ValueError("glyph bands must be in [0, 1]")
+                if bottom < top:
+                    raise ValueError("glyph_y1 must be greater than or equal to glyph_y0")
+                self.y0 = min(self.y0, top)
+                self.y1 = max(self.y1, bottom)
         # Four decimal places. Full floats make the stored artifact much larger.
         self.y0 = _round_page_coord(self.y0)
         self.y1 = max(_round_page_coord(self.y1), self.y0)
@@ -117,7 +145,45 @@ class TextLine(BaseModel):
             rounded_x1.append(right)
         self.x0 = rounded_x0
         self.x1 = rounded_x1
+        if self.glyph_y0 is not None and self.glyph_y1 is not None:
+            rounded_y0: list[float | None] = []
+            rounded_y1: list[float | None] = []
+            for top, bottom in zip(self.glyph_y0, self.glyph_y1, strict=True):
+                if top is None or bottom is None:
+                    rounded_y0.append(top)
+                    rounded_y1.append(bottom)
+                    continue
+                top = _round_page_coord(top)
+                bottom = max(_round_page_coord(bottom), top)
+                rounded_y0.append(top)
+                rounded_y1.append(bottom)
+            self.glyph_y0 = rounded_y0
+            self.glyph_y1 = rounded_y1
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_a_shared_band(self, handler: Any) -> dict[str, Any]:
+        """A horizontal line has no per-character band, so those arrays are absent."""
+        stored = cast(dict[str, Any], handler(self))
+        if stored.get("glyph_y0") is None:
+            stored.pop("glyph_y0", None)
+            stored.pop("glyph_y1", None)
+        return stored
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: Any) -> dict[str, Any]:
+        """The wrap serializer makes Pydantic publish that serializer's schema.
+
+        The serializer returns a dict, so publish the field schema instead.
+        """
+        schema = cast(dict[str, Any], handler(core_schema))
+        if "properties" in schema:
+            return schema
+        fields = copy.deepcopy(cls.__pydantic_core_schema__)
+        model = fields.get("schema")
+        if isinstance(model, dict):
+            model.pop("serialization", None)
+        return cast(dict[str, Any], handler(fields))
 
 
 def boxes_for_range(lines: list[TextLine], start: int, end: int) -> list[BoundingBox]:
@@ -132,23 +198,37 @@ def boxes_for_range(lines: list[TextLine], start: int, end: int) -> list[Boundin
             continue
         offset = lo - line.start
         count = hi - lo
-        edges = [
-            (left, right)
-            for left, right in zip(
+        tops: list[float] = []
+        bottoms: list[float] = []
+        lefts: list[float] = []
+        rights: list[float] = []
+        for index, (left, right) in enumerate(
+            zip(
                 line.x0[offset : offset + count],
                 line.x1[offset : offset + count],
                 strict=True,
             )
-            if left is not None and right is not None
-        ]
-        if not edges:
+        ):
+            if left is None or right is None:
+                continue
+            top, bottom = line.y0, line.y1
+            if line.glyph_y0 is not None and line.glyph_y1 is not None:
+                glyph_top = line.glyph_y0[offset + index]
+                glyph_bottom = line.glyph_y1[offset + index]
+                if glyph_top is not None and glyph_bottom is not None:
+                    top, bottom = glyph_top, glyph_bottom
+            lefts.append(left)
+            rights.append(right)
+            tops.append(top)
+            bottoms.append(bottom)
+        if not lefts:
             continue
         boxes.append(
             BoundingBox(
-                x0=min(left for left, _ in edges),
-                y0=line.y0,
-                x1=max(right for _, right in edges),
-                y1=line.y1,
+                x0=min(lefts),
+                y0=min(tops),
+                x1=max(rights),
+                y1=max(bottoms),
             )
         )
     return boxes
@@ -173,6 +253,12 @@ class TextContent(BaseModel):
 
 
 class TableCell(BaseModel):
+    """One table cell.
+
+    ``lines`` index ``text`` the same way a text block's lines index its text.
+    An empty box and empty lines mean MinerU did not measure this cell.
+    """
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     row: int
@@ -181,6 +267,16 @@ class TableCell(BaseModel):
     rowspan: int = 1
     colspan: int = 1
     bbox: BoundingBox | None = None
+    lines: list[TextLine] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _lines_fit_text(self) -> "TableCell":
+        previous = 0
+        for line in self.lines:
+            if line.start < previous or line.end > len(self.text):
+                raise ValueError("lines must sit inside the text without overlapping")
+            previous = line.end
+        return self
 
 
 class TableContent(BaseModel):

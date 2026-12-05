@@ -12,6 +12,8 @@ The shape, with every coordinate a fraction of the page::
                             "lines": [{"y0": 0.1, "y1": 0.2, "glyphs": [GLYPH, ...]}]}]}]}
 
     GLYPH   {"t": "ab", "x0": 0.1, "x1": 0.2}          text and its horizontal edges
+            {"t": "A", "x0": 0.7, "x1": 0.72,        a vertical letter also has its
+             "y0": 0.2, "y1": 0.3}                   own band. Without y, it uses the line.
     FORMULA {"t": "", "x0": 0.3, "x1": 0.5,            an inline formula, no characters
              "y0": 0.1, "y1": 0.2, "latex": "x^2"}     y0, y1 and latex are optional
 
@@ -130,8 +132,14 @@ def parse_block(raw_lines: list[Any]) -> BlockGeometry:
                 continue
             for char, x0, x1 in _characters(item):
                 left, right = _clamp(x0), _clamp(x1)
-                if char not in "\r\n" and left <= right:
-                    glyphs.append(Glyph(char, left, right, ("line", line_index), top, bottom))
+                char_top = _clamped(item.get("y0"))
+                char_bottom = _clamped(item.get("y1"))
+                band_top = top if char_top is None else char_top
+                band_bottom = bottom if char_bottom is None else char_bottom
+                if char not in "\r\n" and left <= right and band_bottom >= band_top:
+                    glyphs.append(
+                        Glyph(char, left, right, ("line", line_index), band_top, band_bottom)
+                    )
     return BlockGeometry(glyphs, formulas)
 
 

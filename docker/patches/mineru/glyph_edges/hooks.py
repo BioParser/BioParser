@@ -826,7 +826,7 @@ HOOKS = (
 
 FEATURE = Feature(
     name="glyph_edges",
-    module="bioparser_glyphs",
+    modules=("bioparser_glyphs",),
     source=Path(__file__).resolve().parent,
     hooks=HOOKS,
     required={

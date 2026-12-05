@@ -266,7 +266,7 @@ Convention:
   via `artifact_path_segments(job)` on `PdfParser` and `Extractor`. Typically this starts
   with the backend name and its version from `bioparser.parser_names.PARSER_VERSIONS` or
   `bioparser.extractor_names.EXTRACTOR_VERSIONS`, followed by any configuration or job-scoped
-  segments (for example, `default/3` for the default parser, `mineru/6/standard` for MinerU's
+  segments (for example, `default/3` for the default parser, `mineru/7/standard` for MinerU's
   `standard` tier, `default/3/<job-id>` for `default`, or `mendel/1/<job-id>` for `mendel`).
 - Because the `default` and `mendel` extractors include `<job-id>`, each job stores its own
   result and runs extraction again even when an earlier job already extracted that parse, while

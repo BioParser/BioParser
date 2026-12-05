@@ -77,7 +77,7 @@ export function indexTextBlocks(artifact: ParserArtifact): Map<string, TextBlock
             pageNumber: page.page_number,
             text: cell.text,
             bbox: cell.bbox ?? block.bbox ?? null,
-            lines: [],
+            lines: cell.lines ?? [],
           });
         }
       }
