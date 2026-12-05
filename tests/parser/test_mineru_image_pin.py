@@ -15,7 +15,7 @@ _DOCKERFILE = Path(__file__).resolve().parents[2] / "docker" / "mineru.Dockerfil
 _PIN = re.compile(r"mineru(?:\[(?:torch|full)\])?==([0-9]+\.[0-9]+\.[0-9]+)")
 _INSTALL = re.compile(r"uv pip install [^\n]*\"mineru[^\n]*")
 _DOCVORTEX_PIN = re.compile(r"\"docvortex==([0-9]+\.[0-9]+\.[0-9]+)\"")
-_OTEL_PIN = '"opentelemetry-api>=1.44.0,<1.46"'
+_OTEL_PIN = '"opentelemetry-api>=1.46.1"'
 _COMPOSE = [
     _DOCKERFILE.parents[1] / f"docker-compose{suffix}.yml" for suffix in ("", ".cpu", ".gpu")
 ]
@@ -39,8 +39,8 @@ def test_each_mineru_install_pins_the_docvortex_the_fixtures_came_from() -> None
     assert [_DOCVORTEX_PIN.findall(line) for line in installs] == [[DOCVORTEX_VERSION]] * 2
 
 
-def test_mineru_image_caps_opentelemetry_api_for_fastapi_telemetry() -> None:
-    # FastAPI 0.165 calls get_logger with positional args that 1.46 rejects.
+def test_mineru_image_skips_opentelemetry_api_1_46_0_for_fastapi_telemetry() -> None:
+    # FastAPI 0.165 calls get_logger with positional args; 1.46.0 broke that, 1.46.1 fixed it.
     text = _DOCKERFILE.read_text(encoding="utf-8")
     assert text.count(_OTEL_PIN) == 2
 
