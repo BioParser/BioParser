@@ -3,13 +3,7 @@ import { citedBy } from "../results/citation";
 import { ETS_COLUMNS } from "../results/etsColumns";
 import { etsColumnForObservationKey } from "../results/etsMapping";
 import { type EtsColumn, FIELD_LABELS } from "../results/fieldLabels";
-import {
-  type Box,
-  type IndexedBlock,
-  placeOnPage,
-  type Quality,
-  sliceOf,
-} from "./parserBlocks";
+import { type Box, type IndexedBlock, placeOnPage, type Quality, sliceOf } from "./parserBlocks";
 
 // Observation citations resolved to inspector fields and PDF targets.
 

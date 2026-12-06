@@ -1,8 +1,8 @@
 import type { EtsRow, Observation } from "../api/client";
 import { observationHasCitation } from "./citation";
 import { ETS_COLUMNS } from "./etsColumns";
-import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
 import { observationKeysForColumn } from "./etsMapping";
+import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
 import { namedFields } from "./warnings";
 
 export type Field = {

@@ -19,12 +19,10 @@ import { artifactQueryKey } from "../api/keys";
 import { retryArtifact } from "../api/queryClient";
 import { inspectorAccess } from "../job/access";
 import { usePdfDocument } from "../pdf/usePdfDocument";
+import { isDataColumn, targetFieldsForColumn } from "../results/etsMapping";
 import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
-import { isDataColumn, targetFieldsForColumn } from "../results/etsMapping";
-import { indexBlocks } from "./parserBlocks";
-import { resolveObservation, type Target } from "./observation";
 import {
   DEFAULT_TOGGLES,
   EvidenceOverlay,
@@ -32,8 +30,10 @@ import {
   type ParseToggles,
   type Pick,
 } from "./Overlays";
+import { resolveObservation, type Target } from "./observation";
 import { ParseToggleBar } from "./ParseToggleBar";
 import { PdfViewer } from "./PdfViewer";
+import { indexBlocks } from "./parserBlocks";
 import { SplitHandle } from "./SplitHandle";
 
 // The inspector pane: the PDF with its overlays, and the details under it.

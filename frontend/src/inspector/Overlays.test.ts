@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Page } from "./parserBlocks";
 import { pickAt } from "./Overlays";
+import type { Page } from "./parserBlocks";
 
 const page = {
   page_number: 1,

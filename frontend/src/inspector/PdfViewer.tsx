@@ -9,8 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Box } from "./parserBlocks";
 import { PageField, useDebounced, useElementSize } from "./PdfControls";
+import type { Box } from "./parserBlocks";
 
 // One PDF page that can be switched, zoomed and panned. Everything drawn over the page
 // is a child, placed in percentages of the page, so it follows any zoom.

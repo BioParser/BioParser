@@ -19,9 +19,9 @@ describe("etsMapping", () => {
       if (primary === undefined) {
         continue;
       }
-      expect(OBSERVATION_KEY_TO_ETS_COLUMN[primary as keyof typeof OBSERVATION_KEY_TO_ETS_COLUMN]).toBe(
-        column,
-      );
+      expect(
+        OBSERVATION_KEY_TO_ETS_COLUMN[primary as keyof typeof OBSERVATION_KEY_TO_ETS_COLUMN],
+      ).toBe(column);
     }
     expect(Object.keys(OBSERVATION_KEY_TO_ETS_COLUMN).length).toBe(
       dataColumns.filter((column) => OBSERVATION_KEYS_FOR_COLUMN[column].length > 0).length,

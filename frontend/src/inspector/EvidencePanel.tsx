@@ -3,8 +3,8 @@ import { ApiError } from "../api/client";
 import { inspectorAccess } from "../job/access";
 import { EvidenceDetails } from "./details/EvidenceDetails";
 import { artifactError } from "./messages";
-import type { indexBlocks } from "./parserBlocks";
 import type { resolveObservation } from "./observation";
+import type { indexBlocks } from "./parserBlocks";
 
 export function EvidencePanel({
   job,
