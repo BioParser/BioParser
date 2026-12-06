@@ -20,10 +20,11 @@ from bioparser.extract.backend.default.postprocess import (
 from bioparser.extract.backend.default.table_grid import (
     LinkedItem,
     cell_lines,
+    clean_label,
     first_value_row,
     is_value_cell,
+    name_pattern,
     qualifies_values,
-    strip_unit_suffix,
     value_cells,
 )
 from bioparser.extract.models import (
@@ -38,6 +39,8 @@ from bioparser.extract.models import (
 from bioparser.parser.models import ParserArtifact
 
 _NUMBER_TOKEN = re.compile(r"(?<!\d)[-−]?\d+(?:[.,]\d+)*")
+_CITATION_TEXT = re.compile(r"\b(?:1[89]|20)\d\d\b|\bet al\b")
+_WORD_LOWER = re.compile(r"[a-z0-9]+")
 _SEX_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:both sexes|sexes (?:combined|pooled))\b", re.IGNORECASE), ""),
     (re.compile(r"\bfemales?\b|♀♀?|(?<!\w)fem\.(?!\w)|(?<!\w)F(?!\w)", re.IGNORECASE), "female"),
@@ -80,15 +83,32 @@ def _cite_text(needle: str, sources: Sequence[TextSource]) -> Citation | None:
         for source in sources:
             hay = source[1].casefold() if ignore_case else source[1]
             pos = 0
-            fallback: int | None = None
             while (idx := hay.find(q, pos)) >= 0:
                 if _bounded(source[1], idx, idx + len(needle)):
                     return _make_citation(source, idx, idx + len(needle))
-                if fallback is None:
-                    fallback = idx
                 pos = idx + 1
-            if fallback is not None:
-                return _make_citation(source, fallback, fallback + len(needle))
+    words = needle.split()
+    if len(words) > 1:
+        ws_pattern = r"\s+".join(re.escape(w) for w in words)
+        for flags in (0, re.IGNORECASE):
+            regex = re.compile(ws_pattern, flags)
+            for source in sources:
+                for m in regex.finditer(source[1]):
+                    if _bounded(source[1], m.start(), m.end()):
+                        return _make_citation(source, m.start(), m.end())
+    return None
+
+
+def _cite_taxon(needle: str, sources: Sequence[TextSource]) -> Citation | None:
+    cited = _cite_text(needle, sources)
+    if cited is not None:
+        return cited
+    pat = name_pattern(needle)
+    if pat is None:
+        return None
+    for source in sources:
+        if m := pat.search(source[1]):
+            return _make_citation(source, m.start(), m.end())
     return None
 
 
@@ -164,8 +184,18 @@ def _item_sources(
                 seen.add((ar, ac))
                 val_srcs.append((grid.block_id, grid.text_at(r, c), 0, ar, ac))
         label_srcs: list[TextSource] = []
+        seen_ext: set[tuple[str, int, int]] = set()
         top = first_value_row(grid)
         for r, c in value_cells(item.record, grid, item.cells):
+            for parent_block_id, h_row in grid.inherited_headers:
+                if c < len(h_row):
+                    hc = h_row[c]
+                    ext_key = (parent_block_id, hc.anchor_row, hc.anchor_col)
+                    if hc.anchor_row >= 0 and ext_key not in seen_ext and hc.text:
+                        seen_ext.add(ext_key)
+                        label_srcs.append(
+                            (parent_block_id, hc.text, 0, hc.anchor_row, hc.anchor_col)
+                        )
             for hr in range(min(top, r)):
                 ar, ac = grid.anchor_at(hr, c)
                 if ar >= 0 and (ar, ac) not in seen and grid.text_at(hr, c):
@@ -205,14 +235,30 @@ def _cite_trait(
             return cited
     if item.table_id is not None and item.cells:
         grid = index.grids[item.table_id]
+        taxon_words = set(
+            _WORD_LOWER.findall(item.record.get("verbatimScientificName", "").lower())
+        )
+
+        def _usable_trait_label(label: str) -> bool:
+            if not label or qualifies_values(label) or is_value_cell(label):
+                return False
+            if _CITATION_TEXT.search(label):
+                return False
+            return not (taxon_words and set(_WORD_LOWER.findall(label.lower())) & taxon_words)
+
         for r, c in value_cells(item.record, grid, item.cells):
             col_l, row_l = cell_lines(grid, r, c)
-            for lbl in (*row_l, *col_l):
-                if not qualifies_values(lbl) and (cited := _cite_text(lbl, local)):
+            taxon_in_row = bool(
+                taxon_words
+                and any(set(_WORD_LOWER.findall(lbl.lower())) & taxon_words for lbl in row_l)
+            )
+            ordered = (*col_l, *row_l) if taxon_in_row else (*row_l, *col_l)
+            for lbl in ordered:
+                if _usable_trait_label(lbl) and (cited := _cite_text(lbl, local)):
                     return cited
         for src in local[len(item.cells) :]:
-            cleaned = strip_unit_suffix(src[1])
-            if cleaned and not is_value_cell(cleaned) and (cited := _cite_text(cleaned, [src])):
+            cleaned = clean_label(src[1])
+            if _usable_trait_label(cleaned) and (cited := _cite_text(cleaned, [src])):
                 return cited
     return None
 
@@ -235,9 +281,18 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
     if trait is None:
         return None
 
-    all_srcs = [*local_srcs, *doc_srcs]
-    verbatim_taxon = _cite_text(rec.get("verbatimScientificName", ""), all_srcs)
+    all_srcs = [*local_srcs, *doc_srcs, *index.table_sources]
+    raw_verbatim_taxon = rec.get("verbatimScientificName", "").strip()
+    verbatim_taxon = _cite_taxon(raw_verbatim_taxon, all_srcs)
     sci_name_raw = rec.get("scientificName", "").strip()
+    if (
+        not sci_name_raw
+        and verbatim_taxon is not None
+        and raw_verbatim_taxon
+        and raw_verbatim_taxon != verbatim_taxon.text
+        and re.match(r"^[A-Z][a-z]{2,}\b", raw_verbatim_taxon)
+    ):
+        sci_name_raw = raw_verbatim_taxon
     sci_name = (
         Interpretation(value=sci_name_raw, passage=verbatim_taxon or anchor)
         if sci_name_raw and (verbatim_taxon is None or sci_name_raw != verbatim_taxon.text)

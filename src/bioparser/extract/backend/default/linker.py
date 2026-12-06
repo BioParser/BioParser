@@ -60,6 +60,7 @@ class ArtifactIndex:
     sentences: list[SentenceSpan] = field(default_factory=list)
     sentences_of: dict[str, list[int]] = field(default_factory=lambda: defaultdict(list))
     text_sources: list[TextSource] = field(default_factory=list)
+    table_sources: list[TextSource] = field(default_factory=list)
     full_text: str = ""
     all_words: set[str] = field(default_factory=set)
 
@@ -120,17 +121,43 @@ def index_artifact(artifact: ParserArtifact) -> ArtifactIndex:
                 grid = grids[block.block_id]
                 top = first_value_row(grid)
                 col_words = [
-                    _words(" ".join(grid.text_at(r, c) for r in range(top)))
+                    _words(
+                        " ".join(
+                            [
+                                *(
+                                    h_row[c].text
+                                    for _, h_row in grid.inherited_headers
+                                    if c < len(h_row)
+                                ),
+                                *(grid.text_at(r, c) for r in range(top)),
+                            ]
+                        )
+                    )
                     for c in range(grid.n_cols)
                 ]
                 row_words = [_words(" ".join(c.text for c in row)) for row in grid.grid]
-                cell_texts = [c.text for c in grid.unique_cells()]
-                all_t_text = " ".join([grid.caption, *(t for _, t in grid.footnotes), *cell_texts])
+                unique_cells = grid.unique_cells()
+                cell_texts = [c.text for c in unique_cells]
+                inherited_texts = [
+                    hc.text for _, h_row in grid.inherited_headers for hc in h_row if hc.text
+                ]
+                all_t_text = " ".join(
+                    [
+                        grid.caption,
+                        *(t for _, t in grid.footnotes),
+                        *inherited_texts,
+                        *cell_texts,
+                    ]
+                )
                 full_parts.append(all_t_text)
                 t_words = _words(all_t_text)
                 index.all_words |= t_words
                 cell_nums: dict[tuple[int, int], set[str]] = {}
-                for cell in grid.unique_cells():
+                for cell in unique_cells:
+                    if cell.text.strip():
+                        index.table_sources.append(
+                            (grid.block_id, cell.text, 0, cell.anchor_row, cell.anchor_col)
+                        )
                     nums = numbers_in(cell.text, min_value=0)
                     if nums:
                         cell_nums[(cell.anchor_row, cell.anchor_col)] = nums
@@ -175,7 +202,7 @@ def link_record(record: Mapping[str, str], index: ArtifactIndex) -> LinkedItem |
 
     by_table_row: dict[tuple[str, int], set[tuple[int, int]]] = defaultdict(set)
     by_table_col: dict[tuple[str, int], set[tuple[int, int]]] = defaultdict(set)
-    for num in wanted:
+    for num in sorted(wanted):
         for tid, r, c in index.cells_of.get(num, ()):
             by_table_row[(tid, r)].add((r, c))
             by_table_col[(tid, c)].add((r, c))
@@ -219,12 +246,13 @@ def link_record(record: Mapping[str, str], index: ArtifactIndex) -> LinkedItem |
                 cells=tuple(sorted(cells)),
             )
 
-    for (tid, _row), cells in by_table_row.items():
-        consider_table(tid, list(cells))
-        if len(cells) > 1:
-            for cell in cells:
+    for (tid, _row), cells in sorted(by_table_row.items()):
+        ordered = sorted(cells)
+        consider_table(tid, ordered)
+        if len(ordered) > 1:
+            for cell in ordered:
                 consider_table(tid, [cell])
-    for (tid, _col), cells in by_table_col.items():
+    for (tid, _col), cells in sorted(by_table_col.items()):
         ordered = sorted(cells)
         if len(ordered) > 1 and ordered[-1][0] - ordered[0][0] <= _COLUMN_WINDOW:
             consider_table(tid, ordered)
@@ -232,7 +260,7 @@ def link_record(record: Mapping[str, str], index: ArtifactIndex) -> LinkedItem |
     cand_sents: set[int] = set()
     for num in wanted:
         cand_sents.update(index.sentences_of.get(num, ()))
-    for s_idx in cand_sents:
+    for s_idx in sorted(cand_sents):
         span = index.sentences[s_idx]
         matched = numbers_in(span.text, min_value=0) & wanted
         if not matched:

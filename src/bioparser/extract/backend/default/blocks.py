@@ -17,7 +17,7 @@ from bioparser.parser.models import (
     TextContent,
 )
 
-DEFAULT_BLOCK_CHARS = 36_000
+DEFAULT_BLOCK_CHARS = 24_000
 HEAD_CHARS = 1_500
 DOC_CONTEXT_CHARS = 1_200
 TABLE_WEIGHT = 2
@@ -29,7 +29,8 @@ _ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 _IMAGE = re.compile(r"!\[([^\[\]]*)\]\([^()]*\)")
 _BLANK_RUNS = re.compile(r"\n{3,}")
 _MATH = re.compile(r"\$([^$\n]+)\$")
-_MATH_DIGIT_SPACE = re.compile(r"(?<=\d) (?=[\d.])|(?<=\.) (?=\d)")
+_MATH_DIGIT_SPACE = re.compile(r"(?<=\d) +(?=[\d.])|(?<=\.) +(?=\d)")
+_SPACED_DECIMAL = re.compile(r"(?<![A-Za-z0-9])\d(?: +\d)* +\. +\d(?: +\d)*(?![A-Za-z0-9])")
 _HEADING = re.compile(r"#{1,6}[ \t]+(.+)")
 _NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.)\s+")
 _BACK_MATTER = re.compile(
@@ -88,28 +89,95 @@ _DOC_CONTEXT_CUES = (
 )
 
 
-def _render_table_html(cells: Sequence[TableCell]) -> str:
-    """Serialize TableContent cells back into MinerU-style HTML table markup."""
+def _table_rows(cells: Sequence[TableCell]) -> list[list[TableCell]]:
     by_row: dict[int, list[TableCell]] = {}
     for cell in sorted(cells, key=lambda c: (c.row, c.column)):
         by_row.setdefault(cell.row, []).append(cell)
-    rows: list[str] = []
-    for row_idx in sorted(by_row):
+    return [by_row[row_idx] for row_idx in sorted(by_row)]
+
+
+def _row_signature(row: Sequence[TableCell]) -> tuple[tuple[str, int, int], ...]:
+    return tuple((" ".join(c.text.split()), c.rowspan, c.colspan) for c in row)
+
+
+def _render_rows_html(rows: Sequence[Sequence[TableCell]]) -> str:
+    rendered_rows: list[str] = []
+    for row in rows:
         parts: list[str] = []
-        for cell in by_row[row_idx]:
+        for cell in row:
             attrs = ""
             if cell.rowspan > 1:
                 attrs += f' rowspan="{cell.rowspan}"'
             if cell.colspan > 1:
                 attrs += f' colspan="{cell.colspan}"'
             parts.append(f"<td{attrs}>{html.escape(cell.text)}</td>")
-        rows.append("<tr>" + "".join(parts) + "</tr>")
-    return "<table>" + "".join(rows) + "</table>" if rows else ""
+        rendered_rows.append("<tr>" + "".join(parts) + "</tr>")
+    return "<table>" + "".join(rendered_rows) + "</table>" if rendered_rows else ""
+
+
+def _can_render_pipe_table(rows: Sequence[Sequence[TableCell]]) -> bool:
+    if len(rows) < 2:
+        return False
+    n_cols = len(rows[0])
+    if n_cols == 0:
+        return False
+    for row in rows:
+        if len(row) != n_cols:
+            return False
+        for cell in row:
+            if cell.rowspan > 1 or cell.colspan > 1:
+                return False
+            if "|" in cell.text or "\n" in cell.text or "\r" in cell.text:
+                return False
+    return True
+
+
+def _render_rows_pipe(rows: Sequence[Sequence[TableCell]]) -> str:
+    n_cols = len(rows[0])
+    lines = ["| " + " | ".join(cell.text.strip() for cell in rows[0]) + " |"]
+    lines.append("| " + " | ".join("---" for _ in range(n_cols)) + " |")
+    for row in rows[1:]:
+        lines.append("| " + " | ".join(cell.text.strip() for cell in row) + " |")
+    return "\n".join(lines)
+
+
+def _render_rows_markdown(rows: Sequence[Sequence[TableCell]]) -> str:
+    """Render flat span-free tables as Markdown pipe tables and spanned tables as HTML."""
+    if not rows:
+        return ""
+    if _can_render_pipe_table(rows):
+        return _render_rows_pipe(rows)
+    return _render_rows_html(rows)
+
+
+def _render_table_html(cells: Sequence[TableCell]) -> str:
+    """Serialize TableContent cells back into MinerU-style HTML table markup."""
+    return _render_rows_html(_table_rows(cells))
+
+
+def _duplicate_header_count(
+    parent_rows: Sequence[Sequence[TableCell]], child_rows: Sequence[Sequence[TableCell]]
+) -> int:
+    """Count leading rows of a continuation table that repeat the parent table's header."""
+    limit = min(3, len(parent_rows), max(0, len(child_rows) - 1))
+    count = 0
+    while count < limit and _row_signature(parent_rows[count]) == _row_signature(child_rows[count]):
+        count += 1
+    return count
 
 
 def render_artifact_markdown(artifact: ParserArtifact) -> str:
-    """Render a ParserArtifact's text and table blocks as clean Markdown + HTML tables."""
+    """Render a ParserArtifact's text and table blocks as clean Markdown + HTML tables.
+
+    Consecutive continuation blocks (``continuation_of``) are joined so split paragraphs
+    and cross-page tables appear as unified units, matching MinerU's Markdown output.
+    """
     parts: list[str] = []
+    part_roles: list[BlockRole] = []
+    table_state: dict[str, tuple[int, list[list[TableCell]]]] = {}
+    last_text_id: str | None = None
+    last_text_idx: int = -1
+
     for page in artifact.pages:
         for block in page.blocks:
             if block.role in _SKIP_ROLES:
@@ -118,6 +186,15 @@ def render_artifact_markdown(artifact: ParserArtifact) -> str:
                 text = block.content.text.strip()
                 if not text:
                     continue
+                if (
+                    block.role == BlockRole.BODY
+                    and block.continuation_of is not None
+                    and block.continuation_of == last_text_id
+                    and last_text_idx == len(parts) - 1
+                ):
+                    parts[last_text_idx] = f"{parts[last_text_idx]} {text}"
+                    last_text_id = block.block_id
+                    continue
                 if block.role == BlockRole.TITLE:
                     parts.append(f"# {text}")
                 elif block.role == BlockRole.HEADING:
@@ -125,10 +202,46 @@ def render_artifact_markdown(artifact: ParserArtifact) -> str:
                     parts.append(f"{'#' * level} {text}")
                 else:
                     parts.append(text)
+                part_roles.append(block.role)
+                if block.role == BlockRole.BODY:
+                    last_text_id = block.block_id
+                    last_text_idx = len(parts) - 1
+                else:
+                    last_text_id = None
+                    last_text_idx = -1
             elif isinstance(block.content, TableContent):
-                table_html = _render_table_html(block.content.cells)
-                if table_html:
-                    parts.append(table_html)
+                rows = _table_rows(block.content.cells)
+                if not rows:
+                    continue
+                parent = (
+                    table_state.get(block.continuation_of)
+                    if block.continuation_of is not None
+                    else None
+                )
+                if parent is not None:
+                    parent_idx, parent_rows = parent
+                    between = range(parent_idx + 1, len(parts))
+                    only_cont_captions = all(
+                        part_roles[i] == BlockRole.CAPTION and _CONTINUED_TABLE.match(parts[i])
+                        for i in between
+                    )
+                    if only_cont_captions:
+                        skip = _duplicate_header_count(parent_rows, rows)
+                        parent_rows.extend(rows[skip:])
+                        parts[parent_idx] = _render_rows_markdown(parent_rows)
+                        if between:
+                            del parts[parent_idx + 1 :]
+                            del part_roles[parent_idx + 1 :]
+                        table_state[block.block_id] = (parent_idx, parent_rows)
+                        last_text_id = None
+                        last_text_idx = -1
+                        continue
+                table_md = _render_rows_markdown(rows)
+                parts.append(table_md)
+                part_roles.append(block.role)
+                table_state[block.block_id] = (len(parts) - 1, rows)
+                last_text_id = None
+                last_text_idx = -1
     return "\n\n".join(parts)
 
 
@@ -144,6 +257,7 @@ def clean_markdown(text: str) -> str:
     t = _IMAGE.sub(lambda m: m.group(1).strip(), t)
     t = "\n".join(line.rstrip(" \t") for line in t.split("\n"))
     t = _MATH.sub(lambda m: "$" + _MATH_DIGIT_SPACE.sub("", m.group(1)) + "$", t)
+    t = _SPACED_DECIMAL.sub(lambda m: _MATH_DIGIT_SPACE.sub("", m.group(0)), t)
     kept_lines: list[str] = []
     removing = False
     for line in t.split("\n"):
@@ -289,6 +403,30 @@ def _split_html_table(table: str, max_chars: int) -> list[str]:
     ]
 
 
+def _split_pipe_table(table: str, max_chars: int) -> list[str]:
+    lines = table.splitlines()
+    if len(lines) < 3:
+        return _split_text(table, max_chars)
+    header_lines = lines[:2]
+    header = "\n".join(header_lines)
+    if len(header) > max_chars // 2:
+        return _split_text(table, max_chars)
+    parts: list[str] = []
+    current: list[str] = []
+    size = len(header)
+    for line in lines[2:]:
+        if current and size + 1 + len(line) > max_chars:
+            parts.append(header + "\n" + "\n".join(current))
+            current, size = [], len(header)
+        current.append(line)
+        size += 1 + len(line)
+    if current:
+        parts.append(header + "\n" + "\n".join(current))
+    return [
+        sub for p in parts for sub in ([p] if len(p) <= max_chars else _split_text(p, max_chars))
+    ]
+
+
 def split_blocks(text: str, max_chars: int = DEFAULT_BLOCK_CHARS) -> list[str]:
     """Split cleaned Markdown into weighted blocks (tables count TABLE_WEIGHT times)."""
     if max_chars < 1_000:
@@ -302,6 +440,8 @@ def split_blocks(text: str, max_chars: int = DEFAULT_BLOCK_CHARS) -> list[str]:
             units.append(paragraph)
         elif paragraph.lstrip().lower().startswith("<table"):
             units += _split_html_table(paragraph, max_chars // TABLE_WEIGHT)
+        elif paragraph.lstrip().startswith("|"):
+            units += _split_pipe_table(paragraph, max_chars // TABLE_WEIGHT)
         else:
             units += _split_text(paragraph, max_chars)
     if sum(_cost(u) + 2 for u in units) - 2 <= max_chars:

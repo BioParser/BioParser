@@ -1,4 +1,5 @@
 from bioparser.extract.backend.default.blocks import (
+    DEFAULT_BLOCK_CHARS,
     build_block_prompts,
     clean_markdown,
     render_artifact_markdown,
@@ -151,3 +152,88 @@ def test_build_block_prompts_splits_long_documents_with_doc_header_context() -> 
         f"<table><tr><td>Taxon</td><td>Length</td></tr>{big_table_rows}</table>", 1_000
     )
     assert len(blocks) >= 2 and all("<td>Taxon</td>" in b for b in blocks)
+
+
+def test_render_artifact_markdown_merges_continuation_tables_and_paragraphs() -> None:
+    assert DEFAULT_BLOCK_CHARS == 24_000
+    artifact = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="a" * 64,
+        parser=ParserInfo(name="mineru", version="8", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="p1",
+                        order=0,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.BODY,
+                        content=TextContent(text="Specimens were measured at"),
+                    ),
+                    ContentBlock(
+                        block_id="t1",
+                        order=1,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Trait"),
+                                TableCell(row=0, column=1, text="H. isodon"),
+                                TableCell(row=1, column=0, text="HB"),
+                                TableCell(row=1, column=1, text="45.47"),
+                            ]
+                        ),
+                    ),
+                ],
+            ),
+            Page(
+                page_number=2,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="t2",
+                        order=0,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        continuation_of="t1",
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Trait"),
+                                TableCell(row=0, column=1, text="H. isodon"),
+                                TableCell(row=1, column=0, text="FA"),
+                                TableCell(row=1, column=1, text="34.61"),
+                            ]
+                        ),
+                    ),
+                    ContentBlock(
+                        block_id="p2",
+                        order=1,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.BODY,
+                        content=TextContent(text="Body length was"),
+                    ),
+                    ContentBlock(
+                        block_id="p3",
+                        order=2,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.BODY,
+                        continuation_of="p2",
+                        content=TextContent(text="1 4 6 . 0 0 mm."),
+                    ),
+                ],
+            ),
+        ],
+    )
+    rendered = clean_markdown(render_artifact_markdown(artifact))
+    assert rendered.count("| Trait | H. isodon |") == 1
+    assert "| HB | 45.47 |" in rendered
+    assert "| FA | 34.61 |" in rendered
+    assert "Body length was 146.00 mm." in rendered
+    # Spanned tables remain HTML and split pipe tables repeat their header
+    pipe_rows = "\n".join(f"| Sp {i} | {10.0 + i:.1f} |" for i in range(60))
+    pipe_blocks = split_blocks(f"| Taxon | Length |\n| --- | --- |\n{pipe_rows}", 1_000)
+    assert len(pipe_blocks) >= 2 and all("| Taxon | Length |" in b for b in pipe_blocks)

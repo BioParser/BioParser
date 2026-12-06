@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 from bioparser.parser.backend.mineru.schema import BBox, MiddleBlock, MiddleSpan
 from bioparser.parser.models import BlockRole, BoundingBox
+
+_MATH_DIGIT_SPACE = re.compile(r"(?<=\d) +(?=[\d.])|(?<=\.) +(?=\d)")
 
 CAPTION_TYPES = frozenset({"image_caption", "table_caption", "chart_caption", "code_caption"})
 
@@ -44,15 +48,23 @@ def role_and_heading(block: MiddleBlock, *, in_list: bool) -> tuple[BlockRole, i
             return BlockRole.BODY, None
 
 
+def collapse_math_digit_spaces(text: str) -> str:
+    """Join spaced digits and decimal points emitted inside MinerU math formulas."""
+    return _MATH_DIGIT_SPACE.sub("", text)
+
+
 def _span_text(span: MiddleSpan) -> str:
     if not isinstance(span.content, str):
         return _spans_text(span.content)
+    content = (
+        collapse_math_digit_spaces(span.content) if span.type == "equation_inline" else span.content
+    )
     # In LaTeX, like inline equations, so 10 with a superscript 9 stays 10^{9}, not 109.
-    if span.content and "superscript" in span.styles:
-        return f"^{{{span.content}}}"
-    if span.content and "subscript" in span.styles:
-        return f"_{{{span.content}}}"
-    return span.content
+    if content and "superscript" in span.styles:
+        return f"^{{{content}}}"
+    if content and "subscript" in span.styles:
+        return f"_{{{content}}}"
+    return content
 
 
 def _spans_text(spans: list[MiddleSpan]) -> str:
@@ -61,4 +73,6 @@ def _spans_text(spans: list[MiddleSpan]) -> str:
 
 
 def text_from_leaf(leaf: MiddleBlock) -> str:
-    return leaf.content if isinstance(leaf.content, str) else _spans_text(leaf.content)
+    if isinstance(leaf.content, str):
+        return collapse_math_digit_spaces(leaf.content) if leaf.type == "equation" else leaf.content
+    return _spans_text(leaf.content)
