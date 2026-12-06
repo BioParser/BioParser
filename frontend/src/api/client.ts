@@ -226,12 +226,19 @@ export function startDocumentJob(
 export function updateDocumentTitle(
   checksum: string,
   title: Schemas["UpdateDocumentRequest"]["title"],
+  signal?: AbortSignal,
 ): Promise<DocumentMetadataResponse> {
   return apiFetch(`/api/documents/${encodeURIComponent(checksum)}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title }),
+    signal,
   });
+}
+
+// Every stored PDF, newest first.
+export function listDocuments(signal?: AbortSignal): Promise<DocumentMetadataResponse[]> {
+  return apiFetch("/api/documents", { signal });
 }
 
 // The parser artifact, from the job's `parsed` state on. 409 until then.

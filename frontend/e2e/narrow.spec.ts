@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { DONE, FAILED, LONG_NAME, mockApi, QUEUED } from "./mockApi.ts";
+import { DONE, FAILED, LONG_NAME, mockApi, QUEUED, STORED_SUM } from "./mockApi.ts";
 
 // Every page and view at 360 px, the narrowest phone width #323 asks for. A page fails when
 // it scrolls sideways: a wide table, a long file name or a grid that does not wrap.
@@ -38,13 +38,29 @@ test("the dashboard", async ({ page }) => {
 test("Start a job with files in the list", async ({ page }) => {
   await mockApi(page);
   await page.goto("/ui/jobs/new");
-  const pdf = (name: string) => ({
+  const pdf = (name: string, content = "%PDF-1.7\n") => ({
     name,
     mimeType: "application/pdf",
-    buffer: Buffer.from("%PDF-1.7\n"),
+    buffer: Buffer.from(content),
   });
-  await page.getByLabel("Add PDF files").setInputFiles([pdf(LONG_NAME), pdf("b.pdf")]);
+  await page
+    .getByLabel("Add PDF files")
+    .setInputFiles([pdf(LONG_NAME), pdf("b.pdf", "%PDF-1.7\nnew"), pdf(`copy-${LONG_NAME}`)]);
   await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
+  // The first file is the stored PDF, whose long title is in the note. The copy of it under
+  // another long name is taken out, and the notice names both files.
+  await expect(page.getByText(/Already in BioParser as/)).toHaveCount(1);
+  await expect(page.getByText(/not added: it is the same PDF as/)).toBeVisible();
+  await expectNoSidewaysScroll(page);
+});
+
+test("Start a job with a PDF already in BioParser", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/ui/jobs/new");
+  await page.getByLabel("Or add a PDF already in BioParser").selectOption(STORED_SUM);
+  await page.getByRole("button", { name: "Add to list", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
+  await expect(page.getByText(/Already in BioParser as/)).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
@@ -52,6 +68,8 @@ test("Enter in an upload title does not start jobs", async ({ page }) => {
   await mockApi(page);
   let uploads = 0;
   await page.route("**/api/documents", (route) => {
+    // The page also lists the stored PDFs when it opens; only a POST is an upload.
+    if (route.request().method() !== "POST") return route.fallback();
     uploads += 1;
     return route.fulfill({
       status: 400,
@@ -60,10 +78,11 @@ test("Enter in an upload title does not start jobs", async ({ page }) => {
   });
   await page.goto("/ui/jobs/new");
   await page.getByLabel("Add PDF files").setInputFiles(
+    // Different bytes: the page keeps only one of two files that are the same PDF.
     ["a.pdf", "b.pdf"].map((name) => ({
       name,
       mimeType: "application/pdf",
-      buffer: Buffer.from("%PDF-1.7\n"),
+      buffer: Buffer.from(`%PDF-1.7\n%${name}\n`),
     })),
   );
   const first = page.getByRole("textbox", { name: "Title for a.pdf", exact: true });

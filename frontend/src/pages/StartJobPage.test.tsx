@@ -3,8 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { clearApiKey, setApiKey } from "../api/apiKey";
+import type { DocumentMetadataResponse } from "../api/client";
 import { routes } from "../routes";
 import { DEFAULT_MAX_UPLOAD_BYTES, NO_PDF_HEADER, NOT_PDF, tooLarge } from "../upload/checkPdf";
+import { sha256Hex } from "../upload/sha256";
 import { MAX_FILES_PER_BATCH } from "./StartJobPage";
 
 // Vitest globals are off, so Testing Library cannot register its cleanup by itself.
@@ -21,7 +23,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function pdf(name: string, content: BlobPart = "%PDF-1.7\n", type = "application/pdf"): File {
+// A PDF whose bytes, and so its checksum, are its own unless content is given: the page drops
+// a second row with the same checksum.
+function pdf(
+  name: string,
+  content: BlobPart = `%PDF-1.7\n%${name}\n`,
+  type = "application/pdf",
+): File {
   return new File([content], name, { type });
 }
 
@@ -42,16 +50,19 @@ function uploadedFile(init: RequestInit | undefined): File {
 }
 
 // A fake API. Each file is stored under the checksum "sum-<name>" and its job gets the ID
-// "job-<name>". upload and start can answer differently for a file. maxUploadBytes is the
-// limit GET /api/upload-limits reports.
+// "job-<name>"; a job for any other checksum gets the ID "job-<checksum>". upload and start
+// can answer differently for a file. maxUploadBytes is the limit GET /api/upload-limits
+// reports, and documents the PDFs GET /api/documents lists.
 function stubApi({
   upload = () => undefined,
   start = () => undefined,
   maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
+  documents = [],
 }: {
   upload?: (file: File) => Response | undefined | Promise<Response>;
   start?: (name: string) => Response | undefined;
   maxUploadBytes?: number;
+  documents?: DocumentMetadataResponse[] | Response | Promise<Response>;
 } = {}): Mock<typeof fetch> {
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     // Like the real fetch: an aborted request is never sent.
@@ -64,6 +75,18 @@ function stubApi({
     }
     if (path.startsWith("/api/jobs/")) {
       return new Response(null, { status: 404 });
+    }
+    if (path === "/api/documents" && init?.method !== "POST") {
+      return Array.isArray(documents) ? Response.json(documents) : documents;
+    }
+    const patch = /^\/api\/documents\/([^/]+)$/.exec(path);
+    if (patch?.[1] !== undefined && init?.method === "PATCH") {
+      const stored = Array.isArray(documents) ? documents : [];
+      const document = stored.find((item) => item.checksum === patch[1]);
+      const { title } = JSON.parse(String(init.body)) as { title: string | null };
+      return document === undefined
+        ? errorBody(404, "document_not_found", "Document not found.")
+        : Response.json({ ...document, title });
     }
     if (path === "/api/documents") {
       const file = uploadedFile(init);
@@ -79,9 +102,10 @@ function stubApi({
         )
       );
     }
-    const match = /^\/api\/documents\/sum-(.+)\/jobs$/.exec(path);
+    const match = /^\/api\/documents\/([^/]+)\/jobs$/.exec(path);
     if (match?.[1] !== undefined) {
-      const name = decodeURIComponent(match[1]);
+      const checksum = decodeURIComponent(match[1]);
+      const name = checksum.startsWith("sum-") ? checksum.slice("sum-".length) : checksum;
       return (
         start(name) ?? Response.json({ job_id: `job-${name}`, status: "queued" }, { status: 202 })
       );
@@ -92,11 +116,14 @@ function stubApi({
   return fetchMock;
 }
 
+// An upload, not the list of stored PDFs the page asks for when it opens.
+function isUpload([path, init]: Parameters<typeof fetch>): boolean {
+  return path === "/api/documents" && init?.method === "POST";
+}
+
 // The names of the files the page uploaded, in order.
 function uploadedNames(fetchMock: Mock<typeof fetch>): string[] {
-  return fetchMock.mock.calls
-    .filter(([path]) => path === "/api/documents")
-    .map(([, init]) => uploadedFile(init).name);
+  return fetchMock.mock.calls.filter(isUpload).map(([, init]) => uploadedFile(init).name);
 }
 
 function errorBody(status: number, code: string, message: string): Response {
@@ -134,9 +161,17 @@ function fileNames(): string[] {
     .map((item) => item.querySelector(".job-file-name")?.textContent ?? "");
 }
 
+// Presses Start once the page has checked the files: Start waits for the stored PDFs and for
+// each file's hash.
+async function pressStart(): Promise<void> {
+  const button = (await screen.findByRole("button", { name: "Start jobs" })) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+}
+
 // Presses Start and waits until every file has a result.
 async function startJobs(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Start jobs" }));
+  await pressStart();
   await screen.findByText(/files started a job\.$/);
 }
 
@@ -159,14 +194,14 @@ describe("StartJobPage", () => {
     const titleA = screen.getByRole("textbox", { name: "Title for a.pdf" }) as HTMLInputElement;
     expect(titleA.value).toBe("");
     expect(titleA.maxLength).toBe(500);
-    expect(titleA.form).toBe(screen.getByRole("button", { name: "Start jobs" }).closest("form"));
+    expect(titleA.form).toBe(document.getElementById("start-job-form"));
     fireEvent.change(titleA, { target: { value: 'Darwin\'s "paper"' } });
     fireEvent.change(screen.getByRole("textbox", { name: "Title for b.pdf" }), {
       target: { value: "Another paper" },
     });
     await startJobs();
     const uploads = fetchMock.mock.calls
-      .filter(([path]) => path === "/api/documents")
+      .filter(isUpload)
       .map(([, init]) => [
         uploadedFile(init).name,
         init?.body instanceof FormData ? init.body.get("title") : undefined,
@@ -191,7 +226,7 @@ describe("StartJobPage", () => {
       (screen.getByRole("textbox", { name: "Title for c.pdf" }) as HTMLInputElement).value,
     ).toBe("");
     await startJobs();
-    const upload = fetchMock.mock.calls.find(([path]) => path === "/api/documents");
+    const upload = fetchMock.mock.calls.find(isUpload);
     const body = upload?.[1]?.body;
     expect(body instanceof FormData ? body.get("title") : undefined).toBe("Keep this title");
     expect(uploadedNames(fetchMock)).toEqual(["b.pdf", "c.pdf"]);
@@ -230,7 +265,7 @@ describe("StartJobPage", () => {
       target: { value: "Paper for Mendel" },
     });
     await startJobs();
-    const uploadCall = fetchMock.mock.calls.find(([path]) => path === "/api/documents");
+    const uploadCall = fetchMock.mock.calls.find(isUpload);
     const body = uploadCall?.[1]?.body;
     expect(body instanceof FormData ? body.get("title") : undefined).toBe("Paper for Mendel");
     const startCall = fetchMock.mock.calls.find(([path]) => String(path).endsWith("/jobs"));
@@ -362,7 +397,7 @@ describe("StartJobPage", () => {
     const button = screen.getByRole("button", { name: "Start jobs" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     chooseFiles(pdf("a.pdf"));
-    expect(button.disabled).toBe(false);
+    await waitFor(() => expect(button.disabled).toBe(false));
     await startJobs();
     expect(button.disabled).toBe(true);
   });
@@ -397,7 +432,7 @@ describe("StartJobPage", () => {
     });
     renderPage();
     chooseFiles(pdf("a.pdf"), pdf("b.pdf"), pdf("c.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "Start jobs" }));
+    await pressStart();
     // The key is forgotten, so the key screen replaces the page.
     await waitFor(() => expect(screen.queryByRole("list", { name: "Files" })).toBeNull());
     expect(uploadedNames(fetchMock)).toEqual(["a.pdf"]);
@@ -413,7 +448,7 @@ describe("StartJobPage", () => {
     });
     const router = renderPage();
     chooseFiles(pdf("a.pdf"), pdf("b.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "Start jobs" }));
+    await pressStart();
     await waitFor(() => expect(uploadedNames(fetchMock)).toEqual(["a.pdf"]));
     await act(() => router.navigate("/"));
     answer(
@@ -581,7 +616,7 @@ describe("StartJobPage", () => {
     });
     renderPage();
     chooseFiles(pdf("a.pdf"), pdf("b.pdf"));
-    fireEvent.click(screen.getByRole("button", { name: "Start jobs" }));
+    await pressStart();
     await waitFor(() => expect(statusOf("a.pdf").textContent).toContain("Sending"));
     // The fieldset disables it, which the property does not show but :disabled does.
     expect(screen.getByLabelText("Add PDF files").matches(":disabled")).toBe(true);
@@ -604,5 +639,281 @@ describe("StartJobPage", () => {
         ),
       ),
     );
+  });
+
+  describe("PDFs already in BioParser", () => {
+    // The bytes of the stored PDF in these tests, unless one is given other content.
+    const STORED = "%PDF-1.7\n";
+
+    // A stored PDF with the checksum of the given content, as GET /api/documents lists it.
+    async function storedPdf(
+      fields: Partial<DocumentMetadataResponse> & { content?: string } = {},
+    ): Promise<DocumentMetadataResponse> {
+      const { content = STORED, ...rest } = fields;
+      return {
+        checksum: (await sha256Hex(new Blob([content]))) ?? "",
+        display_name: "original.pdf",
+        title: "Body sizes of voles",
+        upload_time: "2026-11-01T12:00:00Z",
+        size_bytes: content.length,
+        ...rest,
+      };
+    }
+
+    function jobStarts(fetchMock: Mock<typeof fetch>): string[] {
+      return fetchMock.mock.calls
+        .filter(([path, init]) => String(path).endsWith("/jobs") && init?.method === "POST")
+        .map(([path]) => String(path));
+    }
+
+    it("marks a file the API already has with its current name, whatever the filename", async () => {
+      stubApi({ documents: [await storedPdf()] });
+      renderPage();
+      await screen.findByLabelText("Or add a PDF already in BioParser");
+      chooseFiles(pdf("renamed-copy.pdf", STORED));
+      const note = await screen.findByText(/Already in BioParser as “Body sizes of voles”/);
+      expect(note.textContent).toContain("A new title renames this PDF for all of its jobs.");
+      const title = screen.getByRole("textbox", {
+        name: "Title for renamed-copy.pdf",
+      }) as HTMLInputElement;
+      expect(title.placeholder).toBe("Body sizes of voles");
+      expect(title.getAttribute("aria-describedby")).toBe(note.id);
+    });
+
+    it("uses the filename when the stored PDF has no title", async () => {
+      stubApi({ documents: [await storedPdf({ title: null })] });
+      renderPage();
+      await screen.findByLabelText("Or add a PDF already in BioParser");
+      chooseFiles(pdf("a.pdf", STORED));
+      expect(await screen.findByText(/Already in BioParser as “original\.pdf”/)).toBeTruthy();
+    });
+
+    it("marks only the file the API has, and no file once it is sent", async () => {
+      const fetchMock = stubApi({ documents: [await storedPdf({ content: "%PDF-other" })] });
+      renderPage();
+      await screen.findByLabelText("Or add a PDF already in BioParser");
+      chooseFiles(pdf("new.pdf"), pdf("copy.pdf", "%PDF-other"));
+      await screen.findByText(/Already in BioParser/);
+      // Both files were hashed: only the copy is marked.
+      expect(screen.getAllByText(/Already in BioParser/)).toHaveLength(1);
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual(["new.pdf", "copy.pdf"]);
+      expect(screen.queryByText(/Already in BioParser/)).toBeNull();
+    });
+
+    it("starts a job from a stored PDF without uploading it", async () => {
+      const document = await storedPdf();
+      const fetchMock = stubApi({ documents: [document] });
+      renderPage();
+      const picker = await screen.findByLabelText("Or add a PDF already in BioParser");
+      expect(
+        within(picker)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toEqual(["Choose a PDF…", "Body sizes of voles (1 KiB, original.pdf)"]);
+      const add = screen.getByRole("button", { name: "Add to list" }) as HTMLButtonElement;
+      expect(add.disabled).toBe(true);
+      fireEvent.change(picker, { target: { value: document.checksum } });
+      fireEvent.click(add);
+      expect(fileNames()).toEqual(["Body sizes of voles"]);
+      expect(screen.getByText(/Already in BioParser as “Body sizes of voles”/)).toBeTruthy();
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual([]);
+      expect(jobStarts(fetchMock)).toEqual([`/api/documents/${document.checksum}/jobs`]);
+      expect(screen.getByRole("link", { name: `job-${document.checksum}` })).toBeTruthy();
+    });
+
+    it("renames a stored PDF before starting its job when a title is given", async () => {
+      const document = await storedPdf();
+      const fetchMock = stubApi({ documents: [document] });
+      renderPage();
+      const picker = await screen.findByLabelText("Or add a PDF already in BioParser");
+      fireEvent.change(picker, { target: { value: document.checksum } });
+      fireEvent.click(screen.getByRole("button", { name: "Add to list" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Title for Body sizes of voles" }), {
+        target: { value: "Vole sizes" },
+      });
+      await startJobs();
+      const calls = fetchMock.mock.calls
+        .filter(([path]) => String(path).startsWith(`/api/documents/${document.checksum}`))
+        .map(([path, init]) => [init?.method, String(path), init?.body]);
+      expect(calls).toEqual([
+        ["PATCH", `/api/documents/${document.checksum}`, JSON.stringify({ title: "Vole sizes" })],
+        ["POST", `/api/documents/${document.checksum}/jobs`, expect.any(String)],
+      ]);
+      // The picker shows the new name.
+      expect(
+        within(picker)
+          .getAllByRole("option")
+          .map((option) => option.textContent),
+      ).toContain("Vole sizes (1 KiB, original.pdf)");
+    });
+
+    it("does not add a stored PDF that is already in the list, and says so", async () => {
+      const document = await storedPdf();
+      stubApi({ documents: [document] });
+      renderPage();
+      const picker = await screen.findByLabelText("Or add a PDF already in BioParser");
+      for (let i = 0; i < 2; i++) {
+        fireEvent.change(picker, { target: { value: document.checksum } });
+        fireEvent.click(screen.getByRole("button", { name: "Add to list" }));
+      }
+      expect(fileNames()).toEqual(["Body sizes of voles"]);
+      expect(screen.getByText("Body sizes of voles is already in the list.")).toBeTruthy();
+    });
+
+    it("waits for the stored PDFs before a title can be sent", async () => {
+      let answer: (response: Response) => void = () => {};
+      const document = await storedPdf();
+      const fetchMock = stubApi({
+        documents: new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+      });
+      renderPage();
+      chooseFiles(pdf("copy.pdf", STORED));
+      fireEvent.change(screen.getByRole("textbox", { name: "Title for copy.pdf" }), {
+        target: { value: "New name" },
+      });
+      // The file is hashed, but the page cannot tell yet that the API has it.
+      const button = (await screen.findByRole("button", {
+        name: "Checking files…",
+      })) as HTMLButtonElement;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(button.disabled).toBe(true);
+      expect(button.textContent).toBe("Checking files…");
+      fireEvent.click(button);
+      expect(uploadedNames(fetchMock)).toEqual([]);
+      await act(async () => answer(Response.json([document])));
+      expect(await screen.findByText(/Already in BioParser as “Body sizes of voles”/)).toBeTruthy();
+      expect(button.textContent).toBe("Start jobs");
+      expect(button.disabled).toBe(false);
+    });
+
+    it("waits for each file's hash before Start can be pressed", async () => {
+      // Hashed before the browser's hashing is held back below.
+      const document = await storedPdf();
+      let release: (() => void) | undefined;
+      const { subtle } = globalThis.crypto;
+      vi.stubGlobal("crypto", {
+        subtle: {
+          digest: async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            return subtle.digest(algorithm, data);
+          },
+        },
+      });
+      stubApi({ documents: [document] });
+      renderPage();
+      await screen.findByLabelText("Or add a PDF already in BioParser");
+      chooseFiles(pdf("copy.pdf", STORED));
+      const button = screen.getByRole("button", { name: "Checking files…" }) as HTMLButtonElement;
+      await waitFor(() => expect(release).toBeDefined());
+      expect(button.disabled).toBe(true);
+      await act(async () => release?.());
+      expect(await screen.findByText(/Already in BioParser/)).toBeTruthy();
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(button.textContent).toBe("Start jobs");
+    });
+
+    it("drops a picked file that is the same PDF as a stored one in the list", async () => {
+      const document = await storedPdf();
+      const fetchMock = stubApi({ documents: [document] });
+      renderPage();
+      const picker = await screen.findByLabelText("Or add a PDF already in BioParser");
+      fireEvent.change(picker, { target: { value: document.checksum } });
+      fireEvent.click(screen.getByRole("button", { name: "Add to list" }));
+      chooseFiles(pdf("copy.pdf", STORED), pdf("other.pdf"));
+      expect(
+        await screen.findByText(
+          "copy.pdf not added: it is the same PDF as Body sizes of voles, already in the list.",
+        ),
+      ).toBeTruthy();
+      expect(fileNames()).toEqual(["Body sizes of voles", "other.pdf"]);
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual(["other.pdf"]);
+      expect(jobStarts(fetchMock)).toEqual([
+        `/api/documents/${document.checksum}/jobs`,
+        "/api/documents/sum-other.pdf/jobs",
+      ]);
+    });
+
+    it("drops a stored PDF picked after the same PDF was added as a file", async () => {
+      const document = await storedPdf();
+      stubApi({ documents: [document] });
+      renderPage();
+      const picker = await screen.findByLabelText("Or add a PDF already in BioParser");
+      chooseFiles(pdf("copy.pdf", STORED));
+      // Picked before or after the file's hash comes back: either way only the file stays.
+      fireEvent.change(picker, { target: { value: document.checksum } });
+      fireEvent.click(screen.getByRole("button", { name: "Add to list" }));
+      await waitFor(() => expect(fileNames()).toEqual(["copy.pdf"]));
+      expect(
+        screen.getByText(/^Body sizes of voles (is already in the list|not added)/),
+      ).toBeTruthy();
+    });
+
+    it("keeps one of two files with the same bytes under different names", async () => {
+      const fetchMock = stubApi();
+      renderPage();
+      chooseFiles(pdf("a.pdf", "%PDF-same"), pdf("b.pdf", "%PDF-same"), pdf("c.pdf"));
+      expect(
+        await screen.findByText(
+          "b.pdf not added: it is the same PDF as a.pdf, already in the list.",
+        ),
+      ).toBeTruthy();
+      expect(fileNames()).toEqual(["a.pdf", "c.pdf"]);
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual(["a.pdf", "c.pdf"]);
+    });
+
+    it("keeps both files when the browser cannot hash them", async () => {
+      vi.stubGlobal("crypto", {});
+      const fetchMock = stubApi();
+      renderPage();
+      chooseFiles(pdf("a.pdf", "%PDF-same"), pdf("b.pdf", "%PDF-same"));
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual(["a.pdf", "b.pdf"]);
+    });
+
+    it("can add the same PDF again under another name after its upload failed", async () => {
+      let reachable = false;
+      const fetchMock = stubApi({
+        upload: () =>
+          reachable ? undefined : errorBody(503, "storage_unavailable", "Storage is down"),
+      });
+      renderPage();
+      chooseFiles(pdf("a.pdf", "%PDF-same"));
+      await startJobs();
+      reachable = true;
+      chooseFiles(pdf("a-again.pdf", "%PDF-same"));
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual(["a.pdf", "a-again.pdf"]);
+      expect(fileNames()).toEqual(["a.pdf", "a-again.pdf"]);
+    });
+
+    it("hides the picker when the API has no PDFs", async () => {
+      const fetchMock = stubApi();
+      renderPage();
+      await waitFor(() =>
+        expect(fetchMock.mock.calls.some(([path]) => path === "/api/documents")).toBe(true),
+      );
+      expect(screen.queryByLabelText("Or add a PDF already in BioParser")).toBeNull();
+    });
+
+    it("says when the stored PDFs cannot be loaded, and still sends files", async () => {
+      const fetchMock = stubApi({
+        documents: errorBody(503, "database_unavailable", "Database unavailable"),
+      });
+      renderPage();
+      expect(
+        await screen.findByText("The PDFs already in BioParser could not be loaded."),
+      ).toBeTruthy();
+      chooseFiles(pdf("a.pdf"));
+      await startJobs();
+      expect(uploadedNames(fetchMock)).toEqual(["a.pdf"]);
+    });
   });
 });
