@@ -1,5 +1,6 @@
 import type { CSSProperties, MouseEvent } from "react";
-import { type Block, type Box, fieldClass, fieldLabel, type Page, type Target } from "./model";
+import { fieldClass, fieldLabel, type Target } from "./observation";
+import { type Block, type Box, type Page } from "./parserBlocks";
 
 // What is drawn over the PDF page, in percentages of the page.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Page } from "./model";
+import type { Page } from "./parserBlocks";
 import { pickAt } from "./Overlays";
 
 const page = {

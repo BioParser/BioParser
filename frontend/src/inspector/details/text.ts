@@ -1,5 +1,4 @@
-import type { Block } from "../model";
-import { roleLabel } from "../model";
+import { type Block, roleLabel } from "../parserBlocks";
 
 export function nameOf(block: Block): string {
   return block.content.type === "table" ? "Table" : roleLabel(block);

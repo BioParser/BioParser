@@ -1,4 +1,5 @@
-import { fieldClass, isCellRange, type TableBlock, type Target } from "../model";
+import { fieldClass, type Target } from "../observation";
+import { isCellRange, type TableBlock } from "../parserBlocks";
 import { TableGrid } from "./TableGrid";
 
 export function CitedTable({

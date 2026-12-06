@@ -1,5 +1,5 @@
 import { Fragment, type KeyboardEvent } from "react";
-import type { TableBlock, TableCell } from "../model";
+import type { TableBlock, TableCell } from "../parserBlocks";
 
 // How one cell looks and behaves. The grid lays the cells out. The caller decides the pick.
 export type CellFace = {

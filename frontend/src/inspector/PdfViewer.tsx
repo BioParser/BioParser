@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Box } from "./model";
+import type { Box } from "./parserBlocks";
 import { PageField, useDebounced, useElementSize } from "./PdfControls";
 
 // One PDF page that can be switched, zoomed and panned. Everything drawn over the page

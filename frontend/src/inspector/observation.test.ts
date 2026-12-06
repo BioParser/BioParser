@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Observation } from "../api/client";
-import type { Artifact, Block } from "./model";
-import { indexBlocks, resolveObservation, sliceOf } from "./model";
+import { resolveObservation } from "./observation";
+import type { Artifact, Block } from "./parserBlocks";
+import { indexBlocks } from "./parserBlocks";
 
 const block: Block = {
   block_id: "b0",
@@ -16,27 +17,6 @@ const artifact = {
   schema_version: "2",
   pages: [{ page_number: 3, width: 100, height: 200, blocks: [block] }],
 } as Artifact;
-
-describe("indexBlocks", () => {
-  it("keeps the first page a block id appears on", () => {
-    const blocks = indexBlocks(artifact);
-    expect(blocks.get("b0")?.pageNumber).toBe(3);
-  });
-});
-
-describe("sliceOf", () => {
-  it("slices by code point", () => {
-    expect(sliceOf(block, { block_id: "b0", start: 0, end: 12 })).toBe("Mus musculus");
-  });
-
-  it("returns null for a text range on a table block", () => {
-    const table = {
-      ...block,
-      content: { type: "table", cells: [] },
-    } as Block;
-    expect(sliceOf(table, { block_id: "b0", start: 0, end: 1 })).toBeNull();
-  });
-});
 
 describe("resolveObservation", () => {
   it("turns a citation into a field and a block box when glyphs are missing", () => {

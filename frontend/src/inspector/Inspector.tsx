@@ -23,7 +23,8 @@ import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
 import { isDataColumn, targetFieldsForColumn } from "../results/etsMapping";
-import { indexBlocks, resolveObservation, type Target } from "./model";
+import { indexBlocks } from "./parserBlocks";
+import { resolveObservation, type Target } from "./observation";
 import {
   DEFAULT_TOGGLES,
   EvidenceOverlay,

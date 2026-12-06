@@ -1,4 +1,5 @@
-import { type Field, fieldClass, isCellRange, type Target } from "../model";
+import { type Field, fieldClass, type Target } from "../observation";
+import { isCellRange } from "../parserBlocks";
 
 const CONTEXT = 90;
 

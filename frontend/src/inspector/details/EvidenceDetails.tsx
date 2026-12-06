@@ -1,14 +1,12 @@
 import { useState } from "react";
+import { type Field, fieldClass, type Target } from "../observation";
 import {
-  type Field,
-  fieldClass,
   type IndexedBlock,
   isTableBlock,
   isTextBlock,
   QUALITY_NOTE,
   type Quality,
-  type Target,
-} from "../model";
+} from "../parserBlocks";
 import { CitedTable } from "./CitedTable";
 import { CitedText } from "./CitedText";
 import { nameOf } from "./text";

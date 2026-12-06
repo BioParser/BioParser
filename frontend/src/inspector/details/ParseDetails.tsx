@@ -1,7 +1,13 @@
 import { useState } from "react";
 import type { ParseProblem } from "../../api/client";
 import { problemNotices } from "../messages";
-import { type Artifact, type Block, isTableBlock, isTextBlock, type Page } from "../model";
+import {
+  type Artifact,
+  type Block,
+  isTableBlock,
+  isTextBlock,
+  type Page,
+} from "../parserBlocks";
 import type { Pick } from "../Overlays";
 import { TableGrid } from "./TableGrid";
 import { boxText, glyphSummary, nameOf, previewOf } from "./text";
