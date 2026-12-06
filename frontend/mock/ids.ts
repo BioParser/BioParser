@@ -17,3 +17,10 @@ export const IDS = {
   doneSecond: "ffffffff-ffff-4fff-8fff-ffffffffffff",
   queuedSecond: "66666666-6666-4666-8666-666666666666",
 } as const;
+
+// The checksum of "%PDF-1.7\n", the bytes the narrow Start a job spec uploads. Its title has
+// no spaces, so the note and the picker wrap at a phone width.
+export const LONG_NAME =
+  "a-very-long-file-name-without-spaces-from-a-journal-supplement-2021-s3.pdf";
+export const STORED_SUM = "0716f9264c9fe19f5d7455276107f3ddcc1d3497f63d60689a73558ae8a1bf5e";
+export const STORED_TITLE = "A-stored-document-title-without-spaces-".repeat(4);

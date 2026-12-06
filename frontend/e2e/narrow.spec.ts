@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { IDS } from "../mock/ids.ts";
+import { IDS, LONG_NAME, STORED_SUM } from "../mock/ids.ts";
 import { withApiKey } from "./apiKey.ts";
 
 // Every page and view at 360 px, the narrowest phone width #323 asks for. A page fails when
@@ -43,11 +43,24 @@ test("Start a job with files in the list", async ({ page }) => {
     mimeType: "application/pdf",
     buffer: Buffer.from(content),
   });
-  await page.getByLabel("Add PDF files").setInputFiles([
-    pdf("a-very-long-file-name-without-spaces-from-a-journal-supplement-2021-s3.pdf"),
-    pdf("b.pdf"),
-  ]);
+  await page
+    .getByLabel("Add PDF files")
+    .setInputFiles([pdf(LONG_NAME), pdf("b.pdf", "%PDF-1.7\nnew"), pdf(`copy-${LONG_NAME}`)]);
   await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
+  // The first file is the stored PDF, whose long title is in the note. The copy of it under
+  // another long name is taken out, and the notice names both files.
+  await expect(page.getByText(/Already in BioParser as/)).toHaveCount(1);
+  await expect(page.getByText(/not added: it is the same PDF as/)).toBeVisible();
+  await expectNoSidewaysScroll(page);
+});
+
+test("Start a job with a PDF already in BioParser", async ({ page }) => {
+  await withApiKey(page);
+  await page.goto("/ui/jobs/new");
+  await page.getByLabel("Or add a PDF already in BioParser").selectOption(STORED_SUM);
+  await page.getByRole("button", { name: "Add to list", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
+  await expect(page.getByText(/Already in BioParser as/)).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 

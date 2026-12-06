@@ -1,13 +1,32 @@
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
-import { emptyEts, emptyExtraction, ets, extraction, parserJson, pdfBytes } from "./data.ts";
-import { INITIAL_JOBS, jobJson, type MockJob } from "./jobs.ts";
+import {
+  emptyEts,
+  emptyExtraction,
+  parserJson,
+  pdfBytes,
+  showcaseResults,
+  tableResults,
+  textResults,
+} from "./data.ts";
+import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids.ts";
+import { INITIAL_JOBS, job, jobJson, type MockJob } from "./jobs.ts";
 
 // A mock API for `npm run dev:mock` and for Playwright's `vite preview`. Adding an endpoint
 // is one entry in ROUTES. Job routes share the fixture list, which DELETE can change.
 
+type StoredDocument = {
+  checksum: string;
+  display_name: string;
+  title: string | null;
+  upload_time: string;
+  size_bytes: number;
+};
+
 type Ctx = {
   jobs: MockJob[];
+  documents: StoredDocument[];
   response: ServerResponse;
   request: IncomingMessage;
 };
@@ -52,9 +71,89 @@ function jobRoute(
   };
 }
 
+const STORED_BYTES = Buffer.from("%PDF-1.7\n");
+
+function storedDocument(): StoredDocument {
+  const sum = createHash("sha256").update(STORED_BYTES).digest("hex");
+  if (sum !== STORED_SUM) {
+    throw new Error("stored PDF checksum drifted");
+  }
+  return {
+    checksum: STORED_SUM,
+    display_name: LONG_NAME,
+    title: STORED_TITLE,
+    upload_time: "2026-11-20T08:00:00Z",
+    size_bytes: STORED_BYTES.length,
+  };
+}
+
+function readBody(request: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => resolve(Buffer.concat(chunks)));
+    request.on("error", reject);
+  });
+}
+
+function jsonBody(bytes: Buffer): unknown {
+  return JSON.parse(bytes.toString() || "{}") as unknown;
+}
+
+function boundaryOf(contentType: string): string | undefined {
+  const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+  return match?.[1] ?? match?.[2]?.trim();
+}
+
+function badJson(response: ServerResponse) {
+  send(response, 400, { detail: { message: "The request body is not valid JSON." } });
+}
+
+function formParts(
+  body: Buffer,
+  boundary: string,
+): { name: string; filename?: string; bytes: Buffer }[] {
+  const sep = Buffer.from(`--${boundary}`);
+  const parts: { name: string; filename?: string; bytes: Buffer }[] = [];
+  let start = body.indexOf(sep);
+  while (start >= 0) {
+    start += sep.length;
+    if (body.subarray(start, start + 2).toString() === "--") {
+      break;
+    }
+    if (body.subarray(start, start + 2).toString() === "\r\n") {
+      start += 2;
+    }
+    const next = body.indexOf(sep, start);
+    if (next < 0) {
+      break;
+    }
+    let chunk = body.subarray(start, next);
+    if (chunk.subarray(-2).toString() === "\r\n") {
+      chunk = chunk.subarray(0, -2);
+    }
+    const headerEnd = chunk.indexOf("\r\n\r\n");
+    if (headerEnd >= 0) {
+      const headers = chunk.subarray(0, headerEnd).toString();
+      const name = /name="([^"]+)"/.exec(headers)?.[1];
+      const filename = /filename="([^"]*)"/.exec(headers)?.[1];
+      if (name !== undefined) {
+        parts.push({ name, filename, bytes: chunk.subarray(headerEnd + 4) });
+      }
+    }
+    start = next;
+  }
+  return parts;
+}
+
 const ROUTES: Route[] = [
-  { pattern: /^\/ready$/, handle: ({ response }) => send(response, 200, { status: "ready" }) },
   {
+    method: "GET",
+    pattern: /^\/ready$/,
+    handle: ({ response }) => send(response, 200, { status: "ready" }),
+  },
+  {
+    method: "GET",
     pattern: /^\/api\/jobs$/,
     handle: ({ jobs, response, request }) => {
       const url = new URL(request.url ?? "/", "http://localhost");
@@ -69,10 +168,91 @@ const ROUTES: Route[] = [
     },
   },
   {
+    method: "GET",
     pattern: /^\/api\/upload-limits$/,
     handle: ({ response }) => send(response, 200, { max_upload_bytes: 20971520 }),
   },
   {
+    method: "GET",
+    pattern: /^\/api\/documents$/,
+    handle: ({ documents, response }) => send(response, 200, documents),
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/documents$/,
+    handle: ({ documents, response, request }) => {
+      void readBody(request).then((body) => {
+        const boundary = boundaryOf(request.headers["content-type"] ?? "");
+        if (boundary === undefined) {
+          send(response, 400, {
+            detail: { code: "missing_file", message: "The upload has no file." },
+          });
+          return;
+        }
+        const parts = formParts(body, boundary);
+        const file = parts.find((part) => part.name === "file");
+        const titlePart = parts.find((part) => part.name === "title");
+        if (file === undefined) {
+          send(response, 400, {
+            detail: { code: "missing_file", message: "The upload has no file." },
+          });
+          return;
+        }
+        const title = titlePart?.bytes.toString().trim() || null;
+        const sum = createHash("sha256").update(file.bytes).digest("hex");
+        const existing = documents.find((item) => item.checksum === sum);
+        if (existing !== undefined) {
+          if (title !== null) {
+            existing.title = title;
+          }
+          send(response, 200, existing);
+          return;
+        }
+        const created: StoredDocument = {
+          checksum: sum,
+          display_name: file.filename || "upload.pdf",
+          title,
+          upload_time: new Date().toISOString(),
+          size_bytes: file.bytes.length,
+        };
+        documents.unshift(created);
+        send(response, 201, created);
+      });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/documents\/([^/]+)\/jobs$/,
+    handle: ({ jobs, documents, response, request }, match) => {
+      const document = documents.find((item) => item.checksum === match[1]);
+      if (document === undefined) {
+        send(response, 404, {
+          detail: { code: "document_not_found", message: "There is no such document." },
+        });
+        return;
+      }
+      void readBody(request).then((body) => {
+        let parser: MockJob["parser"] = "mineru";
+        try {
+          const parsed = jsonBody(body) as { parser?: string };
+          if (parsed.parser === "default" || parsed.parser === "mineru") {
+            parser = parsed.parser;
+          }
+        } catch {
+          badJson(response);
+          return;
+        }
+        const created = job(randomUUID(), document.display_name, new Date().toISOString(), {
+          parser,
+          documentChecksum: document.checksum,
+        });
+        jobs.unshift(created);
+        send(response, 202, { job_id: created.id, status: "queued" });
+      });
+    },
+  },
+  {
+    method: "GET",
     pattern: /^\/api\/documents\/[^/]+\/file$/,
     handle: ({ response }) => {
       response.setHeader("content-type", "application/pdf");
@@ -88,7 +268,11 @@ const ROUTES: Route[] = [
     },
     "DELETE",
   ),
-  jobRoute(/^\/api\/jobs\/([^/]+)$/, ({ response }, item) => send(response, 200, jobJson(item))),
+  jobRoute(
+    /^\/api\/jobs\/([^/]+)$/,
+    ({ response }, item) => send(response, 200, jobJson(item)),
+    "GET",
+  ),
   jobRoute(
     /^\/api\/jobs\/([^/]+)\/cancel$/,
     ({ jobs, response }, item, index) => {
@@ -118,32 +302,54 @@ const ROUTES: Route[] = [
   {
     method: "PATCH",
     pattern: /^\/api\/documents\/([^/]+)$/,
-    handle: ({ jobs, response, request }, match) => {
-      const chunks: Buffer[] = [];
-      request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-      request.on("end", () => {
-        const body = JSON.parse(Buffer.concat(chunks).toString() || "{}") as {
-          title?: string | null;
-        };
-        const title = body.title?.trim() || null;
-        for (const job of jobs) job.title = title;
-        send(response, 200, { checksum: match[1], title });
+    handle: ({ jobs, documents, response, request }, match) => {
+      void readBody(request).then((body) => {
+        let parsed: { title?: string | null };
+        try {
+          parsed = jsonBody(body) as { title?: string | null };
+        } catch {
+          badJson(response);
+          return;
+        }
+        const title = parsed.title?.trim() || null;
+        for (const item of jobs) {
+          item.title = title;
+        }
+        const document = documents.find((item) => item.checksum === match[1]);
+        if (document !== undefined) {
+          document.title = title;
+        }
+        send(response, 200, {
+          checksum: match[1],
+          title,
+          display_name: document?.display_name ?? null,
+          upload_time: document?.upload_time ?? new Date().toISOString(),
+          size_bytes: document?.size_bytes ?? 0,
+        });
       });
     },
   },
-  jobRoute(/^\/api\/jobs\/([^/]+)\/artifacts\/parser$/, ({ response }, item) => {
-    if (!item.parserArtifact) {
-      send(response, 409, notReady("The job has no parser artifact yet."));
-      return;
-    }
-    response.setHeader("content-type", "application/json");
-    response.end(parserJson);
-  }),
-  jobRoute(/^\/api\/jobs\/([^/]+)\/ets$/, ({ response }, item) =>
-    sendResults(response, item, true),
+  jobRoute(
+    /^\/api\/jobs\/([^/]+)\/artifacts\/parser$/,
+    ({ response }, item) => {
+      if (!item.parserArtifact) {
+        send(response, 409, notReady("The job has no parser artifact yet."));
+        return;
+      }
+      response.setHeader("content-type", "application/json");
+      response.end(parserJson);
+    },
+    "GET",
   ),
-  jobRoute(/^\/api\/jobs\/([^/]+)\/artifacts\/extraction$/, ({ response }, item) =>
-    sendResults(response, item, false),
+  jobRoute(
+    /^\/api\/jobs\/([^/]+)\/ets$/,
+    ({ response }, item) => sendResults(response, item, true),
+    "GET",
+  ),
+  jobRoute(
+    /^\/api\/jobs\/([^/]+)\/artifacts\/extraction$/,
+    ({ response }, item) => sendResults(response, item, false),
+    "GET",
   ),
 ];
 
@@ -156,11 +362,18 @@ function sendResults(response: ServerResponse, item: MockJob, asEts: boolean) {
     send(response, 200, asEts ? emptyEts : emptyExtraction);
     return;
   }
-  send(response, 200, asEts ? ets : extraction);
+  const body =
+    item.extraction === "showcase"
+      ? showcaseResults
+      : item.extraction === "text"
+        ? textResults
+        : tableResults;
+  send(response, 200, asEts ? body.ets : body.extraction);
 }
 
 export function attachMock(middlewares: Connect.Server) {
   const jobs = [...INITIAL_JOBS];
+  const documents = [storedDocument()];
   middlewares.use((request, response, next) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (path !== "/ready" && !path.startsWith("/api/")) return next();
@@ -169,7 +382,7 @@ export function attachMock(middlewares: Connect.Server) {
       if (route.method !== undefined && route.method !== method) continue;
       const match = path.match(route.pattern);
       if (match === null) continue;
-      route.handle({ jobs, response, request }, match);
+      route.handle({ jobs, documents, response, request }, match);
       return;
     }
     send(response, 404, { detail: { code: "not_found", message: "Not found" } });

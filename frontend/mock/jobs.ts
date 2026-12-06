@@ -9,7 +9,8 @@ export type MockJob = {
   status: "queued" | "parsing" | "parsed" | "extracting" | "done" | "failed" | "cancelled";
   parser: "default" | "mineru";
   parserArtifact: boolean;
-  extraction: "full" | "empty" | "none";
+  extraction: "tables" | "text" | "showcase" | "empty" | "none";
+  documentChecksum?: string;
   createdAt: string;
   failedStage?: "queued" | "parsing" | "parsed" | "extracting";
   waitingFor?: "parser" | "extractor";
@@ -38,7 +39,7 @@ export function job(
 }
 
 const parsed = { parserArtifact: true };
-const done = { status: "done" as const, parserArtifact: true, extraction: "full" as const };
+const done = { status: "done" as const, parserArtifact: true };
 
 // Newest first. Done jobs sit further back so the dashboard's first page is the live and failed ones.
 export const INITIAL_JOBS: MockJob[] = [
@@ -82,9 +83,18 @@ export const INITIAL_JOBS: MockJob[] = [
     ...done,
     extraction: "empty",
   }),
-  job(IDS.done, "done, table cells.pdf", "2026-12-04T15:40:00Z", done),
-  job(IDS.doneTables, "done, table cells, showcase.pdf", "2026-12-04T15:20:00Z", done),
-  job(IDS.doneSecond, "done, observations.pdf", "2026-12-04T15:00:00Z", done),
+  job(IDS.done, "done, table cells.pdf", "2026-12-04T15:40:00Z", {
+    ...done,
+    extraction: "tables",
+  }),
+  job(IDS.doneTables, "done, table cells, showcase.pdf", "2026-12-04T15:20:00Z", {
+    ...done,
+    extraction: "showcase",
+  }),
+  job(IDS.doneSecond, "done, observations.pdf", "2026-12-04T15:00:00Z", {
+    ...done,
+    extraction: "text",
+  }),
 ];
 
 export function jobJson(item: MockJob) {
@@ -95,7 +105,7 @@ export function jobJson(item: MockJob) {
     parser: item.parser,
     extractor: "default",
     created_at: item.createdAt,
-    document_checksum: checksum,
+    document_checksum: item.documentChecksum ?? checksum,
     title: item.title ?? null,
   };
   if (item.status === "failed") {
