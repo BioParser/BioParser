@@ -4,6 +4,7 @@ import type { components } from "../src/api/schema.ts";
 import {
   buildEts,
   buildExtraction,
+  buildResults,
   showcase,
   tableObservations,
   textObservations,
@@ -32,10 +33,11 @@ function pack(observations: Schemas["Observation"][]) {
   };
 }
 
-// Three done jobs, three bodies. The showcase is the table-cell walk. The others are not copies of it.
+// Done jobs use different bodies. The showcase is the table-cell walk. Full combines every row.
 export const textResults = pack(textObservations(parser, 3));
 export const tableResults = pack(tableObservations(parser, 6));
 export const showcaseResults = pack(showcase(parser));
+export const fullResults = buildResults(parser, checksum);
 
 export const emptyExtraction: Schemas["ExtractionArtifact"] = {
   schema_version: "2",

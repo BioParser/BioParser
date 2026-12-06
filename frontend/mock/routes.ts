@@ -7,6 +7,7 @@ import {
   emptyExtraction,
   parserArtifact,
   pdfBytes,
+  fullResults,
   showcaseResults,
   tableResults,
   textResults,
@@ -400,12 +401,14 @@ function sendResults(response: ServerResponse, item: MockJob, asEts: boolean) {
     send(response, 200, asEts ? emptyEts : emptyExtraction);
     return;
   }
-  const body =
-    item.extraction === "showcase"
-      ? showcaseResults
-      : item.extraction === "text"
-        ? textResults
-        : tableResults;
+  let body = tableResults;
+  if (item.extraction === "showcase") {
+    body = showcaseResults;
+  } else if (item.extraction === "text") {
+    body = textResults;
+  } else if (item.extraction === "full") {
+    body = fullResults;
+  }
   send(response, 200, asEts ? body.ets : body.extraction);
 }
 
