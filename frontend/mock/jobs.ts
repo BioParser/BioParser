@@ -1,5 +1,14 @@
+import type { components } from "../src/api/schema.ts";
 import { checksum } from "./data.ts";
 import { IDS } from "./ids.ts";
+
+type Schemas = components["schemas"];
+
+// The dashboard and the job page both ask for detail=full.
+export type JobJson =
+  | Schemas["JobFullResponse"]
+  | Schemas["FailedJobFullResponse"]
+  | Schemas["CancelledJobFullResponse"];
 
 // One fixture job per state the UI can show. Names are lowercase and name the state.
 
@@ -97,10 +106,9 @@ export const INITIAL_JOBS: MockJob[] = [
   }),
 ];
 
-export function jobJson(item: MockJob) {
-  const common = {
+export function jobJson(item: MockJob): JobJson {
+  const record = {
     job_id: item.id,
-    status: item.status,
     display_name: item.name,
     parser: item.parser,
     extractor: "default",
@@ -110,19 +118,22 @@ export function jobJson(item: MockJob) {
   };
   if (item.status === "failed") {
     return {
-      ...common,
+      ...record,
+      status: "failed",
       failed_stage: item.failedStage ?? "extracting",
       error: { code: "timeout" },
     };
   }
   if (item.status === "cancelled") {
     return {
-      ...common,
+      ...record,
+      status: "cancelled",
       cancelled_stage: item.cancelledStage ?? "queued",
     };
   }
   return {
-    ...common,
+    ...record,
+    status: item.status,
     waiting_for: item.waitingFor ?? null,
     waiting_since: item.waitingSince ?? null,
   };

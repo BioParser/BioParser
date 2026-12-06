@@ -1,9 +1,18 @@
+import type { components } from "../../src/api/schema.ts";
+
+type Schemas = components["schemas"];
+type TextRange = Schemas["TextRange"];
+type Citation = Schemas["Citation"];
+type Interpretation = Schemas["Interpretation"];
+type Observation = Schemas["Observation"];
+type EtsRow = Schemas["EtsRow"];
+
 /**
  * Build mock extraction and ETS rows from a parser artifact.
  * Used from mock/data.ts in Node/Vite. Not loaded in the browser.
  */
 
-export const EXAMPLE_WARNINGS: Record<number, [string, Record<string, string>]> = {
+export const EXAMPLE_WARNINGS: Record<number, [string, Partial<EtsRow>]> = {
   0: [
     "not_numeric:individualCount | not_a_date:eventDate",
     { individualCount: "several", eventDate: "spring 2011" },
@@ -49,15 +58,6 @@ type ParserArtifact = {
   pages: Page[];
 };
 
-type Evidence = Record<string, unknown>;
-type Citation = { kind: "citation"; text: string; evidence: Evidence[] };
-type Interpretation = {
-  kind: "interpretation";
-  value: string;
-  passage: Citation;
-};
-type Observation = Record<string, unknown>;
-
 function asArtifact(parser: unknown): ParserArtifact {
   if (
     typeof parser !== "object" ||
@@ -70,16 +70,11 @@ function asArtifact(parser: unknown): ParserArtifact {
   return parser as ParserArtifact;
 }
 
-export function textRange(blockId: string, start: number, end: number): Record<string, unknown> {
+export function textRange(blockId: string, start: number, end: number): TextRange {
   return { block_id: blockId, start, end };
 }
 
-export function cellRange(
-  blockId: string,
-  row: number,
-  column: number,
-  end: number,
-): Record<string, unknown> {
+export function cellRange(blockId: string, row: number, column: number, end: number): TextRange {
   return {
     block_id: blockId,
     row,
@@ -89,7 +84,7 @@ export function cellRange(
   };
 }
 
-export function citation(text: string, ...evidence: Evidence[]): Citation {
+export function citation(text: string, ...evidence: TextRange[]): Citation {
   return { kind: "citation", text, evidence: [...evidence] };
 }
 
@@ -386,7 +381,7 @@ export function exampleWarnings(index: number): string {
   return index % 4 === 3 ? "not_verified:scientificName" : "";
 }
 
-export function exampleFields(index: number): Record<string, string> {
+export function exampleFields(index: number): Partial<EtsRow> {
   const example = EXAMPLE_WARNINGS[index];
   return example === undefined ? {} : { ...example[1] };
 }
@@ -403,16 +398,13 @@ function citationText(field: unknown): string {
   throw new TypeError("observation field is not a citation");
 }
 
-export function etsRows(
-  observations: Observation[],
-  checksum: string,
-): { bibliographicCitation: string; author: string; rows: Record<string, unknown>[] } {
-  const rows: Record<string, unknown>[] = [];
+export function etsRows(observations: Observation[], checksum: string): Schemas["EtsRowsResponse"] {
+  const rows: EtsRow[] = [];
 
   for (let index = 0; index < observations.length; index++) {
     const observation = observations[index];
     if (observation === undefined) continue;
-    const row: Record<string, unknown> = {
+    const row: EtsRow = {
       measurementID: String(index + 1),
       verbatimTraitName: citationText(observation.verbatimTraitName),
       verbatimTraitValue: citationText(observation.verbatimTraitValue),
@@ -436,12 +428,7 @@ export function etsRows(
   return { bibliographicCitation: checksum, author: "BioParser", rows };
 }
 
-export function buildExtraction(observations: unknown[]): {
-  schema_version: "2";
-  extractor: "default";
-  extractor_version: "2";
-  observations: unknown[];
-} {
+export function buildExtraction(observations: Observation[]): Schemas["ExtractionArtifact"] {
   return {
     schema_version: "2",
     extractor: "default",
@@ -450,7 +437,10 @@ export function buildExtraction(observations: unknown[]): {
   };
 }
 
-export function buildEts(observations: Observation[], checksum: string): { rows: unknown[] } {
+export function buildEts(
+  observations: Observation[],
+  checksum: string,
+): Schemas["EtsRowsResponse"] {
   return etsRows(observations, checksum);
 }
 
@@ -458,8 +448,8 @@ export function buildResults(
   parser: unknown,
   checksum: string,
 ): {
-  extraction: ReturnType<typeof buildExtraction>;
-  ets: { rows: unknown[] };
+  extraction: Schemas["ExtractionArtifact"];
+  ets: Schemas["EtsRowsResponse"];
 } {
   const observations: Observation[] = [
     ...showcase(parser),

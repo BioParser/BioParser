@@ -1,28 +1,39 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
+import type { components } from "../src/api/schema.ts";
 import {
   emptyEts,
   emptyExtraction,
-  parserJson,
+  parserArtifact,
   pdfBytes,
   showcaseResults,
   tableResults,
   textResults,
 } from "./data.ts";
 import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids.ts";
-import { INITIAL_JOBS, job, jobJson, type MockJob } from "./jobs.ts";
+import { INITIAL_JOBS, type JobJson, job, jobJson, type MockJob } from "./jobs.ts";
+
+type Schemas = components["schemas"];
+type JsonBody =
+  | Schemas["ReadinessResponse"]
+  | Schemas["UploadLimitsResponse"]
+  | Schemas["DocumentMetadataResponse"]
+  | Schemas["DocumentMetadataResponse"][]
+  | Schemas["AcceptedJobResponse"]
+  | Schemas["CancelledJobResponse"]
+  | Schemas["ErrorResponse"]
+  | Schemas["HTTPValidationError"]
+  | Schemas["EtsRowsResponse"]
+  | Schemas["ExtractionArtifact"]
+  | Schemas["ParserArtifact"]
+  | JobJson
+  | JobJson[];
 
 // A mock API for `npm run dev:mock` and for Playwright's `vite preview`. Adding an endpoint
 // is one entry in ROUTES. Job routes share the fixture list, which DELETE can change.
 
-type StoredDocument = {
-  checksum: string;
-  display_name: string;
-  title: string | null;
-  upload_time: string;
-  size_bytes: number;
-};
+type StoredDocument = Schemas["DocumentMetadataResponse"];
 
 type Ctx = {
   jobs: MockJob[];
@@ -37,14 +48,18 @@ type Route = {
   handle: (ctx: Ctx, match: RegExpMatchArray) => void;
 };
 
-function send(response: ServerResponse, status: number, body: unknown) {
+function send(response: ServerResponse, status: number, body: JsonBody) {
   response.statusCode = status;
   response.setHeader("content-type", "application/json");
   response.end(JSON.stringify(body));
 }
 
+function error(code: Schemas["ErrorDetail"]["code"], message: string): Schemas["ErrorResponse"] {
+  return { detail: { code, message } };
+}
+
 function notReady(message: string) {
-  return { detail: { code: "artifact_not_ready", message } };
+  return error("artifact_not_available", message);
 }
 
 function findJob(jobs: MockJob[], id: string) {
@@ -63,7 +78,7 @@ function jobRoute(
     handle: (ctx, match) => {
       const { index, job } = findJob(ctx.jobs, match[1] ?? "");
       if (job === undefined) {
-        send(ctx.response, 404, { detail: { code: "not_found", message: "Not found" } });
+        send(ctx.response, 404, error("job_not_found", "Job not found"));
         return;
       }
       handle(ctx, job, index);
@@ -106,7 +121,16 @@ function boundaryOf(contentType: string): string | undefined {
 }
 
 function badJson(response: ServerResponse) {
-  send(response, 400, { detail: { message: "The request body is not valid JSON." } });
+  const body: Schemas["HTTPValidationError"] = {
+    detail: [
+      {
+        loc: ["body"],
+        msg: "The request body is not valid JSON.",
+        type: "json_invalid",
+      },
+    ],
+  };
+  send(response, 400, body);
 }
 
 function formParts(
@@ -184,18 +208,14 @@ const ROUTES: Route[] = [
       void readBody(request).then((body) => {
         const boundary = boundaryOf(request.headers["content-type"] ?? "");
         if (boundary === undefined) {
-          send(response, 400, {
-            detail: { code: "missing_file", message: "The upload has no file." },
-          });
+          send(response, 400, error("missing_file", "The upload has no file."));
           return;
         }
         const parts = formParts(body, boundary);
         const file = parts.find((part) => part.name === "file");
         const titlePart = parts.find((part) => part.name === "title");
         if (file === undefined) {
-          send(response, 400, {
-            detail: { code: "missing_file", message: "The upload has no file." },
-          });
+          send(response, 400, error("missing_file", "The upload has no file."));
           return;
         }
         const title = titlePart?.bytes.toString().trim() || null;
@@ -226,9 +246,7 @@ const ROUTES: Route[] = [
     handle: ({ jobs, documents, response, request }, match) => {
       const document = documents.find((item) => item.checksum === match[1]);
       if (document === undefined) {
-        send(response, 404, {
-          detail: { code: "document_not_found", message: "There is no such document." },
-        });
+        send(response, 404, error("document_not_found", "There is no such document."));
         return;
       }
       void readBody(request).then((body) => {
@@ -242,10 +260,15 @@ const ROUTES: Route[] = [
           badJson(response);
           return;
         }
-        const created = job(randomUUID(), document.display_name, new Date().toISOString(), {
-          parser,
-          documentChecksum: document.checksum,
-        });
+        const created = job(
+          randomUUID(),
+          document.display_name ?? "upload.pdf",
+          new Date().toISOString(),
+          {
+            parser,
+            documentChecksum: document.checksum,
+          },
+        );
         jobs.unshift(created);
         send(response, 202, { job_id: created.id, status: "queued" });
       });
@@ -277,12 +300,14 @@ const ROUTES: Route[] = [
     /^\/api\/jobs\/([^/]+)\/cancel$/,
     ({ jobs, response }, item, index) => {
       if (item.status === "done" || item.status === "failed" || item.status === "cancelled") {
-        send(response, 409, {
-          detail: {
-            code: "job_already_finished",
-            message: "The job is already done, failed or cancelled, so it cannot be cancelled.",
-          },
-        });
+        send(
+          response,
+          409,
+          error(
+            "job_already_finished",
+            "The job is already done, failed or cancelled, so it cannot be cancelled.",
+          ),
+        );
         return;
       }
       const cancelled = {
@@ -336,8 +361,7 @@ const ROUTES: Route[] = [
         send(response, 409, notReady("The job has no parser artifact yet."));
         return;
       }
-      response.setHeader("content-type", "application/json");
-      response.end(parserJson);
+      send(response, 200, parserArtifact);
     },
     "GET",
   ),
@@ -385,6 +409,6 @@ export function attachMock(middlewares: Connect.Server) {
       route.handle({ jobs, documents, response, request }, match);
       return;
     }
-    send(response, 404, { detail: { code: "not_found", message: "Not found" } });
+    send(response, 404, error("job_not_found", "Not found"));
   });
 }
