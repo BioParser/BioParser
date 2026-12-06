@@ -2,12 +2,14 @@ import { defineConfig, devices } from "@playwright/test";
 
 // Browser tests for what jsdom cannot see: layout. They run against the built UI, so run
 // `npm run build` first. BIOPARSER_MOCK answers /api from the same fixtures as npm run
-// dev:mock. The preview server does not inject an API key, so the key-screen spec can open
-// with an empty session.
+// dev:mock. One worker and POST /_mock/reset before each test keep that in memory state
+// from leaking between specs. The preview server does not inject an API key, so the key
+// screen spec can open with an empty session.
 const PORT = 4174;
 
 export default defineConfig({
   testDir: "e2e",
+  workers: 1,
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? "github" : "list",
   use: {

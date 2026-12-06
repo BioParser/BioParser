@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { IDS, LONG_NAME, STORED_SUM } from "../mock/ids.ts";
 import { withApiKey } from "./apiKey.ts";
+import { expect, test } from "./fixtures.ts";
 
 // Every page and view at 360 px, the narrowest phone width #323 asks for. A page fails when
 // it scrolls sideways: a wide table, a long file name or a grid that does not wrap.

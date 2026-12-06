@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
 import { IDS } from "../mock/ids.ts";
 import { withApiKey } from "./apiKey.ts";
+import { expect, test } from "./fixtures.ts";
 
 // On a wide screen the evidence view opens beside the results table. Selecting a row must
 // leave the page where it is: a long table puts the row far below the top of the page.

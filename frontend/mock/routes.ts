@@ -35,6 +35,20 @@ type JsonBody =
 
 type StoredDocument = Schemas["DocumentMetadataResponse"];
 
+type MockState = {
+  jobs: MockJob[];
+  documents: StoredDocument[];
+};
+
+function createMockState(): MockState {
+  return {
+    jobs: structuredClone(INITIAL_JOBS),
+    documents: [storedDocument()],
+  };
+}
+
+export const MOCK_RESET_PATH = "/_mock/reset";
+
 type Ctx = {
   jobs: MockJob[];
   documents: StoredDocument[];
@@ -396,17 +410,22 @@ function sendResults(response: ServerResponse, item: MockJob, asEts: boolean) {
 }
 
 export function attachMock(middlewares: Connect.Server) {
-  const jobs = [...INITIAL_JOBS];
-  const documents = [storedDocument()];
+  let state = createMockState();
   middlewares.use((request, response, next) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path !== "/ready" && !path.startsWith("/api/")) return next();
     const method = (request.method ?? "GET").toUpperCase();
+    if (path === MOCK_RESET_PATH && method === "POST") {
+      state = createMockState();
+      response.statusCode = 204;
+      response.end();
+      return;
+    }
+    if (path !== "/ready" && !path.startsWith("/api/")) return next();
     for (const route of ROUTES) {
       if (route.method !== undefined && route.method !== method) continue;
       const match = path.match(route.pattern);
       if (match === null) continue;
-      route.handle({ jobs, documents, response, request }, match);
+      route.handle({ jobs: state.jobs, documents: state.documents, response, request }, match);
       return;
     }
     send(response, 404, error("job_not_found", "Not found"));
