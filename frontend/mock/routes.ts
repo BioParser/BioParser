@@ -5,9 +5,9 @@ import type { components } from "../src/api/schema.ts";
 import {
   emptyEts,
   emptyExtraction,
+  fullResults,
   parserArtifact,
   pdfBytes,
-  fullResults,
   showcaseResults,
   tableResults,
   textResults,

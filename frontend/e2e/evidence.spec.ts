@@ -8,7 +8,7 @@ test.use({ viewport: { width: 1280, height: 800 } });
 
 test("selecting a row keeps the page where it is", async ({ page }) => {
   await withApiKey(page);
-  await page.goto(`/ui/jobs/${IDS.done}`);
+  await page.goto(`/ui/jobs/${IDS.doneFull}`);
   const rows = page.getByRole("region", { name: "Observations" });
   await expect(rows).toBeVisible();
 
