@@ -84,6 +84,31 @@ function documentName(document: DocumentMetadataResponse): string {
   return document.title || document.display_name || "Unnamed PDF";
 }
 
+function rowName(row: Row): string {
+  return row.source.kind === "file" ? row.source.file.name : documentName(row.source.document);
+}
+
+// Unsent rows that are the same PDF as a row above them, each with that first row. A hash can
+// show this only after the row was added: a picked file is matched on name, size and change
+// time until then. A file that cannot be hashed and a row that failed never match.
+function laterDuplicates(rows: Row[]): { row: Row; first: Row }[] {
+  const firsts = new Map<string, Row>();
+  const duplicates: { row: Row; first: Row }[] = [];
+  for (const row of rows) {
+    const checksum = rowChecksum(row);
+    if (!checksum || !blocksDuplicate(row)) {
+      continue;
+    }
+    const first = firsts.get(checksum);
+    if (first === undefined) {
+      firsts.set(checksum, row);
+    } else if (row.result === null) {
+      duplicates.push({ row, first });
+    }
+  }
+  return duplicates;
+}
+
 function fileCount(count: number): string {
   return count === 1 ? "1 file" : `${count} files`;
 }
@@ -167,6 +192,23 @@ export function StartJobPage() {
     (button ?? inputRef.current)?.focus();
   }, [rows]);
 
+  // A row whose hash shows it is the same PDF as a row above it is taken out, so one batch
+  // never starts the same job twice. Start stays disabled until it is gone.
+  useEffect(() => {
+    const duplicates = laterDuplicates(rows);
+    if (duplicates.length === 0) {
+      return;
+    }
+    const dropped = new Set(duplicates.map(({ row }) => row.id));
+    setRows((current) => current.filter((row) => !dropped.has(row.id)));
+    const reasons = duplicates.map(
+      ({ row, first }) =>
+        `${rowName(row)} not added: it is the same PDF as ${rowName(first)}, already in the list.`,
+    );
+    // Added to what the last pick said, which may still be on the page.
+    setNotice((current) => [current, ...reasons].filter(Boolean).join(" "));
+  }, [rows]);
+
   const stored = Array.isArray(documents) ? documents : [];
   const storedByChecksum = new Map(stored.map((document) => [document.checksum, document]));
 
@@ -180,10 +222,6 @@ export function StartJobPage() {
       storedByChecksum.get(checksum) ??
       (row.source.kind === "stored" ? row.source.document : undefined)
     );
-  }
-
-  function rowName(row: Row): string {
-    return row.source.kind === "file" ? row.source.file.name : documentName(row.source.document);
   }
 
   function setChecksum(id: number, checksum: string | null) {
@@ -365,6 +403,18 @@ export function StartJobPage() {
   }
 
   const unsent = rows.some((row) => row.result === null);
+  // Start waits until the page knows which rows are PDFs the API already has: a title on one
+  // renames it for all of its jobs, and the curator must see that before the title is sent.
+  // That needs the stored list (or its failure) and every waiting file's hash (or null), and
+  // no duplicate left to take out.
+  const checking =
+    unsent &&
+    (documents === null ||
+      rows.some(
+        (row) =>
+          row.result === null && row.source.kind === "file" && row.source.checksum === undefined,
+      ) ||
+      laterDuplicates(rows).length > 0);
   const done = rows.length > 0 && !sending && !unsent;
   const started = rows.filter((row) => row.result?.state === "started").length;
 
@@ -469,8 +519,8 @@ export function StartJobPage() {
           </fieldset>
         </fieldset>
         <div className="job-actions">
-          <button type="submit" disabled={sending || !unsent}>
-            {sending ? "Starting jobs…" : "Start jobs"}
+          <button type="submit" disabled={sending || !unsent || checking}>
+            {sending ? "Starting jobs…" : checking ? "Checking files…" : "Start jobs"}
           </button>
           <button type="button" onClick={clearRows} disabled={sending || rows.length === 0}>
             Clear list

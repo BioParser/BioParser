@@ -38,15 +38,19 @@ test("the dashboard", async ({ page }) => {
 test("Start a job with files in the list", async ({ page }) => {
   await mockApi(page);
   await page.goto("/ui/jobs/new");
-  const pdf = (name: string) => ({
+  const pdf = (name: string, content = "%PDF-1.7\n") => ({
     name,
     mimeType: "application/pdf",
-    buffer: Buffer.from("%PDF-1.7\n"),
+    buffer: Buffer.from(content),
   });
-  await page.getByLabel("Add PDF files").setInputFiles([pdf(LONG_NAME), pdf("b.pdf")]);
+  await page
+    .getByLabel("Add PDF files")
+    .setInputFiles([pdf(LONG_NAME), pdf("b.pdf", "%PDF-1.7\nnew"), pdf(`copy-${LONG_NAME}`)]);
   await expect(page.getByRole("list", { name: "Files" })).toBeVisible();
-  // Both files are the stored PDF, whose long title is in the note.
-  await expect(page.getByText(/Already in BioParser as/)).toHaveCount(2);
+  // The first file is the stored PDF, whose long title is in the note. The copy of it under
+  // another long name is taken out, and the notice names both files.
+  await expect(page.getByText(/Already in BioParser as/)).toHaveCount(1);
+  await expect(page.getByText(/not added: it is the same PDF as/)).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
@@ -74,10 +78,11 @@ test("Enter in an upload title does not start jobs", async ({ page }) => {
   });
   await page.goto("/ui/jobs/new");
   await page.getByLabel("Add PDF files").setInputFiles(
+    // Different bytes: the page keeps only one of two files that are the same PDF.
     ["a.pdf", "b.pdf"].map((name) => ({
       name,
       mimeType: "application/pdf",
-      buffer: Buffer.from("%PDF-1.7\n"),
+      buffer: Buffer.from(`%PDF-1.7\n%${name}\n`),
     })),
   );
   const first = page.getByRole("textbox", { name: "Title for a.pdf", exact: true });
