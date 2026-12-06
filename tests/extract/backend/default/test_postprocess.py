@@ -158,10 +158,10 @@ def test_postprocess_strips_footnote_marks_ignores_citation_headers_and_expands_
                                 TableCell(
                                     row=0,
                                     column=1,
-                                    text="Raksirang, Makwanpur 30th of August, 2016",
+                                    text="North Field Station, 10th of May, 2016",
                                 ),
                                 TableCell(row=1, column=0, text="W*"),
-                                TableCell(row=1, column=1, text="10.877"),
+                                TableCell(row=1, column=1, text="14.5"),
                                 TableCell(row=2, column=0, text="1ph5MT"),
                                 TableCell(row=2, column=1, text="15.0"),
                             ]
@@ -175,9 +175,9 @@ def test_postprocess_strips_footnote_marks_ignores_citation_headers_and_expands_
     items = [
         LinkedItem(
             record={
-                "verbatimScientificName": "Lasiurus blossevillii",
+                "verbatimScientificName": "Myotis ater",
                 "verbatimTraitName": "body weight (W)",
-                "verbatimTraitValue": "10.877",
+                "verbatimTraitValue": "14.5",
             },
             block_id="t0",
             table_id="t0",
@@ -185,7 +185,7 @@ def test_postprocess_strips_footnote_marks_ignores_citation_headers_and_expands_
         ),
         LinkedItem(
             record={
-                "verbatimScientificName": "L. varius",
+                "verbatimScientificName": "M. nigra",
                 "verbatimTraitName": "1ph5MT - First phalanx of the fifth metacarpal",
                 "verbatimTraitValue": "15.0",
             },
@@ -194,7 +194,7 @@ def test_postprocess_strips_footnote_marks_ignores_citation_headers_and_expands_
             cells=((2, 1),),
         ),
     ]
-    refined = refine_linked_items(items, grids, "Lasiurus blossevillii and L. varius.")
+    refined = refine_linked_items(items, grids, "Myotis ater and M. nigra.")
     assert refined[0].record["verbatimTraitName"] == "W"
     assert refined[1].record["verbatimTraitName"] == "1ph5MT"
-    assert refined[1].record["scientificName"] == "Lasiurus varius"
+    assert refined[1].record["scientificName"] == "Myotis nigra"

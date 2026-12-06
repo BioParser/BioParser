@@ -199,8 +199,7 @@ def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substri
                         role=BlockRole.BODY,
                         content=TextContent(
                             text=(
-                                "In the original description of Harpiola isodon, "
-                                "tail length was 42.5."
+                                "In the original description of Myotis ater, tail length was 42.5."
                             )
                         ),
                     ),
@@ -212,7 +211,7 @@ def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substri
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Parameter"),
-                                TableCell(row=0, column=1, text="H. cf. isodon, Vietnam"),
+                                TableCell(row=0, column=1, text="M. cf. ater, Sample Site"),
                                 TableCell(row=1, column=0, text="W*"),
                                 TableCell(row=1, column=1, text="10.8"),
                             ]
@@ -234,7 +233,7 @@ def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substri
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Forearm length*"),
-                                TableCell(row=0, column=1, text="31.70"),
+                                TableCell(row=0, column=1, text="36.50"),
                             ]
                         ),
                     )
@@ -244,13 +243,13 @@ def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substri
     )
     records = [
         {
-            "verbatimScientificName": "Harpiola cf. isodon",
+            "verbatimScientificName": "Myotis cf. ater",
             "verbatimTraitName": "Forearm length",
-            "verbatimTraitValue": "31.70",
+            "verbatimTraitValue": "36.50",
             "verbatimTraitUnit": "g",
         },
         {
-            "verbatimScientificName": "Harpiola cf. isodon",
+            "verbatimScientificName": "Myotis cf. ater",
             "verbatimTraitName": "body weight (W)",
             "verbatimTraitValue": "10.8",
         },
@@ -261,10 +260,10 @@ def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substri
 
     cont_obs, first_obs = observations
     assert cont_obs.verbatimScientificName is not None
-    assert cont_obs.verbatimScientificName.text == "H. cf. isodon"
+    assert cont_obs.verbatimScientificName.text == "M. cf. ater"
     assert cont_obs.verbatimScientificName.evidence[0].block_id == "t0"
     assert cont_obs.scientificName is not None
-    assert cont_obs.scientificName.value == "Harpiola cf. isodon"
+    assert cont_obs.scientificName.value == "Myotis cf. ater"
     assert cont_obs.verbatimTraitName.text == "Forearm length"
     # "g" must not match unboundedly inside "original".
     assert cont_obs.verbatimTraitUnit is None

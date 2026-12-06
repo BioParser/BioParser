@@ -92,7 +92,7 @@ def test_link_records_uses_inherited_headers_from_continuation_tables() -> None:
                         order=0,
                         kind=BlockKind.TEXT,
                         role=BlockRole.BODY,
-                        content=TextContent(text="Unrelated text mentions 31.70 as a coordinate."),
+                        content=TextContent(text="Unrelated text mentions 36.50 as a coordinate."),
                     ),
                     ContentBlock(
                         block_id="t0",
@@ -102,9 +102,9 @@ def test_link_records_uses_inherited_headers_from_continuation_tables() -> None:
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Parameter"),
-                                TableCell(row=0, column=1, text="H. cf. isodon"),
+                                TableCell(row=0, column=1, text="M. cf. ater"),
                                 TableCell(row=1, column=0, text="HB"),
-                                TableCell(row=1, column=1, text="45.47"),
+                                TableCell(row=1, column=1, text="41.20"),
                             ]
                         ),
                     ),
@@ -124,7 +124,7 @@ def test_link_records_uses_inherited_headers_from_continuation_tables() -> None:
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Forearm length"),
-                                TableCell(row=0, column=1, text="31.70"),
+                                TableCell(row=0, column=1, text="36.50"),
                             ]
                         ),
                     )
@@ -136,9 +136,9 @@ def test_link_records_uses_inherited_headers_from_continuation_tables() -> None:
     linked = link_records(
         [
             {
-                "verbatimScientificName": "Harpiola cf. isodon",
+                "verbatimScientificName": "Myotis cf. ater",
                 "verbatimTraitName": "Forearm length",
-                "verbatimTraitValue": "31.70",
+                "verbatimTraitValue": "36.50",
             }
         ],
         index,

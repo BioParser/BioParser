@@ -181,9 +181,9 @@ def test_render_artifact_markdown_merges_continuation_tables_and_paragraphs() ->
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Trait"),
-                                TableCell(row=0, column=1, text="H. isodon"),
+                                TableCell(row=0, column=1, text="M. ater"),
                                 TableCell(row=1, column=0, text="HB"),
-                                TableCell(row=1, column=1, text="45.47"),
+                                TableCell(row=1, column=1, text="41.20"),
                             ]
                         ),
                     ),
@@ -203,9 +203,9 @@ def test_render_artifact_markdown_merges_continuation_tables_and_paragraphs() ->
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Trait"),
-                                TableCell(row=0, column=1, text="H. isodon"),
+                                TableCell(row=0, column=1, text="M. ater"),
                                 TableCell(row=1, column=0, text="FA"),
-                                TableCell(row=1, column=1, text="34.61"),
+                                TableCell(row=1, column=1, text="36.50"),
                             ]
                         ),
                     ),
@@ -222,17 +222,17 @@ def test_render_artifact_markdown_merges_continuation_tables_and_paragraphs() ->
                         kind=BlockKind.TEXT,
                         role=BlockRole.BODY,
                         continuation_of="p2",
-                        content=TextContent(text="1 4 6 . 0 0 mm."),
+                        content=TextContent(text="4 2 . 5 0 mm."),
                     ),
                 ],
             ),
         ],
     )
     rendered = clean_markdown(render_artifact_markdown(artifact))
-    assert rendered.count("| Trait | H. isodon |") == 1
-    assert "| HB | 45.47 |" in rendered
-    assert "| FA | 34.61 |" in rendered
-    assert "Body length was 146.00 mm." in rendered
+    assert rendered.count("| Trait | M. ater |") == 1
+    assert "| HB | 41.20 |" in rendered
+    assert "| FA | 36.50 |" in rendered
+    assert "Body length was 42.50 mm." in rendered
     # Spanned tables remain HTML and split pipe tables repeat their header
     pipe_rows = "\n".join(f"| Sp {i} | {10.0 + i:.1f} |" for i in range(60))
     pipe_blocks = split_blocks(f"| Taxon | Length |\n| --- | --- |\n{pipe_rows}", 1_000)

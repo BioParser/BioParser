@@ -105,7 +105,7 @@ def test_continuation_table_inherits_headers_strips_footnotes_and_detects_latex_
                         content=TableContent(
                             cells=[
                                 TableCell(row=0, column=0, text="Trait"),
-                                TableCell(row=0, column=1, text="H. cf. isodon"),
+                                TableCell(row=0, column=1, text="M. cf. ater"),
                                 TableCell(row=1, column=0, text="W*"),
                                 TableCell(row=1, column=1, text="10.8"),
                             ]
@@ -126,8 +126,8 @@ def test_continuation_table_inherits_headers_strips_footnotes_and_detects_latex_
                         continuation_of="t0",
                         content=TableContent(
                             cells=[
-                                TableCell(row=0, column=0, text="Maxillary toothrow length*"),
-                                TableCell(row=0, column=1, text="5.39"),
+                                TableCell(row=0, column=0, text="Skull length*"),
+                                TableCell(row=0, column=1, text="14.20"),
                             ]
                         ),
                     )
@@ -137,11 +137,11 @@ def test_continuation_table_inherits_headers_strips_footnotes_and_detects_latex_
     )
     grids = build_table_grids(artifact)
     col_l, row_l = cell_lines(grids["t1"], 0, 1)
-    assert col_l == ["H. cf. isodon"]
-    assert row_l == ["Maxillary toothrow length"]
+    assert col_l == ["M. cf. ater"]
+    assert row_l == ["Skull length"]
     assert clean_label("W*") == "W"
     assert clean_label("FA (mm)*") == "FA"
     assert clean_label("HB ^a*†") == "HB"
     assert clean_label("Mass^1 (g)") == "Mass"
-    assert is_value_cell(r"\overline { { 66.00 - 92.00 , 80.67 \pm 10.16 } }")
+    assert is_value_cell(r"\overline { { 12.00 - 18.00 , 15.00 \pm 1.50 } }")
     assert not is_value_cell(r"$M^3-M^3$")
