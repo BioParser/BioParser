@@ -36,9 +36,6 @@ export function FieldList({
   );
 }
 
-// Columns the evidence view cannot point at. They stay plain text.
-const NO_EVIDENCE = new Set(["measurementID", "references", "traitID", "taxonID"]);
-
 function FieldRow({ field, onField }: { field: Field; onField?: (column: string) => void }) {
   const value =
     field.value === null ? (
@@ -47,7 +44,7 @@ function FieldRow({ field, onField }: { field: Field; onField?: (column: string)
       <span className="results-field-value">{field.value}</span>
     );
   const warnings = field.codes.map((code) => <FieldWarning key={code} code={code} />);
-  const clickable = onField !== undefined && field.value !== null && !NO_EVIDENCE.has(field.column);
+  const clickable = onField !== undefined && field.value !== null && field.clickable;
   if (!clickable) {
     return (
       <div className="results-field">

@@ -1,6 +1,8 @@
-import type { EtsRow } from "../api/client";
+import type { EtsRow, Observation } from "../api/client";
+import { observationHasCitation } from "../inspector/model";
 import { ETS_COLUMNS } from "./etsColumns";
 import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
+import { observationKeysForColumn } from "./etsMapping";
 import { namedFields } from "./warnings";
 
 export type Field = {
@@ -10,12 +12,30 @@ export type Field = {
   value: string | null;
   // The warning codes that name this column, in the row's order.
   codes: string[];
+  // True when the extraction cites this column on the PDF.
+  clickable: boolean;
 };
 
 // The row's fields in ETS column order: a column with a value, and an empty column a warning
 // names. `warnings` is left out: each field shows the codes that name it, and otherCodes()
 // lists the rest.
-export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
+function hasCitation(observation: Observation, column: EtsColumn): boolean {
+  if (column === "warnings") {
+    return false;
+  }
+  for (const key of observationKeysForColumn(column)) {
+    if (observationHasCitation(observation, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function rowFields(
+  row: EtsRow,
+  codes: readonly string[],
+  observation?: Observation,
+): Field[] {
   const byColumn = new Map<string, string[]>();
   for (const code of codes) {
     for (const column of namedFields(code)) {
@@ -40,6 +60,7 @@ export function rowFields(row: EtsRow, codes: readonly string[]): Field[] {
         label: FIELD_LABELS[column],
         value,
         codes: named,
+        clickable: observation !== undefined && hasCitation(observation, column),
       });
     }
   }

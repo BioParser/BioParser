@@ -1,5 +1,6 @@
 import type { Observation, ParserArtifact, TextRange } from "../api/client";
 import { ETS_COLUMNS } from "../results/etsColumns";
+import { etsColumnForObservationKey } from "../results/etsMapping";
 import { type EtsColumn, FIELD_LABELS } from "../results/fieldLabels";
 import { boxesForRange } from "./glyphBoxes";
 
@@ -107,15 +108,12 @@ export type Field = {
 
 const LABELS: Record<string, string> = FIELD_LABELS;
 
-// Observation stores these under their model names. The results table uses the ETS names.
-const COLUMN_OF = {
-  taxonClass: "class",
-  measurementValueMin: "measurementValue_min",
-  measurementValueMax: "measurementValue_max",
-} as const satisfies Partial<Record<keyof Observation, EtsColumn>>;
+export function observationHasCitation(observation: Observation, key: keyof Observation): boolean {
+  return citedBy(observation[key]) !== null;
+}
 
 function columnKey(key: string): string {
-  return key in COLUMN_OF ? COLUMN_OF[key as keyof typeof COLUMN_OF] : key;
+  return etsColumnForObservationKey(key);
 }
 
 export function fieldLabel(key: string): string {
@@ -235,7 +233,6 @@ export function resolveObservation(
       });
     }
   }
-  // traitCode stays as the extractor field. Mapping it to traitName is not supported yet.
   const shown = fields.filter((field) => etsRank(field.key) < ETS_COLUMNS.length);
   shown.sort((a, b) => etsRank(a.key) - etsRank(b.key));
   const keys = new Set(shown.map((field) => field.key));
@@ -279,66 +276,3 @@ function placeOnPage(block: Block, evidence: TextRange): { boxes: Box[]; quality
   return block.bbox ? { boxes: [block.bbox], quality: "block" } : { boxes: [], quality: "none" };
 }
 
-// A run of a block's text, or the number of characters left out between two runs.
-export type Piece =
-  | { kind: "text"; text: string; fields: string[]; token: boolean }
-  | { kind: "gap"; characters: number };
-
-// The text of a block as pieces: the characters near a marked range, marked with the fields
-// that cite them, and a gap for the rest, the way a diff hides unchanged lines.
-export function piecesOf(
-  text: string,
-  ranges: { start: number; end: number; field: string; passage?: boolean }[],
-  context: number,
-  expanded: boolean,
-): Piece[] {
-  const chars = Array.from(text);
-  const marks: string[][] = chars.map(() => []);
-  const tokenAt: boolean[] = chars.map(() => false);
-  const visible: boolean[] = chars.map(() => expanded);
-  for (const range of ranges) {
-    for (let i = range.start; i < Math.min(range.end, chars.length); i++) {
-      marks[i]?.push(range.field);
-      if (!range.passage) {
-        tokenAt[i] = true;
-      }
-    }
-    for (
-      let i = Math.max(0, range.start - context);
-      i < Math.min(chars.length, range.end + context);
-      i++
-    ) {
-      visible[i] = true;
-    }
-  }
-  const pieces: Piece[] = [];
-  let i = 0;
-  while (i < chars.length) {
-    if (!visible[i]) {
-      let j = i;
-      while (j < chars.length && !visible[j]) {
-        j++;
-      }
-      pieces.push({ kind: "gap", characters: j - i });
-      i = j;
-      continue;
-    }
-    const key = `${marks[i]?.join(",") ?? ""}:${tokenAt[i] ? "t" : "p"}`;
-    let j = i;
-    while (
-      j < chars.length &&
-      visible[j] &&
-      `${marks[j]?.join(",") ?? ""}:${tokenAt[j] ? "t" : "p"}` === key
-    ) {
-      j++;
-    }
-    pieces.push({
-      kind: "text",
-      text: chars.slice(i, j).join(""),
-      fields: marks[i] ?? [],
-      token: tokenAt[i] ?? false,
-    });
-    i = j;
-  }
-  return pieces;
-}

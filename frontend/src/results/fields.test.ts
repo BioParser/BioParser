@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EtsRow } from "../api/client";
+import type { EtsRow, Observation } from "../api/client";
 import { ETS_COLUMNS } from "./etsColumns";
 import { FIELD_LABELS } from "./fieldLabels";
 import { otherCodes, rowFields } from "./fields";
@@ -42,6 +42,7 @@ describe("rowFields", () => {
       label: "Trait ID",
       value: "first",
       codes: [],
+      clickable: false,
     });
   });
 
@@ -75,6 +76,26 @@ describe("rowFields", () => {
     expect(byColumn.get("year")).toMatchObject({ value: "2001", codes: [codes[1]] });
     expect(byColumn.get("month")).toMatchObject({ value: null, codes: [codes[1]] });
     expect(byColumn.get("day")).toMatchObject({ value: null, codes: [codes[1]] });
+  });
+
+  it("marks a field clickable when the observation cites it on the PDF", () => {
+    const observation = {
+      verbatimTraitName: {
+        kind: "citation",
+        text: "mass",
+        evidence: [{ block_id: "b1", start: 0, end: 4 }],
+      },
+      verbatimTraitValue: {
+        kind: "citation",
+        text: "10",
+        evidence: [{ block_id: "b1", start: 5, end: 7 }],
+      },
+    } satisfies Observation;
+    const fields = rowFields(row({ taxonRank: "species" }), [], observation);
+    const rank = fields.find((field) => field.column === "taxonRank");
+    const trait = fields.find((field) => field.column === "verbatimTraitName");
+    expect(rank).toMatchObject({ clickable: false });
+    expect(trait).toMatchObject({ clickable: true });
   });
 
   it("ignores a code that names no ETS column", () => {

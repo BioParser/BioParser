@@ -22,6 +22,7 @@ import { usePdfDocument } from "../pdf/usePdfDocument";
 import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
+import { isDataColumn, targetFieldsForColumn } from "../results/etsMapping";
 import { indexBlocks, resolveObservation, type Target } from "./model";
 import {
   DEFAULT_TOGGLES,
@@ -47,21 +48,14 @@ const DETAIL_SPLIT_MIN = 0.2;
 const DETAIL_SPLIT_MAX = 0.85;
 const DETAIL_SPLIT_DEFAULT = 0.5;
 
-// An ETS column whose own evidence may be absent, and the printed field that grounds it.
-// Class and the measurement bounds are renamed in resolveObservation, so they are not here.
-const FIELD_FALLBACK: Record<string, string> = {
-  scientificName: "verbatimScientificName",
-  traitValue: "verbatimTraitValue",
-  traitUnit: "verbatimTraitUnit",
-};
-
-// The citation for a field, or for the printed field that grounds an ETS column.
 function locate(resolved: { targets: Target[] } | null, field: string): Target | undefined {
   if (resolved == null) {
     return undefined;
   }
-  const names = [field, FIELD_FALLBACK[field]].filter((name): name is string => name !== undefined);
-  const matches = names.flatMap((name) => resolved.targets.filter((item) => item.field === name));
+  const names = isDataColumn(field) ? targetFieldsForColumn(field) : [field];
+  const matches = names.flatMap((name) =>
+    resolved.targets.filter((item: Target) => item.field === name),
+  );
   return matches.find((item) => item.boxes.length > 0) ?? matches[0];
 }
 
@@ -136,11 +130,8 @@ export function Inspector({
 
   const artifact = parser.data;
   const blocks = useMemo(() => (artifact ? indexBlocks(artifact) : null), [artifact]);
-  const observations = extraction.data?.observations ?? [];
-  const observation =
-    observationIndex === null
-      ? undefined
-      : (observations[observationIndex] as Observation | undefined);
+  const observations: Observation[] = extraction.data?.observations ?? [];
+  const observation = observationIndex === null ? undefined : observations[observationIndex];
   const resolved = useMemo(
     () => (observation && blocks ? resolveObservation(observation, blocks) : null),
     [observation, blocks],
@@ -181,8 +172,8 @@ export function Inspector({
     const rowChanged = seen.row !== observationIndex;
     if (click != null) {
       const target = locate(resolved, click.field);
+      setSeen({ row: observationIndex, tick: click.tick });
       if (target !== undefined) {
-        setSeen({ row: observationIndex, tick: click.tick });
         setActiveField(target.field);
         setScroll({ field: target.field, key: `click-${click.tick}`, page: target.pageNumber });
       }

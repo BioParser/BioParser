@@ -1,4 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
+import { getExtractionArtifact } from "../api/client";
+import { artifactQueryKey } from "../api/keys";
+import { retryArtifact } from "../api/queryClient";
 import { ResultsTable, resultsError, rowCount } from "./ResultsTable";
 import { useJobResults } from "./useJobResults";
 import { flagsRow, parseWarnings } from "./warnings";
@@ -24,6 +28,13 @@ export function JobResults({
   inspectorOpen = false,
 }: JobResultsProps) {
   const results = useJobResults(jobId);
+  const extraction = useQuery({
+    queryKey: artifactQueryKey("extraction", jobId),
+    queryFn: ({ signal }) => getExtractionArtifact(jobId, signal),
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: retryArtifact,
+    enabled: inspectorOpen,
+  });
   const resultsRef = useRef<HTMLDivElement>(null);
   const [hideFlagged, setHideFlagged] = useState(false);
   // The observations whose fields are listed. Kept here, so hiding flagged rows and showing
@@ -158,6 +169,7 @@ export function JobResults({
               onSelect={onSelect}
               onField={onField}
               inspectorOpen={inspectorOpen}
+              observations={extraction.data?.observations}
               expanded={expanded}
               onToggleFields={toggleFields}
             />

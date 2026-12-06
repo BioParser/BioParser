@@ -1,5 +1,5 @@
 import { Fragment, type MouseEvent } from "react";
-import { ApiError, type EtsRow } from "../api/client";
+import { ApiError, type EtsRow, type Observation } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
 import { FieldList } from "./FieldList";
 import { FIELD_LABELS } from "./fieldLabels";
@@ -25,6 +25,7 @@ export function ResultsTable({
   onSelect,
   onField,
   inspectorOpen,
+  observations,
   expanded,
   onToggleFields,
 }: {
@@ -33,6 +34,7 @@ export function ResultsTable({
   onSelect: (observationIndex: number) => void;
   onField?: (observationIndex: number, column: string) => void;
   inspectorOpen: boolean;
+  observations?: Observation[];
   expanded: ReadonlySet<number>;
   onToggleFields: (observationIndex: number) => void;
 }) {
@@ -80,7 +82,8 @@ export function ResultsTable({
             const selected = index === selectedIndex && inspectorOpen;
             const taxon = taxonText(row);
             const reported = reportedText(row);
-            const fields = rowFields(row, codes);
+            const observation = observations?.[index];
+            const fields = rowFields(row, codes, observation);
             const open = expanded.has(index);
             const fieldsId = `results-fields-${index}`;
             return (
