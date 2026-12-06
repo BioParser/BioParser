@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { EtsRow } from "../api/client";
+import type { EtsRow, ExtractionArtifact, Observation } from "../api/client";
 import { saveFile } from "../results/saveFile";
 import { JobDetailPage } from "./JobDetailPage";
 
@@ -36,11 +36,24 @@ function etsRow(overrides: Partial<EtsRow> = {}): EtsRow {
 
 let fetchMock: Mock<typeof fetch>;
 
-// The job read, the results, and the evidence artifacts (409 is enough to open the view).
-function stubApi(ets: () => Response) {
+function citedObservation(): Observation {
+  return {
+    verbatimTraitValue: {
+      kind: "citation",
+      text: "21.5",
+      evidence: [{ block_id: "b1", start: 0, end: 4 }],
+    },
+  };
+}
+
+// The job read, the results, and artifacts when the inspector is open.
+function stubApi(ets: () => Response, extraction?: ExtractionArtifact) {
   fetchMock = vi.fn<typeof fetch>(async (input) => {
     const path = String(input);
     if (path.endsWith("/ets")) return ets();
+    if (path.includes("/artifacts/extraction") && extraction !== undefined) {
+      return Response.json(extraction);
+    }
     if (path.includes("/artifacts/")) {
       return Response.json(
         { detail: { code: "artifact_not_available", message: "x" } },
@@ -52,8 +65,8 @@ function stubApi(ets: () => Response) {
   vi.stubGlobal("fetch", fetchMock);
 }
 
-function stubRows(rows: EtsRow[]) {
-  stubApi(() => Response.json({ rows }));
+function stubRows(rows: EtsRow[], extraction?: ExtractionArtifact) {
+  stubApi(() => Response.json({ rows }), extraction);
 }
 
 function stubMatchMedia(matches = true) {
@@ -342,17 +355,16 @@ describe("JobDetailPage results", () => {
   });
 
   it("switches to the evidence tab when a field is clicked", async () => {
-    stubRows([etsRow()]);
+    stubRows([etsRow()], { observations: [citedObservation()] });
     const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=parse&observation=0&page=8`);
     await bodyRows();
     const fields = fieldList(1);
     expect(fields).not.toBeNull();
 
-    fireEvent.click(
-      within(fields as HTMLElement).getByRole("button", {
-        name: /Verbatim trait value/,
-      }),
-    );
+    const field = await within(fields as HTMLElement).findByRole("button", {
+      name: /Verbatim trait value/,
+    });
+    fireEvent.click(field);
     expect(router.state.location.search).toBe("?inspect=1&pane=evidence&observation=0&page=8");
   });
 
