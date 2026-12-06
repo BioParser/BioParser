@@ -141,5 +141,7 @@ def test_continuation_table_inherits_headers_strips_footnotes_and_detects_latex_
     assert row_l == ["Maxillary toothrow length"]
     assert clean_label("W*") == "W"
     assert clean_label("FA (mm)*") == "FA"
+    assert clean_label("HB ^a*†") == "HB"
+    assert clean_label("Mass^1 (g)") == "Mass"
     assert is_value_cell(r"\overline { { 66.00 - 92.00 , 80.67 \pm 10.16 } }")
     assert not is_value_cell(r"$M^3-M^3$")

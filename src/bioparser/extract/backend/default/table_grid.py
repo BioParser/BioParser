@@ -108,7 +108,7 @@ NOT_EPITHETS = frozenset(
 )
 
 _LABEL_UNIT = re.compile(r"[\(\[]\s*(?:mm|cm|m|mg|g|kg|ml|Hz|kHz|ms|s|%|°C)\s*[\)\]]\s*$")
-_FOOTNOTE_SUFFIX = re.compile(r"(?:\s*(?:\^[^\s]+|[*†‡§¶#]+))+\s*$")
+_FOOTNOTE_CHARS = "*†‡§¶#"
 _VALUE_MARKS = re.compile(r"[†‡§¶*#]+")
 _FOOTNOTE_MARK = re.compile(r"\^\S*")
 _LATEX_PM = re.compile(r"\\pm\b")
@@ -280,13 +280,32 @@ def strip_unit_suffix(label: str) -> str:
     return _LABEL_UNIT.sub("", label.strip()).strip()
 
 
+def _strip_footnote_suffix(text: str) -> str:
+    """Strip trailing footnote markers (``*``, ``†``, ``^a``) in linear time."""
+    cleaned = text.rstrip()
+    while cleaned:
+        if cleaned[-1] in _FOOTNOTE_CHARS:
+            cleaned = cleaned.rstrip(_FOOTNOTE_CHARS).rstrip()
+            continue
+        sep = cleaned.rfind("^")
+        if (
+            sep >= 0
+            and sep + 1 < len(cleaned)
+            and not any(ch.isspace() for ch in cleaned[sep + 1 :])
+        ):
+            cleaned = cleaned[:sep].rstrip()
+            continue
+        break
+    return cleaned
+
+
 def clean_label(label: str) -> str:
     """Strip surrounding math delimiters, unit suffixes, and trailing footnote marks."""
     cleaned = label.strip()
     if len(cleaned) >= 2 and cleaned.startswith("$") and cleaned.endswith("$"):
         cleaned = cleaned[1:-1].strip()
     cleaned = strip_unit_suffix(cleaned)
-    cleaned = _FOOTNOTE_SUFFIX.sub("", cleaned).strip()
+    cleaned = _strip_footnote_suffix(cleaned)
     return strip_unit_suffix(cleaned)
 
 
