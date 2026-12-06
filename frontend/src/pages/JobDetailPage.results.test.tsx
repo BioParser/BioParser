@@ -38,11 +38,25 @@ let fetchMock: Mock<typeof fetch>;
 
 function citedObservation(): Observation {
   return {
+    verbatimTraitName: {
+      kind: "citation",
+      text: "body mass",
+      evidence: [{ block_id: "b1", start: 0, end: 4 }],
+    },
     verbatimTraitValue: {
       kind: "citation",
       text: "21.5",
-      evidence: [{ block_id: "b1", start: 0, end: 4 }],
+      evidence: [{ block_id: "b1", start: 5, end: 9 }],
     },
+  };
+}
+
+function extractionArtifact(observations: Observation[]): ExtractionArtifact {
+  return {
+    schema_version: "2",
+    extractor: job.extractor,
+    extractor_version: "test",
+    observations,
   };
 }
 
@@ -355,7 +369,7 @@ describe("JobDetailPage results", () => {
   });
 
   it("switches to the evidence tab when a field is clicked", async () => {
-    stubRows([etsRow()], { observations: [citedObservation()] });
+    stubRows([etsRow()], extractionArtifact([citedObservation()]));
     const { router } = renderPage(`/jobs/${JOB_ID}?inspect=1&pane=parse&observation=0&page=8`);
     await bodyRows();
     const fields = fieldList(1);
