@@ -22,8 +22,9 @@ MINERU_PARSER_NAME: Final = "mineru"
 # glyph edges, 3 repairs Advent symbol fonts. mineru: 2 is MinerU 4.0.12, 3 is MinerU 4.2.3
 # with spans, 4 stores glyph edges, 5 repairs Advent symbol fonts, 6 stores the
 # measured glyph edges on each text line, 7 adds table cell boxes and glyph
-# lines, and finds the cells of advanced tier tables.
+# lines, and finds the cells of advanced tier tables, 8 collapses spaced digits
+# inside MinerU math formulas (<eq> table cells and inline/display equations).
 PARSER_VERSIONS: Mapping[str, str] = MappingProxyType(
-    {DEFAULT_PARSER_NAME: "3", MINERU_PARSER_NAME: "7"}
+    {DEFAULT_PARSER_NAME: "3", MINERU_PARSER_NAME: "8"}
 )
 PARSER_BACKENDS = tuple(PARSER_VERSIONS)

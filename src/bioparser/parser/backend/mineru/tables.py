@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from bioparser.parser.backend.mineru.glyphs import text_lines_for_block
-from bioparser.parser.backend.mineru.text import bbox_from_unit
+from bioparser.parser.backend.mineru.text import bbox_from_unit, collapse_math_digit_spaces
 from bioparser.parser.models import BoundingBox, TableCell, TableContent, TextLine
 
 
@@ -21,9 +21,17 @@ class _HTMLTableParser(HTMLParser):
         self._col = 0
         self._in_cell = False
         self._text: list[str] = []
+        self._eq_depth = 0
+        self._eq_text: list[str] = []
         self._rowspan = 1
         self._colspan = 1
         self._occupied: set[tuple[int, int]] = set()
+
+    def _flush_eq(self) -> None:
+        if self._eq_text:
+            self._text.append(collapse_math_digit_spaces("".join(self._eq_text)))
+            self._eq_text = []
+        self._eq_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "table":
@@ -36,8 +44,13 @@ class _HTMLTableParser(HTMLParser):
             self._col = 0
             return
         if tag not in {"td", "th"}:
-            if tag == "br" and self._in_cell:
-                self._text.append(" ")
+            if self._in_cell:
+                if tag == "eq":
+                    if self._eq_depth == 0:
+                        self._eq_text = []
+                    self._eq_depth += 1
+                elif tag == "br":
+                    (self._eq_text if self._eq_depth > 0 else self._text).append(" ")
             return
         while (self._row, self._col) in self._occupied:
             self._col += 1
@@ -45,13 +58,24 @@ class _HTMLTableParser(HTMLParser):
         self._rowspan, self._colspan = _parse_cell_spans(attr.get("rowspan"), attr.get("colspan"))
         self._in_cell = True
         self._text = []
+        self._eq_depth = 0
+        self._eq_text = []
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "table":
             self._table_depth = max(0, self._table_depth - 1)
             return
-        if self._table_depth != 1 or tag not in {"td", "th"} or not self._in_cell:
+        if self._table_depth != 1 or not self._in_cell:
             return
+        if tag == "eq":
+            if self._eq_depth > 0:
+                self._eq_depth -= 1
+                if self._eq_depth == 0:
+                    self._flush_eq()
+            return
+        if tag not in {"td", "th"}:
+            return
+        self._flush_eq()
         text = "".join(self._text).strip()
         self.cells.append(
             TableCell(
@@ -71,7 +95,7 @@ class _HTMLTableParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if self._in_cell and self._table_depth == 1:
-            self._text.append(data)
+            (self._eq_text if self._eq_depth > 0 else self._text).append(data)
 
 
 HTML_CELL_MAX_SPAN = 1000

@@ -176,6 +176,32 @@ def test_inline_spans_join_as_written_and_links_by_their_children() -> None:
     ]
 
 
+def test_math_formulas_collapse_spaced_digits_in_text_and_tables() -> None:
+    content = [
+        {"type": "text", "content": "Located at "},
+        {"type": "equation_inline", "content": "1 2 . 3 4 ^ { \\circ } \\mathsf { N }"},
+        {"type": "text", "content": "."},
+    ]
+    display_eq = {
+        "type": "equation",
+        "index": 1,
+        "bbox": [0.1, 0.25, 0.9, 0.3],
+        "content": "p < 0 . 0 5 , N = 1 2 0",
+    }
+    html = (
+        "<table><tr><td>HBL</td>"
+        "<td><eq>4 2 . 5 0 - 5 8 . 0 0 , 5 0 . 2 5 \\pm 4 . 1 0</eq></td></tr></table>"
+    )
+    page = _from_middle(
+        _middle([_block("text", 0, "", content=content), display_eq, _table_block(2, html)])
+    ).pages[0]
+
+    assert _text(page.blocks[0]).text == "Located at 12.34 ^ { \\circ } \\mathsf { N }."
+    assert _text(page.blocks[1]).text == "p < 0.05 , N = 120"
+    table_cells = _table(page.blocks[3]).cells
+    assert table_cells[1].text == "42.50 - 58.00 , 50.25 \\pm 4.10"
+
+
 def test_list_items_are_list_entries_and_references_stay_references() -> None:
     items = {
         "type": "list",
