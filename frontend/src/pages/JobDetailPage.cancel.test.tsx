@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CancelledJobResponse, JobList, JobStatus } from "../api/client";
+import type { CancelledJobFullResponse, JobList, JobStatus } from "../api/client";
 import { JobDetailPage } from "./JobDetailPage";
 
 const metadata = {
@@ -33,9 +33,14 @@ function cancelled(stage: Stage): JobList[number] {
   return { ...metadata, status: "cancelled", cancelled_stage: stage };
 }
 
-// The cancel's body: the short job, without the stored record.
-function cancelBody(stage: Stage): CancelledJobResponse {
-  return { job_id: metadata.job_id, status: "cancelled", cancelled_stage: stage };
+// The cancel's body: the full job as the cancel left it, with the time it ended.
+function cancelBody(stage: Stage): CancelledJobFullResponse {
+  return {
+    ...metadata,
+    status: "cancelled",
+    cancelled_stage: stage,
+    finished_at: "2026-11-10T10:02:00Z",
+  };
 }
 
 const clients: QueryClient[] = [];
@@ -163,14 +168,34 @@ describe("Cancelling a job", () => {
     const current = stages.find((li) => li.getAttribute("aria-current") === "step");
     expect(current?.textContent).toBe("Parsing — cancelled");
     expect(current?.className).toBe("cancelled");
-    // The short body: the page keeps the record it loaded, such as the document name.
-    expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual(["/api/jobs/abc/cancel"]);
+    // The full body: the page shows the record and the time the job ended.
+    expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual([
+      "/api/jobs/abc/cancel?detail=full",
+    ]);
     expect(screen.getByRole("heading", { name: "study.pdf" })).toBeDefined();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("parsing"));
+    expect(client.getQueryData(["job", "abc"])).toEqual(cancelBody("parsing"));
     const reads = fetchMock.mock.calls.filter(
       ([path, init]) => path === "/api/jobs/abc?detail=full" && init?.method !== "POST",
     );
     expect(reads).toHaveLength(1);
+  });
+
+  it("shows the job's total time until the cancel, without a reload", async () => {
+    // The API would still say parsing, with no end time: only the cancel's response has it.
+    stubApi(
+      () => job("parsing"),
+      () => Response.json(cancelBody("parsing")),
+    );
+    renderPage();
+    const total = () =>
+      screen.getByText("Total time", { selector: "dt" }).nextElementSibling?.textContent;
+    await screen.findByText("Status: parsing");
+    expect(total()).toMatch(/so far$/);
+
+    await confirmCancel();
+
+    expect(await screen.findByText("Status: cancelled")).toBeDefined();
+    expect(total()).toBe("2 min, until it was cancelled");
   });
 
   it("drops the wait of a job cancelled while it waited", async () => {
@@ -190,7 +215,7 @@ describe("Cancelling a job", () => {
 
     expect(await screen.findByText("Status: cancelled")).toBeDefined();
     expect(screen.queryByText(/Waiting for/)).toBeNull();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("queued"));
+    expect(client.getQueryData(["job", "abc"])).toEqual(cancelBody("queued"));
   });
 
   it("keeps the cancel when a poll that was in flight answers after it", async () => {
@@ -227,7 +252,7 @@ describe("Cancelling a job", () => {
 
     expect(screen.getByText("Status: cancelled")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelled("parsing"));
+    expect(client.getQueryData(["job", "abc"])).toEqual(cancelBody("parsing"));
   });
 
   it("says the job finished first when the cancel comes too late", async () => {

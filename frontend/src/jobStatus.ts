@@ -1,9 +1,4 @@
-import type {
-  CancelledJobFullResponse,
-  CancelledJobResponse,
-  JobStatus,
-  JobStatusFullResponse,
-} from "./api/client";
+import type { JobStatus, JobStatusFullResponse } from "./api/client";
 
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   queued: "Queued",
@@ -45,28 +40,3 @@ export function jobStatusLabel(job: JobStatusFullResponse): string {
 }
 
 export const WAITING_LABEL = "Waiting";
-
-// The job a page has, as a cancel left it. A cancel changes only the status, the stage and
-// finished_at, so the stored record stays, and the wait and anything else of the old status go.
-export function cancelledJob(
-  job: JobStatusFullResponse,
-  cancel: CancelledJobResponse,
-): CancelledJobFullResponse {
-  return {
-    job_id: cancel.job_id,
-    status: cancel.status,
-    cancelled_stage: cancel.cancelled_stage,
-    created_at: job.created_at,
-    display_name: job.display_name,
-    title: job.title,
-    parser: job.parser,
-    extractor: job.extractor,
-    document_checksum: job.document_checksum,
-    // A cancel ends the job, but its short response has no time. The page shows the job
-    // as cancelled with the times it had, and a reload shows when it ended.
-    parsing_started_at: job.parsing_started_at,
-    parsed_at: job.parsed_at,
-    extracting_started_at: job.extracting_started_at,
-    finished_at: null,
-  };
-}

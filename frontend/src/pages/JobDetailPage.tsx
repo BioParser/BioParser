@@ -12,7 +12,7 @@ import {
 import { EvidenceView } from "../evidence/EvidenceView";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
 import { jobQueryKey } from "../evidence/usePdfDocument";
-import { cancelledJob, isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
+import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
 import { formatDuration, isoDuration, jobTimes } from "../jobTiming";
 import { JobResults } from "../results/JobResults";
 import { resultsQueryKey } from "../results/useJobResults";
@@ -337,12 +337,9 @@ function CancelJob({
       // The page polls the job. A read already in flight began before the cancel and would put
       // the earlier status back after the write below, so it is dropped first.
       await queryClient.cancelQueries({ queryKey: jobQueryKey(id), exact: true });
-      // The response is the short job. Only finished_at changes on a cancel, so the page
-      // applies the response to the job it has and shows it without a reload. With no job in
-      // the cache, it loads the job again.
-      const job = queryClient.getQueryData<JobStatusFullResponse>(jobQueryKey(id));
-      if (job) queryClient.setQueryData(jobQueryKey(id), cancelledJob(job, cancel));
-      else void queryClient.invalidateQueries({ queryKey: jobQueryKey(id), exact: true });
+      // The response is the full job as the cancel left it, with the time it ended, so the
+      // page shows it without loading it again.
+      queryClient.setQueryData<JobStatusFullResponse>(jobQueryKey(id), cancel);
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
     },
     onError: (error, id) => {
