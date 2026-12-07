@@ -160,12 +160,52 @@ describe("Editing a document title", () => {
       "textContent",
       "The title could not be saved. Try again.",
     );
-    expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("Keep my draft");
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    expect(input.value).toBe("Keep my draft");
+    expect(document.activeElement).toBe(input);
     expect(screen.getByRole("heading", { name: "Original title" })).toBeDefined();
     fails = false;
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("heading", { name: "Keep my draft" });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refocuses the input after a failed save so Escape still closes the editor", async () => {
+    mount(() => new Response(null, { status: 503 }));
+    await edit("Failing draft");
+    const saveButton = screen.getByRole("button", { name: "Save" });
+    saveButton.focus();
+    fireEvent.click(saveButton);
+    await screen.findByRole("alert");
+    const input = screen.getByRole("textbox");
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit title" }));
+  });
+
+  it("does not overwrite status or error on unrelated cached queries", async () => {
+    const { client } = mount();
+    // Seed an unrelated list and an unrelated failed job query in the cache.
+    client.setQueryData(["jobs", "failed", ""], [other]);
+    const unrelatedJob = client.getQueryCache().build(client, {
+      queryKey: jobQueryKey("unrelated-error"),
+    });
+    unrelatedJob.setState({
+      status: "error",
+      error: new Error("network down"),
+      data: other,
+    });
+    const unrelatedList = client.getQueryCache().find({ queryKey: ["jobs", "failed", ""] });
+    const listUpdatedAtBefore = unrelatedList?.state.dataUpdatedAt;
+
+    await edit("Renamed first PDF");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Title saved.");
+
+    expect(unrelatedJob.state.status).toBe("error");
+    expect(unrelatedJob.state.error).toBeInstanceOf(Error);
+    expect(unrelatedList?.state.dataUpdatedAt).toBe(listUpdatedAtBefore);
   });
 
   it("locks the form during a save and ignores duplicate submits", async () => {
@@ -177,11 +217,11 @@ describe("Editing a document title", () => {
         }),
     );
     await edit("New title");
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("textbox") as HTMLInputElement;
     const form = input.closest("form") as HTMLFormElement;
     fireEvent.submit(form);
     await screen.findByRole("button", { name: "Saving…" });
-    expect(input.matches(":disabled")).toBe(true);
+    expect(input.readOnly).toBe(true);
     expect(screen.getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(true);
     fireEvent.submit(form);
     fireEvent.keyDown(input, { key: "Escape" });

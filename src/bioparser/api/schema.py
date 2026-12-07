@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from bioparser.ets.models import EtsRow
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, ExtractorName
@@ -10,6 +10,9 @@ from bioparser.hashing import Sha256Hex
 from bioparser.jobs import SafeError
 from bioparser.jobs.state import CancelledStage, FailedStage, WaitingService
 from bioparser.parser_names import DEFAULT_PARSER_NAME, ParserName
+
+from .errors import TITLE_TOO_LONG, http_error
+from .uploads import MAX_RAW_TITLE_LENGTH
 
 
 class JobRecord(BaseModel):
@@ -167,9 +170,24 @@ class DocumentMetadataResponse(BaseModel):
 class UpdateDocumentRequest(BaseModel):
     """Set or clear the title shared by all jobs of a document."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    title: str | None = Field(description="Document title; null or blank clears it")
+    title: str | None = Field(
+        description="Document title; null or blank clears it",
+        json_schema_extra={"maxLength": MAX_RAW_TITLE_LENGTH},
+    )
+
+    @field_validator("title")
+    @classmethod
+    def _bound_raw_title_length(cls, value: str | None) -> str | None:
+        # Checked in Python rather than pydantic-core max_length so lone surrogates
+        # (which sanitize_title strips) do not crash Starlette's JSON error renderer.
+        # Raising http_error directly returns our standard 422 ErrorResponse instead
+        # of FastAPI's HTTPValidationError (which ignores hide_input_in_errors and
+        # would echo large inputs or crash on lone surrogates > MAX_RAW_TITLE_LENGTH).
+        if value is not None and len(value) > MAX_RAW_TITLE_LENGTH:
+            raise http_error(422, TITLE_TOO_LONG)
+        return value
 
 
 class CreateJobRequest(BaseModel):

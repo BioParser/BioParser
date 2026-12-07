@@ -23,6 +23,7 @@ ErrorCode = Literal[
     "unauthorized",
     "document_not_found",
     "invalid_checksum",
+    "title_too_long",
 ]
 
 
@@ -77,6 +78,10 @@ DOCUMENT_NOT_FOUND = ErrorDetail(
 INVALID_CHECKSUM = ErrorDetail(
     code="invalid_checksum",
     message="checksum must be a 64-character lowercase SHA-256 hex digest",
+)
+TITLE_TOO_LONG = ErrorDetail(
+    code="title_too_long",
+    message="Title must be at most 500 characters",
 )
 
 STORAGE_UNAVAILABLE = ErrorDetail(

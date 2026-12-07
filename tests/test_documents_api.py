@@ -37,6 +37,7 @@ SECOND_PDF_HASH = sha256_bytes(SECOND_PDF)
         ("\u200b\ufeff", None),
         (" \t\n ", None),
         ("a" * 500, "a" * 500),
+        ("🧬" * 250, "🧬" * 250),
     ],
 )
 def test_upload_title(client: TestClient, endpoint: str, title: str, expected: str | None) -> None:
@@ -51,14 +52,16 @@ def test_upload_title(client: TestClient, endpoint: str, title: str, expected: s
 
 
 @pytest.mark.parametrize("endpoint", ["/api/documents", "/api/extractions"])
-def test_upload_title_too_long(client: TestClient, endpoint: str) -> None:
+@pytest.mark.parametrize("title", ["a" * 501, "🧬" * 251, " " * 2001])
+def test_upload_title_too_long(client: TestClient, endpoint: str, title: str) -> None:
     response = client.post(
         endpoint,
         files={"file": ("sample.pdf", MINIMAL_PDF, "application/pdf")},
-        data={"title": "a" * 501},
+        data={"title": title},
     )
     assert response.status_code == 422
-    assert "500" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "title_too_long"
+    assert "500" in response.json()["detail"]["message"]
     assert client.get(f"/api/documents/{MINIMAL_PDF_HASH}").status_code == 404
 
 
@@ -92,6 +95,7 @@ def test_reupload_keeps_or_replaces_title(client: TestClient, endpoint: str) -> 
         (None, None),
         (" \t\n ", None),
         ("a" * 500, "a" * 500),
+        ("🧬" * 250, "🧬" * 250),
     ],
 )
 def test_patch_document_title(client: TestClient, title: str | None, expected: str | None) -> None:
@@ -111,9 +115,41 @@ def test_patch_document_title(client: TestClient, title: str | None, expected: s
     assert client.get("/api/documents").json()[0]["title"] == expected
 
 
-@pytest.mark.parametrize(
-    "body", [{}, {"title": 42}, {"title": "a" * 501}, {"title": "Valid", "unexpected": True}]
-)
+@pytest.mark.parametrize("title", ["a" * 501, "🧬" * 251, "a" * 2001])
+def test_patch_document_title_too_long(client: TestClient, title: str) -> None:
+    client.post(
+        "/api/documents",
+        files={"file": ("sample.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"title": "Original title"},
+    )
+    response = client.patch(f"/api/documents/{MINIMAL_PDF_HASH}", json={"title": title})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "title_too_long"
+    assert "500" in response.json()["detail"]["message"]
+    assert len(response.content) < 512
+    assert client.get(f"/api/documents/{MINIMAL_PDF_HASH}").json()["title"] == "Original title"
+
+
+def test_patch_document_overlong_title_with_lone_surrogate_returns_422_not_500(
+    client: TestClient,
+) -> None:
+    client.post(
+        "/api/documents",
+        files={"file": ("sample.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"title": "Original title"},
+    )
+    raw = ('{"title": "' + ("a" * 2000) + '\\ud800"}').encode("ascii")
+    response = client.patch(
+        f"/api/documents/{MINIMAL_PDF_HASH}",
+        content=raw,
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "title_too_long"
+    assert len(response.content) < 512
+
+
+@pytest.mark.parametrize("body", [{}, {"title": 42}, {"title": "Valid", "unexpected": True}])
 def test_patch_document_invalid_title(client: TestClient, body: dict[str, object]) -> None:
     client.post(
         "/api/documents",

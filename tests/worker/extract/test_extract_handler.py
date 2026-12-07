@@ -1,7 +1,9 @@
 import asyncio
 import logging
+import threading
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime
+from threading import Event
 from typing import cast
 from uuid import UUID
 
@@ -1275,3 +1277,61 @@ def test_giving_up_on_a_job_cancelled_while_parsed_does_not_mark_it_failed() -> 
     assert jobs.state is not None
     assert jobs.state.status == "cancelled"
     assert jobs.state.error_code is None
+
+
+def test_worker_shutdown_requeues_in_flight_extraction_without_marking_it_failed() -> None:
+    jobs = StubJobs(_parsed())
+    storage = _storage()
+    started = Event()
+    cancelled = Event()
+
+    async def slow_extract(artifact: ParserArtifact) -> ExtractionArtifact:
+        del artifact
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    broker = StubBroker(fail_fast_default=False)
+    try:
+        queue = DramatiqJobConsumer(
+            name="extract",
+            model=ExtractJobMessage,
+            broker=broker,
+            max_retries=0,
+            worker_timeout_ms=50,
+            shutdown_grace_s=0.1,
+        )
+        submitter = DramatiqJobSubmitter(name="extract", broker=broker)
+        asyncio.run(submitter.submit(_message()))
+
+        stop = Event()
+
+        def stop_once_started() -> None:
+            started.wait(5)
+            stop.set()
+
+        threading.Thread(target=stop_once_started, daemon=True).start()
+        queue.consume(_handler(jobs, storage, slow_extract, max_claims=1), stop=stop)
+
+        assert cancelled.is_set()
+        assert jobs.state is not None
+        assert jobs.state.status == "extracting"
+        assert jobs.state.extracting_claims == 0
+        assert jobs.state.error_code is None
+
+        # A replacement worker picks up the requeued message and finishes extraction
+        # even with max_claims=1 because graceful shutdown released the claim.
+        queue.consume(
+            _handler(jobs, storage, _real_extract(_stub()), max_claims=1), until_empty=True
+        )
+        final_state = jobs.state
+        assert final_state is not None
+        assert final_state.status == "done"
+        assert final_state.extracting_claims == 1
+    finally:
+        broker.flush_all()
+        broker.close()

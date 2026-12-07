@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import pytest
 from dramatiq import Broker, Message, Worker
+from dramatiq.brokers.redis import MAINTENANCE_SCALE
 from dramatiq.brokers.stub import StubBroker
 from dramatiq.common import current_millis, dq_name
 from dramatiq.errors import ActorNotFound
@@ -25,6 +26,7 @@ from bioparser.jobs.queue import (
     JobQueueError,
     JobTimeLimitExceeded,
     ParseJobMessage,
+    is_shutdown_cancellation,
 )
 from bioparser.jobs.queue.dramatiq import DramatiqJobConsumer, DramatiqJobSubmitter
 from bioparser.jobs.queue.dramatiq import redis_queue as redis_queue_module
@@ -105,6 +107,31 @@ def test_redis_broker_gives_a_separate_password_to_the_client() -> None:
 def test_redis_broker_rejects_non_positive_timeout() -> None:
     with pytest.raises(JobQueueConfigError, match="timeout_s"):
         _create_redis_broker("redis://localhost:6379/0", timeout_s=0)
+
+
+def test_redis_broker_configures_recovery_defaults() -> None:
+    broker = _create_redis_broker("redis://localhost:6379/0")
+    try:
+        assert broker.heartbeat_timeout == 30_000
+        assert broker.maintenance_chance == MAINTENANCE_SCALE // 4
+    finally:
+        broker.close()
+
+
+def test_redis_broker_rejects_invalid_recovery_settings() -> None:
+    with pytest.raises(JobQueueConfigError, match="heartbeat_timeout_ms"):
+        _create_redis_broker("redis://localhost:6379/0", heartbeat_timeout_ms=0)
+    with pytest.raises(JobQueueConfigError, match="maintenance_chance"):
+        _create_redis_broker("redis://localhost:6379/0", maintenance_chance=-1)
+    with pytest.raises(JobQueueConfigError, match="maintenance_chance"):
+        _create_redis_broker("redis://localhost:6379/0", maintenance_chance=MAINTENANCE_SCALE + 1)
+
+
+def test_rejects_negative_shutdown_grace(stub_broker: StubBroker) -> None:
+    with pytest.raises(JobQueueConfigError, match="shutdown_grace_s"):
+        DramatiqJobConsumer(
+            name="parse", model=ParseJobMessage, broker=stub_broker, shutdown_grace_s=-0.1
+        )
 
 
 def test_redis_broker_rejects_unsupported_url_scheme() -> None:
@@ -211,10 +238,13 @@ def test_worker_settings_reach_the_dramatiq_worker(
     stub_broker: StubBroker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: dict[str, Any] = {}
+    workers: list[Worker] = []
 
     def capture(broker: Broker, **kwargs: Any) -> Worker:
         captured.update(kwargs)
-        return Worker(broker, **kwargs)
+        worker = Worker(broker, **kwargs)
+        workers.append(worker)
+        return worker
 
     monkeypatch.setattr(redis_queue_module, "Worker", capture)
     handler = _Recorder()
@@ -229,6 +259,8 @@ def test_worker_settings_reach_the_dramatiq_worker(
     queue.consume(handler, until_empty=True)
     assert captured["worker_threads"] == 1
     assert captured["worker_timeout"] == 50
+    assert len(workers) == 1
+    assert workers[0].queue_prefetch == 1
     assert handler.received == [expected]
 
 
@@ -1095,6 +1127,221 @@ def test_stop_waits_for_the_running_job_to_finish(stub_broker: StubBroker) -> No
     queue.consume(_Slow(), stop=stop)
 
     assert finished.is_set()
+
+
+def test_stop_cancels_long_job_and_requeues_without_consuming_a_retry(
+    stub_broker: StubBroker,
+) -> None:
+    started = Event()
+    saw_shutdown: list[bool] = []
+    cleaned = Event()
+    failed: list[BaseException] = []
+
+    class _Long(JobHandler[ParseJobMessage]):
+        async def handle(self, message: ParseJobMessage) -> None:
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                saw_shutdown.append(is_shutdown_cancellation())
+                await asyncio.sleep(0.05)
+                cleaned.set()
+                raise
+
+        async def on_failed(self, message: ParseJobMessage, exc: BaseException) -> None:
+            failed.append(exc)
+
+    stop = Event()
+    queue = _queue(stub_broker, max_retries=0, shutdown_grace_s=0.1)
+    expected = _message()
+    _submit(queue, expected)
+
+    def stop_once_started() -> None:
+        started.wait(5)
+        stop.set()
+
+    threading.Thread(target=stop_once_started, daemon=True).start()
+
+    started_at = time.monotonic()
+    queue.consume(_Long(), stop=stop)
+    elapsed = time.monotonic() - started_at
+
+    assert elapsed < 3.0
+    assert saw_shutdown == [True]
+    assert cleaned.is_set()
+    assert failed == []
+    assert not is_shutdown_cancellation()
+
+    # The interrupted job is back on the ready queue with no retries consumed.
+    recorder = _Recorder()
+    queue.consume(recorder, until_empty=True)
+    assert recorder.received == [expected]
+    assert recorder.failed == []
+
+
+def test_requeue_for_shutdown_preserves_retries_and_strips_transient_options(
+    stub_broker: StubBroker,
+) -> None:
+    queue = _queue(stub_broker)
+    payload = _message().model_dump(mode="json")
+    current = queue._actor.message_with_options(
+        args=(payload,),
+        retries=2,
+        eta=12345,
+        redis_message_id="old-redis-id",
+        requeue_timestamp=67890,
+        traceback="old traceback",
+    )
+    token = CurrentMessage._MESSAGE.set(current)
+    try:
+        queue._requeue_for_shutdown(payload)
+    finally:
+        CurrentMessage._MESSAGE.reset(token)
+
+    requeued = Message.decode(stub_broker.queues["parse"].get_nowait())
+    assert requeued.message_id != current.message_id
+    assert requeued.args == (payload,)
+    assert requeued.options == {"retries": 2}
+
+
+def test_stop_requeues_when_blocking_call_exceeds_shutdown_cleanup_grace(
+    stub_broker: StubBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redis_queue_module, "_SHUTDOWN_CLEANUP_S", 0.2)
+    started = Event()
+    release = Event()
+    failed: list[BaseException] = []
+
+    class _StuckInThread(JobHandler[ParseJobMessage]):
+        async def handle(self, message: ParseJobMessage) -> None:
+            started.set()
+            await asyncio.to_thread(release.wait)
+
+        async def on_failed(self, message: ParseJobMessage, exc: BaseException) -> None:
+            failed.append(exc)
+
+    stop = Event()
+    queue = _queue(stub_broker, max_retries=0, shutdown_grace_s=0.05)
+    expected = _message()
+    _submit(queue, expected)
+
+    def stop_once_started() -> None:
+        started.wait(5)
+        stop.set()
+
+    threading.Thread(target=stop_once_started, daemon=True).start()
+
+    try:
+        started_at = time.monotonic()
+        queue.consume(_StuckInThread(), stop=stop)
+        elapsed = time.monotonic() - started_at
+        assert elapsed < 3.0
+        assert failed == []
+    finally:
+        release.set()
+
+    recorder = _Recorder()
+    queue.consume(recorder, until_empty=True)
+    assert recorder.received == [expected]
+    assert recorder.failed == []
+
+
+def test_shutdown_requeue_redis_error_skips_ack_and_avoids_dlq(
+    stub_broker: StubBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When Redis is down during shutdown requeue, leave the message unacked instead of dropping it."""
+    monkeypatch.setattr(redis_queue_module, "_SHUTDOWN_REQUEUE_RETRY_DELAY_S", 0.01)
+    started = Event()
+    failed: list[BaseException] = []
+
+    class _Long(JobHandler[ParseJobMessage]):
+        async def handle(self, message: ParseJobMessage) -> None:
+            started.set()
+            await asyncio.sleep(30)
+
+        async def on_failed(self, message: ParseJobMessage, exc: BaseException) -> None:
+            failed.append(exc)
+
+    stop = Event()
+    queue = _queue(stub_broker, max_retries=0, shutdown_grace_s=0.05)
+    expected = _message()
+    _submit(queue, expected)
+
+    def fail_enqueue(*args: object, **kwargs: object) -> object:
+        raise RedisConnectionError("redis down during shutdown")
+
+    monkeypatch.setattr(stub_broker, "enqueue", fail_enqueue)
+
+    def stop_once_started() -> None:
+        started.wait(5)
+        stop.set()
+
+    threading.Thread(target=stop_once_started, daemon=True).start()
+    queue.consume(_Long(), stop=stop)
+
+    # Message was NOT dead-lettered and on_failed did NOT mark the job failed.
+    assert list(stub_broker.dead_letters) == []
+    assert failed == []
+
+
+def test_submitter_disables_maintenance_while_consumer_enables_it() -> None:
+    submitter = DramatiqJobSubmitter.from_redis("redis://localhost:6379/0", name="parse")
+    consumer = DramatiqJobConsumer.from_redis(
+        "redis://localhost:6379/0", name="parse", model=ParseJobMessage
+    )
+    try:
+        assert cast(Any, submitter._broker).maintenance_chance == 0
+        assert cast(Any, consumer._broker).maintenance_chance == MAINTENANCE_SCALE // 4
+    finally:
+        submitter._broker.close()
+        consumer._broker.close()
+
+
+def test_time_limit_during_shutdown_with_blocking_call_does_not_deadlock(
+    stub_broker: StubBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (time_limit,) = [m for m in stub_broker.middleware if isinstance(m, TimeLimit)]
+    time_limit.manager.interval = 0.05  # type: ignore[union-attr]
+    monkeypatch.setattr(redis_queue_module, "_SHUTDOWN_CLEANUP_S", 0.45)
+    exits: list[int] = []
+    monkeypatch.setattr("os._exit", exits.append)
+    started = Event()
+    release = Event()
+
+    class _Blocking(JobHandler[ParseJobMessage]):
+        async def handle(self, message: ParseJobMessage) -> None:
+            started.set()
+            # Keep the single blocking worker thread occupied while the coroutine awaits.
+            asyncio.ensure_future(asyncio.to_thread(release.wait))
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.35)
+                raise
+
+    stop = Event()
+    # time_limit_ms=350 fires TimeLimitExceeded while shutdown_event is already set
+    # and the coroutine is unwinding; bound_s=700ms stays past _SHUTDOWN_CLEANUP_S=450ms.
+    queue = _queue(stub_broker, time_limit_ms=350, max_retries=0, shutdown_grace_s=0.01)
+    expected = _message()
+    _submit(queue, expected)
+
+    def stop_once_started() -> None:
+        started.wait(5)
+        stop.set()
+
+    threading.Thread(target=stop_once_started, daemon=True).start()
+    try:
+        started_at = time.monotonic()
+        queue.consume(_Blocking(), stop=stop)
+        assert time.monotonic() - started_at < 3.0
+        assert exits == []
+    finally:
+        release.set()
+
+    recorder = _Recorder()
+    queue.consume(recorder, until_empty=True)
+    assert recorder.received == [expected]
 
 
 def test_several_queues_on_one_broker_share_one_job_time_limit(stub_broker: StubBroker) -> None:

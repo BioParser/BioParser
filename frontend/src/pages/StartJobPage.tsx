@@ -152,9 +152,14 @@ export function StartJobPage() {
   }, []);
 
   // Only the drop zone takes files. A drop anywhere else must not open the PDF and leave
-  // the app, which would also stop the batch.
+  // the app, which would also stop the batch. Non-file drags (such as text into a title field)
+  // are left to the browser.
   useEffect(() => {
-    const block = (event: Event) => event.preventDefault();
+    const block = (event: globalThis.DragEvent) => {
+      if (event.dataTransfer?.types?.includes("Files")) {
+        event.preventDefault();
+      }
+    };
     window.addEventListener("dragover", block);
     window.addEventListener("drop", block);
     return () => {
@@ -228,6 +233,12 @@ export function StartJobPage() {
         .filter(blocksDuplicate)
         .flatMap((row) => (row.source.kind === "file" ? [fileKey(row.source.file)] : [])),
     );
+    const failedTitles = new Map<string, string>();
+    for (const row of rows) {
+      if (row.source.kind === "file" && row.result?.state === "failed") {
+        failedTitles.set(fileKey(row.source.file), row.title);
+      }
+    }
     let room = MAX_FILES_PER_BATCH - rows.filter((row) => row.result === null).length;
     const added: Row[] = [];
     const duplicates: string[] = [];
@@ -244,7 +255,7 @@ export function StartJobPage() {
         added.push({
           id: nextRowId++,
           source: { kind: "file", file, checksum: undefined },
-          title: "",
+          title: failedTitles.get(key) ?? "",
           result: null,
         });
       }
@@ -289,9 +300,15 @@ export function StartJobPage() {
       setNotice(`${name} not added: up to ${MAX_FILES_PER_BATCH} PDFs can wait to be sent.`);
       return;
     }
+    let failedTitle = "";
+    for (const row of rows) {
+      if (row.result?.state === "failed" && rowChecksum(row) === checksum) {
+        failedTitle = row.title;
+      }
+    }
     setRows([
       ...rows,
-      { id: nextRowId++, source: { kind: "stored", document }, title: "", result: null },
+      { id: nextRowId++, source: { kind: "stored", document }, title: failedTitle, result: null },
     ]);
     setNotice(null);
   }
@@ -490,69 +507,81 @@ export function StartJobPage() {
         </div>
         {/* Last, so adding files does not move the parser choice or the Start button. */}
         {rows.length > 0 && (
-          <ul aria-label="Files" className="job-files">
-            {rows.map((row) => {
-              const name = rowName(row);
-              // Shown only before sending: once a new file is uploaded, the API has it too.
-              const existing = row.result === null ? storedDocument(row) : undefined;
-              const existingId = `job-file-existing-${row.id}`;
-              const size =
-                row.source.kind === "file" ? row.source.file.size : row.source.document.size_bytes;
-              return (
-                <li key={row.id} className="job-file">
-                  <span className="job-file-name">{name}</span>
-                  <span className="job-file-size">{formatFileSize(size)}</span>
-                  {existing !== undefined && (
-                    <p id={existingId} className="job-file-existing">
-                      Already in BioParser as “{documentName(existing)}”. A new title renames this
-                      PDF for all of its jobs.
-                    </p>
-                  )}
-                  <label className="job-file-title">
-                    Title (optional)
-                    <input
-                      type="text"
-                      form="start-job-form"
-                      aria-label={`Title for ${name}`}
-                      aria-describedby={existing !== undefined ? existingId : undefined}
-                      placeholder={existing !== undefined ? documentName(existing) : undefined}
-                      maxLength={500}
-                      value={row.title}
-                      disabled={sending || row.result !== null}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") event.preventDefault();
-                      }}
-                      onChange={(event) => {
-                        const title = event.currentTarget.value;
-                        setRows((current) =>
-                          current.map((item) => (item.id === row.id ? { ...item, title } : item)),
-                        );
-                      }}
-                    />
-                  </label>
-                  <FileStatus result={row.result} />
-                  {row.result === null && (
-                    <button
-                      type="button"
-                      className="job-file-remove"
-                      aria-label={`Remove ${name}`}
-                      disabled={sending}
-                      onClick={() => removeRow(row.id)}
-                      ref={(button) => {
-                        if (button === null) {
-                          removeButtons.current.delete(row.id);
-                        } else {
-                          removeButtons.current.set(row.id, button);
+          <>
+            <p id="start-title-help" className="job-drop-hint">
+              The title applies to every job of a PDF. Leave it blank to keep a stored PDF’s title
+              or use the filename.
+            </p>
+            <ul aria-label="Files" className="job-files">
+              {rows.map((row) => {
+                const name = rowName(row);
+                // Shown only before sending: once a new file is uploaded, the API has it too.
+                const existing = row.result === null ? storedDocument(row) : undefined;
+                const existingId = `job-file-existing-${row.id}`;
+                const size =
+                  row.source.kind === "file"
+                    ? row.source.file.size
+                    : row.source.document.size_bytes;
+                return (
+                  <li key={row.id} className="job-file">
+                    <span className="job-file-name">{name}</span>
+                    <span className="job-file-size">{formatFileSize(size)}</span>
+                    {existing !== undefined && (
+                      <p id={existingId} className="job-file-existing">
+                        Already in BioParser as “{documentName(existing)}”. A new title renames this
+                        PDF for all of its jobs.
+                      </p>
+                    )}
+                    <label className="job-file-title">
+                      Title (optional)
+                      <input
+                        type="text"
+                        form="start-job-form"
+                        aria-label={`Title for ${name}`}
+                        aria-describedby={
+                          existing !== undefined
+                            ? `${existingId} start-title-help`
+                            : "start-title-help"
                         }
-                      }}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+                        placeholder={existing !== undefined ? documentName(existing) : undefined}
+                        maxLength={500}
+                        value={row.title}
+                        disabled={sending || row.result !== null}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") event.preventDefault();
+                        }}
+                        onChange={(event) => {
+                          const title = event.currentTarget.value;
+                          setRows((current) =>
+                            current.map((item) => (item.id === row.id ? { ...item, title } : item)),
+                          );
+                        }}
+                      />
+                    </label>
+                    <FileStatus result={row.result} />
+                    {row.result === null && (
+                      <button
+                        type="button"
+                        className="job-file-remove"
+                        aria-label={`Remove ${name}`}
+                        disabled={sending}
+                        onClick={() => removeRow(row.id)}
+                        ref={(button) => {
+                          if (button === null) {
+                            removeButtons.current.delete(row.id);
+                          } else {
+                            removeButtons.current.set(row.id, button);
+                          }
+                        }}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
       </form>
       {/* Always on the page, so a screen reader announces the text when it appears. */}

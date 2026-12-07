@@ -5,7 +5,8 @@ module layout that implements it. The system context for these endpoints is in
 [architecture.md](architecture.md).
 
 Status: **draft** — document and job management routes (`POST /api/documents`,
-`GET /api/documents`, `GET /api/documents/{checksum}`, `GET /api/documents/{checksum}/file`,
+`GET /api/documents`, `GET /api/documents/{checksum}`, `PATCH /api/documents/{checksum}`,
+`GET /api/documents/{checksum}/file`,
 `POST /api/extractions`, `POST /api/documents/{checksum}/jobs`, `GET /api/documents/{checksum}/jobs`, `GET /api/jobs`,
 `GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
 `GET /api/jobs/{job_id}/artifacts/parser`, `GET /api/jobs/{job_id}/artifacts/extraction`, `GET /health`, `GET /ready`)
@@ -81,8 +82,9 @@ Submit a PDF.
 
 - **Request:** `multipart/form-data` with a single `file` part and an optional `title` field.
 - **Title:** leading and trailing whitespace is trimmed, control characters are removed,
-  and quotes are preserved. A title longer than 500 characters after cleaning returns
-  `422` with `{"detail": "Title must be at most 500 characters."}`. A non-empty title
+  and quotes are preserved. A title longer than 500 UTF-16 code units after cleaning (or
+  longer than 2000 raw characters) returns `422` with `title_too_long` (multipart `title`
+  parts over Starlette's 1 MiB form-field cap are rejected earlier with `400`). A non-empty title
   replaces the stored title when uploading an existing PDF; an omitted or blank title
   keeps it. The title belongs to the document and is shared by every job of that PDF.
 - **Accepted content type:** `application/pdf` only, checked against the `file`
@@ -94,7 +96,8 @@ Submit a PDF.
 - Submitting the same file twice creates two separate jobs. The PDF artifact is
   content-addressed by SHA-256 and reused by both jobs. The document row and the
   job row are inserted in one transaction. A checksum that already has a document
-  keeps that row, including its display name. A new document stores the sanitized
+  keeps that row, including its display name, except that a non-empty title replaces
+  the stored title. A new document stores the sanitized
   upload filename and the upload size.
 
 Title validation runs before the upload checks below.
@@ -126,7 +129,7 @@ with it.
 | 400 | the Content-Length header is not a valid non-negative integer |
 | 413 | the file exceeds BIOPARSER_MAX_UPLOAD_BYTES (default 20 MiB) |
 | 415 | content type is not `application/pdf` |
-| 422 | title exceeds 500 characters after cleaning |
+| 422 | title exceeds 500 UTF-16 code units after cleaning (`title_too_long`) |
 | 503 | artifact storage, the database, or the parse queue is unavailable |
 
 
@@ -134,8 +137,7 @@ with it.
 
 - Size-limit failures (`413`) use Starlette's plain-text body `Content Too Large`
   (same as `RequestBodyLimitMiddleware`).
-- Title length validation uses the string `detail` shown above. Other upload validation
-  failures respond with FastAPI's `detail` wrapper:
+- Upload and title validation failures respond with FastAPI's `detail` wrapper:
 
 ```json
 {
@@ -154,6 +156,7 @@ with it.
 | `invalid_pdf` | 400 | the body does not start with the `%PDF-` magic bytes |
 | `invalid_content_length`| 400 | Content-Length header is not a valid non-negative integer |
 | `unsupported_content_type` | 415 | content type is not `application/pdf` |
+| `title_too_long` | 422 | title exceeds 500 UTF-16 code units after cleaning |
 
 
 ### `POST /api/documents`
@@ -161,7 +164,7 @@ with it.
 Upload and store a PDF document without queueing a job.
 
 - **Request:** `multipart/form-data` with a single `file` part and an optional `title` field.
-- **Title:** the same cleaning, 500-character limit and re-upload rules as
+- **Title:** the same cleaning, 500 UTF-16 code-unit limit and re-upload rules as
   `POST /api/extractions` above. A non-empty title replaces the stored title;
   omitting it or sending a blank title keeps the existing title.
 - **Accepted content type:** `application/pdf` only.
@@ -180,7 +183,7 @@ Upload and store a PDF document without queueing a job.
 }
 ```
 
-**Failure:** `400` (`missing_file`, `empty_file`, `invalid_pdf`, `invalid_content_length`), `413` (`content_too_large`), `415` (`unsupported_content_type`), `422` (title exceeds 500 characters), `503` (`storage_unavailable`, `database_unavailable`).
+**Failure:** `400` (`missing_file`, `empty_file`, `invalid_pdf`, `invalid_content_length`), `413` (`content_too_large`), `415` (`unsupported_content_type`), `422` (`title_too_long`), `503` (`storage_unavailable`, `database_unavailable`).
 
 
 ### `GET /api/documents`
@@ -243,7 +246,7 @@ Set or clear the title shared by every job of a stored PDF. The filename is kept
 ```
 
 `title` is required. Set it to `null` or a blank string to clear it. Titles use the
-same cleaning and 500-character limit as uploads. Extra fields are rejected.
+same cleaning and 500 UTF-16 code-unit limit as uploads. Extra fields are rejected.
 
 **Success — `200 OK`:** the updated document metadata, with the same fields as
 `GET /api/documents/{checksum}`. `title` is `null` when cleared or never set.
@@ -255,7 +258,7 @@ Subsequent document reads and full job reads return the current title.
 |--------|------|
 | 401 | Missing or invalid API key (`unauthorized`) |
 | 404 | No document with that checksum (`document_not_found`) |
-| 422 | Invalid checksum, missing or invalid `title`, extra fields, or title exceeds 500 characters |
+| 422 | Invalid checksum (`invalid_checksum`), title exceeds 500 UTF-16 code units (`title_too_long`), or missing/invalid `title` or extra fields |
 | 503 | Database is unavailable (`database_unavailable`) |
 
 
@@ -662,7 +665,8 @@ Migrations stay on the sync psycopg driver.
   in order: `validate_content_length`, `require_file`, `validate_content_type`,
   `read_upload`, `validate_pdf_content`), persists the content-addressed PDF, then
   inserts the document row and the job in one Postgres transaction. A checksum that
-  already has a document keeps that row. The 202 body is `AcceptedJobResponse`
+  already has a document keeps that row, except that a non-empty title replaces the
+  stored title. The 202 body is `AcceptedJobResponse`
   (`job_id` and `status`). `POST /api/documents/{checksum}/jobs` returns the same
   body. The enqueue of a `ParseJobMessage` is outside that transaction. A failed
   enqueue marks that job `failed` in a later transaction.

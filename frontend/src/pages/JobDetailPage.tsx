@@ -185,7 +185,11 @@ function JobStatus({
         </dl>
         {isFinished(job.status) ? (
           // key: another job's page starts with the question closed and no delete of its own.
-          <DeleteJob key={job.job_id} jobId={job.job_id} displayName={job.display_name} />
+          <DeleteJob
+            key={job.job_id}
+            jobId={job.job_id}
+            displayName={job.title || job.display_name}
+          />
         ) : (
           <CancelJob key={job.job_id} jobId={job.job_id} onFinishedFirst={setFinishedFirst} />
         )}

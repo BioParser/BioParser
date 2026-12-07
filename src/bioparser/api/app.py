@@ -70,6 +70,7 @@ from .errors import (
     MISSING_FILE,
     QUEUE_UNAVAILABLE,
     STORAGE_UNAVAILABLE,
+    TITLE_TOO_LONG,
     UNAUTHORIZED,
     UNSUPPORTED_CONTENT_TYPE,
     error_response,
@@ -375,6 +376,7 @@ async def _stored_artifact(request: Request, job: JobState, ref: str | None, kin
         401: error_response(UNAUTHORIZED),
         413: error_response(CONTENT_TOO_LARGE),
         415: error_response(UNSUPPORTED_CONTENT_TYPE),
+        422: error_response(TITLE_TOO_LONG),
         500: error_response(JOB_STATE_UNREADABLE),
         503: error_response(STORAGE_UNAVAILABLE, DATABASE_UNAVAILABLE, QUEUE_UNAVAILABLE),
     },
@@ -387,7 +389,8 @@ async def upload_document_and_submit_job(
     """Store the PDF and queue a job.
 
     The document row and the job row are inserted in one transaction. A checksum
-    that already has a document keeps that row. The request does not parse or extract.
+    that already has a document keeps that row, except that a non-empty title
+    replaces the stored title. The request does not parse or extract.
     """
     title = sanitize_title(title)
     file, pdf_bytes = await _validated_upload(request, file)
@@ -441,6 +444,7 @@ async def upload_document_and_submit_job(
         401: error_response(UNAUTHORIZED),
         413: error_response(CONTENT_TOO_LARGE),
         415: error_response(UNSUPPORTED_CONTENT_TYPE),
+        422: error_response(TITLE_TOO_LONG),
         503: error_response(STORAGE_UNAVAILABLE, DATABASE_UNAVAILABLE),
     },
 )
@@ -521,7 +525,7 @@ async def get_document(request: Request, checksum: str) -> DocumentMetadataRespo
     responses={
         401: error_response(UNAUTHORIZED),
         404: error_response(DOCUMENT_NOT_FOUND),
-        422: error_response(INVALID_CHECKSUM),
+        422: error_response(INVALID_CHECKSUM, TITLE_TOO_LONG),
         503: error_response(DATABASE_UNAVAILABLE),
     },
 )

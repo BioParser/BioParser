@@ -3,7 +3,7 @@ from __future__ import annotations
 import unicodedata
 import urllib.parse
 
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 
 from . import config
 from .errors import (
@@ -12,6 +12,7 @@ from .errors import (
     INVALID_CONTENT_LENGTH,
     INVALID_PDF,
     MISSING_FILE,
+    TITLE_TOO_LONG,
     UNSUPPORTED_CONTENT_TYPE,
     http_error,
 )
@@ -19,6 +20,10 @@ from .errors import (
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB
 _PDF_MAGIC = b"%PDF-"
 _MAX_DISPLAY_NAME_LENGTH = 255
+# Matched to HTML input maxLength (UTF-16 code units) so client and server agree on non-BMP titles.
+MAX_TITLE_UTF16_UNITS = 500
+# Hard cap on raw title input before character scanning to prevent event-loop stalls on huge bodies.
+MAX_RAW_TITLE_LENGTH = 2000
 
 # Room for the multipart boundary, part headers and a long file name. The file bytes
 # themselves are still held to max_upload_bytes exactly, in read_upload().
@@ -110,6 +115,9 @@ def sanitize_title(title: str | None) -> str | None:
     if title is None:
         return None
 
+    if len(title) > MAX_RAW_TITLE_LENGTH:
+        raise http_error(422, TITLE_TOO_LONG)
+
     kept = "".join(
         char for char in title if char.isspace() or not unicodedata.category(char).startswith("C")
     )
@@ -118,10 +126,7 @@ def sanitize_title(title: str | None) -> str | None:
     if not cleaned:
         return None
 
-    if len(cleaned) > 500:
-        raise HTTPException(
-            status_code=422,
-            detail="Title must be at most 500 characters.",
-        )
+    if len(cleaned.encode("utf-16-le")) // 2 > MAX_TITLE_UTF16_UNITS:
+        raise http_error(422, TITLE_TOO_LONG)
 
     return cleaned

@@ -3,9 +3,11 @@ import hashlib
 import json
 import logging
 import tempfile
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
 from uuid import UUID
 
@@ -1390,3 +1392,71 @@ def test_giving_up_on_a_cancelled_job_does_not_mark_it_failed() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "cancelled"
     assert jobs.state.error_code is None
+
+
+def test_worker_shutdown_requeues_in_flight_parse_without_marking_it_failed() -> None:
+    jobs = StubJobs(_queued())
+    storage = _storage()
+    started = Event()
+    cancelled = Event()
+    woken: list[UUID] = []
+
+    class _SlowParser(RecordingParser):
+        async def parse(self, path: Path) -> ParserArtifact:
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return await super().parse(path)
+
+    async def enqueue(job_id: UUID) -> None:
+        woken.append(job_id)
+
+    broker = StubBroker(fail_fast_default=False)
+    try:
+        queue = DramatiqJobConsumer(
+            name="parse",
+            model=ParseJobMessage,
+            broker=broker,
+            max_retries=0,
+            worker_timeout_ms=50,
+            shutdown_grace_s=0.1,
+        )
+        submitter = DramatiqJobSubmitter(name="parse", broker=broker)
+        asyncio.run(submitter.submit(_message()))
+
+        stop = Event()
+
+        def stop_once_started() -> None:
+            started.wait(5)
+            stop.set()
+
+        threading.Thread(target=stop_once_started, daemon=True).start()
+        queue.consume(
+            _handler(jobs, storage, _SlowParser(_artifact()), enqueue=enqueue, max_claims=1),
+            stop=stop,
+        )
+
+        assert cancelled.is_set()
+        assert woken == []
+        assert jobs.state is not None
+        assert jobs.state.status == "parsing"
+        assert jobs.state.parsing_claims == 0
+        assert jobs.state.error_code is None
+
+        # A replacement worker picks up the requeued message and completes the parse
+        # even with max_claims=1 because graceful shutdown released the claim.
+        queue.consume(
+            _handler(jobs, storage, RecordingParser(_artifact()), enqueue=enqueue, max_claims=1),
+            until_empty=True,
+        )
+        final_state = jobs.state
+        assert final_state is not None
+        assert final_state.status == "parsed"
+        assert final_state.parsing_claims == 1
+        assert woken == [JOB_ID]
+    finally:
+        broker.flush_all()
+        broker.close()

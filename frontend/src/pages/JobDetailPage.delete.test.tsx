@@ -161,6 +161,18 @@ describe("Deleting a job", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it("shows the document title in the dashboard message when the job has a title", async () => {
+    const titled = { ...job("done"), title: "Darwin's finches" };
+    stubApi(titled, () => new Response(null, { status: 204 }));
+    const { router } = renderPage(titled, [titled]);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
+
+    expect(await screen.findByText("Deleted the job for Darwin's finches.")).toBeDefined();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
   it("stays on the job when the API refuses", async () => {
     stubApi(job("done"), () => errorBody(409, "job_not_finished"));
     const { router } = renderPage(job("done"));

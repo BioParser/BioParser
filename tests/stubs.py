@@ -464,6 +464,27 @@ class StubJobs:
         self.states[str(job_id)] = claimed
         return "claimed"
 
+    async def release_claim(
+        self,
+        connection: object,
+        job_id: object,
+        *,
+        status: JobStatus,
+    ) -> bool:
+        self.events.append("job_state.release_claim")
+        state = self.states.get(str(job_id))
+        if state is None or state.status != status:
+            return False
+        if status == "parsing":
+            if state.parsing_claims <= 0:
+                return False
+            self.states[str(job_id)] = state.with_changes(parsing_claims=state.parsing_claims - 1)
+            return True
+        if state.extracting_claims <= 0:
+            return False
+        self.states[str(job_id)] = state.with_changes(extracting_claims=state.extracting_claims - 1)
+        return True
+
     async def record_waiting(
         self,
         connection: object,
@@ -684,6 +705,14 @@ def bind_jobs(monkeypatch: Any) -> None:
             connection, job_id, waiting_for, from_statuses=from_statuses
         )
 
+    async def release_claim(
+        connection: object,
+        job_id: object,
+        *,
+        status: JobStatus,
+    ) -> bool:
+        return await tables[-1].release_claim(connection, job_id, status=status)
+
     async def clear_waiting(
         connection: object,
         job_id: object,
@@ -787,6 +816,7 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(job_queries, "get", get)
     monkeypatch.setattr(job_queries, "create", create)
     monkeypatch.setattr(job_queries, "claim", claim)
+    monkeypatch.setattr(job_queries, "release_claim", release_claim)
     monkeypatch.setattr(job_queries, "record_waiting", record_waiting)
     monkeypatch.setattr(job_queries, "clear_waiting", clear_waiting)
     monkeypatch.setattr(job_queries, "record_parsed", record_parsed)

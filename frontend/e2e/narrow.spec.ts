@@ -117,7 +117,8 @@ test("a failed job", async ({ page }) => {
 
 test("editing a document title", async ({ page }) => {
   await withApiKey(page);
-  await page.goto(`/ui/jobs/${IDS.queued}`);
+  // Use a finished job (which does not poll) so the test exercises the cache update itself.
+  await page.goto(`/ui/jobs/${IDS.done}`);
   await page.getByRole("button", { name: "Edit title" }).click();
   const input = page.getByRole("textbox", { name: "Title", exact: true });
   await expect(input).toBeFocused();
@@ -131,7 +132,9 @@ test("editing a document title", async ({ page }) => {
   await page.getByRole("button", { name: "Edit title" }).click();
   await input.fill("");
   await input.press("Enter");
-  await expect(page.getByRole("heading", { name: "queued.pdf", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "done, table cells.pdf", exact: true }),
+  ).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
