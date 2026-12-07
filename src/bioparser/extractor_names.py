@@ -18,5 +18,13 @@ DEFAULT_EXTRACTOR_NAME: Final = "default"
 
 # Bump the version when the extractor's output changes. A new version gets a new
 # extraction path, so results from the old version are not reused.
+<<<<<<< HEAD
 EXTRACTOR_VERSIONS: Mapping[str, str] = MappingProxyType({DEFAULT_EXTRACTOR_NAME: "5"})
 EXTRACTORS = tuple(EXTRACTOR_VERSIONS)
+=======
+EXTRACTOR_VERSIONS: Mapping[str, str] = MappingProxyType({DEFAULT_EXTRACTOR_NAME: "4"})
+EXTRACTORS = tuple(EXTRACTOR_VERSIONS)
+# Retired backends stay readable on stored jobs. New jobs and get_extractor accept only EXTRACTORS.
+REMOVED_EXTRACTOR_NAMES: Final = ("mendel",)
+STORED_EXTRACTOR_NAMES: Final = EXTRACTORS + REMOVED_EXTRACTOR_NAMES
+>>>>>>> f9f92791 (Keep stored mendel extractor jobs readable)
