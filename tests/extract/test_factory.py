@@ -17,10 +17,10 @@ def _parsed_job() -> JobState:
     return JobState(
         job_id=UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34"),
         status="parsed",
-        parser="default",
+        parser="mineru",
         extractor=DEFAULT_EXTRACTOR_NAME,
         document_checksum="a" * 64,
-        parse_result_ref="pdf/" + ("a" * 64) + "/parsed/default/3",
+        parse_result_ref="pdf/" + ("a" * 64) + "/parsed/mineru/7/standard",
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
     )
 

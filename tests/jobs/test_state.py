@@ -17,7 +17,7 @@ def _queued(**overrides: object) -> JobState:
     fields: dict[str, object] = {
         "job_id": "3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34",
         "status": "queued",
-        "parser": "default",
+        "parser": "mineru",
         "extractor": "default",
         "document_checksum": CHECKSUM,
         "created_at": CREATED_AT,
@@ -432,6 +432,16 @@ def test_stored_uuid_refs_stay_readable() -> None:
 
 def test_parser_name_is_stored_as_given() -> None:
     assert _queued(parser="mineru").parser == "mineru"
+
+
+def test_job_state_loads_retired_default_parser() -> None:
+    state = _queued(
+        parser="default",
+        status="done",
+        parse_result_ref=RESULT_REF,
+        extract_result_ref=EXTRACT_REF,
+    )
+    assert state.parser == "default"
 
 
 def test_unknown_parser_is_rejected() -> None:

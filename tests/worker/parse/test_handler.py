@@ -12,7 +12,8 @@ from uuid import UUID
 import pytest
 from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware.time_limit import TimeLimit
-from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs, failed_task, fake_mineru
+from fake_mineru_http import failed_task, fake_mineru
+from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs
 
 from bioparser.artifact_paths import (
     ARTIFACT_PATH_MAX_SEGMENT_LENGTH,
@@ -54,7 +55,7 @@ from bioparser.worker.parse.handler import ParseJobHandler
 JOB_ID = UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34")
 PDF_BYTES = b"%PDF-1.4"
 PDF_CHECKSUM = hashlib.sha256(PDF_BYTES).hexdigest()
-RESULT_PATH = parse_result_path(PDF_CHECKSUM, ["default", PARSER_VERSIONS["default"]])
+RESULT_PATH = parse_result_path(PDF_CHECKSUM, ["mineru", PARSER_VERSIONS["mineru"], "standard"])
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -96,7 +97,7 @@ class RecordingParser:
             return self._segments(job)
         if self._segments is not None:
             return list(self._segments)
-        return [job.parser, PARSER_VERSIONS[job.parser]]
+        return [job.parser, PARSER_VERSIONS[job.parser], "standard"]
 
     async def parse(self, path: Path) -> ParserArtifact:
         self.paths.append(path.read_bytes())
@@ -109,7 +110,7 @@ def _artifact() -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum="a" * 64,
-        parser=ParserInfo(name="default", version="1", configuration={}),
+        parser=ParserInfo(name="mineru", version="1", configuration={}),
         pages=[
             Page(
                 page_number=1,
@@ -133,7 +134,7 @@ def _queued() -> JobState:
     return JobState(
         job_id=JOB_ID,
         status="queued",
-        parser="default",
+        parser="mineru",
         extractor="default",
         document_checksum=PDF_CHECKSUM,
         created_at=CREATED_AT,
@@ -158,7 +159,7 @@ def _handler(
     enqueue: Callable[[UUID], Awaitable[None]] | None = None,
 ) -> ParseJobHandler:
     def _factory(name: str) -> PdfParser:
-        if name != "default":
+        if name != "mineru":
             raise ParserBackendUnavailableError(name)
         return parser
 
@@ -350,24 +351,6 @@ def test_missing_input_fails_without_retry() -> None:
     assert jobs.state is not None
     assert jobs.state.error_code == "internal_error"
     assert parser.paths == []
-
-
-def test_parser_without_a_version_is_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("bioparser.parser.backend.default.parser.PARSER_VERSIONS", {})
-    jobs = StubJobs(_queued())
-    parser = get_parser("default")
-    handler = _handler(
-        jobs,
-        _storage(),
-        RecordingParser(_artifact()),
-        factory=lambda _name: parser,
-    )
-    asyncio.run(handler.handle(_message()))
-    asyncio.run(handler.aclose())
-
-    assert jobs.state is not None
-    assert jobs.state.status == "failed"
-    assert jobs.state.error_code == "internal_error"
 
 
 def test_parser_returning_empty_segments_is_internal_error() -> None:
@@ -728,9 +711,13 @@ def test_the_retry_error_stands_when_the_wait_cannot_be_cleared() -> None:
 
 
 def test_unavailable_parser_fails_without_retry() -> None:
-    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    jobs = StubJobs(_queued())
+
+    def broken(_name: str) -> PdfParser:
+        raise ParserBackendUnavailableError("nope")
+
     parser = RecordingParser(_artifact())
-    handler = _handler(jobs, _storage(), parser)
+    handler = _handler(jobs, _storage(), parser, factory=broken)
     asyncio.run(handler.handle(_message()))
     asyncio.run(handler.aclose())
 
@@ -783,7 +770,7 @@ def test_parser_timeout_fails_with_timeout_without_retry(error: BaseException) -
 
     class _SlowParser:
         def artifact_path_segments(self, job: JobState) -> list[str]:
-            return ["default", "1"]
+            return ["mineru", "1"]
 
         async def parse(self, path: Path) -> ParserArtifact:
             raise error
@@ -806,7 +793,7 @@ def test_a_cancelled_stage_clears_the_request_before_recording_timeout() -> None
 
     class _HangingParser:
         def artifact_path_segments(self, job: JobState) -> list[str]:
-            return ["default", "1"]
+            return ["mineru", "1"]
 
         async def parse(self, path: Path) -> ParserArtifact:
             started.set()
@@ -983,7 +970,7 @@ def test_records_logged_while_a_job_runs_carry_its_job_id(
 ) -> None:
     class _LoggingParser:
         def artifact_path_segments(self, job: JobState) -> list[str]:
-            return ["default", "1"]
+            return ["mineru", "1"]
 
         async def parse(self, path: Path) -> ParserArtifact:
             logging.getLogger("bioparser.parser.test").info("parsing")
@@ -1116,7 +1103,7 @@ def test_queue_time_limit_fails_the_job_as_timeout_without_retry() -> None:
         calls = 0
 
         def artifact_path_segments(self, job: JobState) -> list[str]:
-            return ["default", "1"]
+            return ["mineru", "1"]
 
         async def parse(self, path: Path) -> ParserArtifact:
             _HangingParser.calls += 1
@@ -1247,10 +1234,10 @@ def test_short_illegal_parser_configuration_is_internal_error() -> None:
 
 def test_job_scoped_parser_segments_avoid_reusing_previous_job_artifact() -> None:
     storage = _storage()
-    default_version = PARSER_VERSIONS["default"]
+    mineru_version = PARSER_VERSIONS["mineru"]
     parser = RecordingParser(
         _artifact(),
-        segments=lambda job: ["default", default_version, str(job.job_id)],
+        segments=lambda job: ["mineru", mineru_version, "standard", str(job.job_id)],
     )
     first = StubJobs(_queued())
     handler = _handler(first, storage, parser)
@@ -1266,10 +1253,10 @@ def test_job_scoped_parser_segments_avoid_reusing_previous_job_artifact() -> Non
     assert len(parser.paths) == 2
     assert first.state is not None and second.state is not None
     assert first.state.parse_result_ref == parse_result_path(
-        PDF_CHECKSUM, ["default", default_version, str(JOB_ID)]
+        PDF_CHECKSUM, ["mineru", mineru_version, "standard", str(JOB_ID)]
     )
     assert second.state.parse_result_ref == parse_result_path(
-        PDF_CHECKSUM, ["default", default_version, str(other_id)]
+        PDF_CHECKSUM, ["mineru", mineru_version, "standard", str(other_id)]
     )
 
 

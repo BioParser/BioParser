@@ -19,21 +19,6 @@ import {
 } from "../upload/checkPdf";
 import { sha256Hex } from "../upload/sha256";
 
-// The parsers a curator can choose from, with a label and a line on when to choose each
-// (docs/parser.md). The keys come from the API's schema (ParserName in
-// src/bioparser/parser_names.py), so tsc fails when a name is added, removed or renamed there
-// and not here.
-type ParserName = CreateJobRequest["parser"];
-const PARSER_CHOICES: Record<ParserName, { label: string; hint: string }> = {
-  default: { label: "Default", hint: "Reads the text of a digital PDF. Fast." },
-  mineru: { label: "MinerU", hint: "Also reads layout, with OCR for scanned pages. Slower." },
-};
-// Object.entries types its keys as string; they are exactly the ParserName keys above.
-const PARSERS = Object.entries(PARSER_CHOICES) as [
-  ParserName,
-  (typeof PARSER_CHOICES)[ParserName],
-][];
-
 // The extractors a curator can choose from. The keys come from the API's schema
 // (ExtractorName in src/bioparser/extractor_names.py), so tsc fails when a name is added,
 // removed or renamed there and not here. Choosing traits is #32.
@@ -115,7 +100,6 @@ function fileCount(count: number): string {
 
 export function StartJobPage() {
   const [rows, setRows] = useState<Row[]>([]);
-  const [parser, setParser] = useState<ParserName>("default");
   const [extractor, setExtractor] = useState<ExtractorName>("default");
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -384,7 +368,6 @@ export function StartJobPage() {
         const result = await processRow(
           row.source,
           row.title,
-          parser,
           extractor,
           maxBytes,
           remember,
@@ -479,27 +462,6 @@ export function StartJobPage() {
           <p className="job-notice" aria-live="polite">
             {notice}
           </p>
-          <fieldset className="job-parsers">
-            <legend>Parser</legend>
-            {PARSERS.map(([name, { label, hint }]) => (
-              <div key={name} className="job-parser">
-                <label>
-                  <input
-                    type="radio"
-                    name="parser"
-                    value={name}
-                    checked={parser === name}
-                    aria-describedby={`parser-hint-${name}`}
-                    onChange={() => setParser(name)}
-                  />{" "}
-                  {label}
-                </label>
-                <p id={`parser-hint-${name}`} className="job-parser-hint">
-                  {hint}
-                </p>
-              </div>
-            ))}
-          </fieldset>
           <fieldset className="job-parsers">
             <legend>Extractor</legend>
             {EXTRACTORS.map(([name, label]) => (
@@ -631,7 +593,6 @@ function FileStatus({ result }: { result: FileResult | null }) {
 async function processRow(
   source: Source,
   title: string,
-  parser: ParserName,
   extractor: ExtractorName,
   maxBytes: number,
   remember: (document: DocumentMetadataResponse) => void,
@@ -655,7 +616,7 @@ async function processRow(
         remember(await updateDocumentTitle(checksum, title, signal));
       }
     }
-    const job = await startDocumentJob(checksum, { parser, extractor }, signal);
+    const job = await startDocumentJob(checksum, { parser: "mineru", extractor }, signal);
     return { state: "started", jobId: job.job_id };
   } catch (error) {
     const status = error instanceof ApiError ? error.status : undefined;

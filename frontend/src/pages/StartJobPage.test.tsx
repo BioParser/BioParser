@@ -253,18 +253,17 @@ describe("StartJobPage", () => {
     expect(router.state.location.pathname).toBe("/jobs/job-a.pdf");
   });
 
-  it("sends the chosen parser and extractor", async () => {
+  it("sends mineru parser and the chosen extractor", async () => {
     const fetchMock = stubApi();
     renderPage();
-    fireEvent.click(within(screen.getByRole("group", { name: "Parser" })).getByLabelText("MinerU"));
     chooseFiles(pdf("a.pdf"));
     fireEvent.change(screen.getByRole("textbox", { name: "Title for a.pdf" }), {
-      target: { value: "Paper on MinerU" },
+      target: { value: "Sample paper" },
     });
     await startJobs();
     const uploadCall = fetchMock.mock.calls.find(isUpload);
     const body = uploadCall?.[1]?.body;
-    expect(body instanceof FormData ? body.get("title") : undefined).toBe("Paper on MinerU");
+    expect(body instanceof FormData ? body.get("title") : undefined).toBe("Sample paper");
     const startCall = fetchMock.mock.calls.find(([path]) => String(path).endsWith("/jobs"));
     expect(JSON.parse(String(startCall?.[1]?.body))).toEqual({
       parser: "mineru",
@@ -272,15 +271,8 @@ describe("StartJobPage", () => {
     });
   });
 
-  it("uses the Default parser and extractor unless another is chosen", () => {
+  it("uses the Default extractor unless another is chosen", () => {
     renderPage();
-    expect(
-      (
-        within(screen.getByRole("group", { name: "Parser" })).getByLabelText(
-          "Default",
-        ) as HTMLInputElement
-      ).checked,
-    ).toBe(true);
     expect(
       (
         within(screen.getByRole("group", { name: "Extractor" })).getByLabelText(
@@ -288,18 +280,7 @@ describe("StartJobPage", () => {
         ) as HTMLInputElement
       ).checked,
     ).toBe(true);
-  });
-
-  it("says when to choose each parser", () => {
-    renderPage();
-    const parsers = within(screen.getByRole("group", { name: "Parser" }));
-    expect(parsers.getByLabelText("Default").getAttribute("aria-describedby")).toBe(
-      "parser-hint-default",
-    );
-    expect(document.getElementById("parser-hint-mineru")?.textContent).toContain("OCR");
-    expect(parsers.getAllByRole("radio").map((radio) => (radio as HTMLInputElement).value)).toEqual(
-      ["default", "mineru"],
-    );
+    expect(screen.queryByRole("group", { name: "Parser" })).toBeNull();
   });
 
   it("shows each file's size in the list", () => {

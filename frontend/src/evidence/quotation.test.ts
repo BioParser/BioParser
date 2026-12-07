@@ -14,7 +14,7 @@ const BOX = { x0: 0.1, y0: 0.2, x1: 0.9, y1: 0.3 };
 const PARSER: ParserArtifact = {
   schema_version: "2",
   checksum: "abc",
-  parser: { name: "default", version: "1", configuration: {} },
+  parser: { name: "mineru", version: "1", configuration: {} },
   problems: [],
   pages: [
     {
@@ -387,7 +387,7 @@ const NON_BMP = "\u{1d440} = 12.5 kg";
 const GLYPHS = indexTextBlocks({
   schema_version: "2",
   checksum: "abc",
-  parser: { name: "default", version: "2", configuration: {} },
+  parser: { name: "mineru", version: "2", configuration: {} },
   pages: [
     {
       page_number: 1,

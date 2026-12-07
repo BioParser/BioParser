@@ -130,7 +130,7 @@ services:
         target: bioparser_database_password
     volumes:
       - artifacts:/data
-    # MinerU runs in its own service. The default backend (pdfplumber) frees each page
+    # MinerU runs in its own service. The parse worker sends jobs to mineru and frees each page
     # after reading it: 316 MiB peak on a 150-page, 15 MiB PDF (1.5 GiB without that).
     mem_limit: 2g
     memswap_limit: 2g

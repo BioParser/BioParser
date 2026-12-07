@@ -159,11 +159,8 @@ export function DashboardPage() {
               Parser
               <select value={parser} onChange={(event) => filter("parser", event.target.value)}>
                 <option value="">All parsers</option>
-                <option value="default">Default</option>
                 <option value="mineru">MinerU</option>
-                {parser && !["default", "mineru"].includes(parser) && (
-                  <option value={parser}>{parser}</option>
-                )}
+                {parser && parser !== "mineru" && <option value={parser}>{parser}</option>}
               </select>
             </label>
           </div>
