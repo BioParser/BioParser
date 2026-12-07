@@ -996,8 +996,10 @@ async def test_a_write_does_not_require_a_valid_job_state(database: str) -> None
 
     async with db_engine.transaction() as connection:
         assert await job_queries.record_parsed(connection, job_id, str(uuid.uuid4()))
-    with pytest.raises(CorruptJobStateError):
-        await _get(job_id)
+    stored = await _get(job_id)
+    assert stored is not None
+    assert stored.parser == "default"
+    assert stored.status == "parsed"
 
 
 @pytest.mark.integration
