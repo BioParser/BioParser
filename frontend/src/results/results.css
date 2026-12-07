@@ -425,7 +425,7 @@
 }
 
 /* A narrow results pane: each row is a small card, so nothing hides off to the right.
-   Trait and value on the first line, taxon and warning on the second. */
+   Trait and value on the first line; taxon on the first row, value and flags/notices on the second. */
 @container (max-width: 46rem) {
   .insp-left .results-table thead {
     position: absolute;
@@ -560,7 +560,7 @@
     justify-self: end;
   }
 
-  .insp-left .results-table td:nth-child(6):not(:has(.results-flag)) {
+  .insp-left .results-table td:nth-child(6):has(.results-empty) {
     display: none;
   }
 }
