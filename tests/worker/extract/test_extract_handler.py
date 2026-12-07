@@ -731,7 +731,7 @@ def test_two_mineru_tiers_get_two_extractions() -> None:
 
 
 def test_worker_runs_the_extractor_named_on_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("bioparser.jobs.state.EXTRACTORS", ("default", "other"))
+    monkeypatch.setattr("bioparser.jobs.state.STORED_EXTRACTOR_NAMES", ("default", "other"))
     monkeypatch.setattr(
         "bioparser.worker.extract.handler.EXTRACTOR_VERSIONS",
         {"other": "4"},

@@ -27,7 +27,7 @@ from bioparser.db.engine import (
     sync_database_url,
 )
 from bioparser.db.migrate import upgrade
-from bioparser.jobs import CorruptJobStateError, JobState, JobStatus
+from bioparser.jobs import JOB_STATE_SCHEMA_VERSION, CorruptJobStateError, JobState, JobStatus
 
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 CHECKSUM = "ab" * 32
@@ -988,7 +988,7 @@ async def test_a_write_does_not_require_a_valid_job_state(database: str) -> None
             text(
                 "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
                 "document_checksum) "
-                "VALUES (:job_id, 1, 'parsing', 'default', 'default', :checksum)"
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'parsing', 'default', 'default', :checksum)"
             ),
             {"job_id": job_id, "checksum": CHECKSUM},
         )
@@ -1069,7 +1069,7 @@ async def test_list_jobs_loads_a_retired_mendel_extractor(database: str) -> None
             text(
                 "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
                 "document_checksum, parse_result_ref, extract_result_ref) "
-                "VALUES (:job_id, 1, 'done', 'default', 'mendel', :checksum, :parse_ref, :extract_ref)"
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'done', 'default', 'mendel', :checksum, :parse_ref, :extract_ref)"
             ),
             {
                 "job_id": mendel_id,
@@ -1105,7 +1105,7 @@ async def test_corrupt_stored_state_raises(database: str) -> None:
             text(
                 "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
                 "document_checksum) "
-                "VALUES (:job_id, 1, 'queued', 'default', 'unknown-extractor', :checksum)"
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'queued', 'default', 'unknown-extractor', :checksum)"
             ),
             {"job_id": job_id, "checksum": CHECKSUM},
         )
