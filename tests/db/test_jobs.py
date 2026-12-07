@@ -27,7 +27,7 @@ from bioparser.db.engine import (
     sync_database_url,
 )
 from bioparser.db.migrate import upgrade
-from bioparser.jobs import CorruptJobStateError, JobState, JobStatus
+from bioparser.jobs import JOB_STATE_SCHEMA_VERSION, CorruptJobStateError, JobState, JobStatus
 
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 CHECKSUM = "ab" * 32
@@ -1057,6 +1057,39 @@ async def test_concurrent_jobs_remain_independent(database: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.anyio
+async def test_list_jobs_loads_a_retired_mendel_extractor(database: str) -> None:
+    mendel_id = uuid.uuid4()
+    current_id = uuid.uuid4()
+    await _create(_queued(current_id))
+    parse_ref = str(uuid.uuid4())
+    extract_ref = str(uuid.uuid4())
+    engine = create_engine(sync_database_url(database))
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
+                "document_checksum, parse_result_ref, extract_result_ref) "
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'done', 'default', 'mendel', :checksum, :parse_ref, :extract_ref)"
+            ),
+            {
+                "job_id": mendel_id,
+                "checksum": CHECKSUM,
+                "parse_ref": parse_ref,
+                "extract_ref": extract_ref,
+            },
+        )
+    engine.dispose()
+
+    async with db_engine.transaction() as connection:
+        listed = await job_queries.list_jobs(connection)
+    by_id = {state.job_id: state for state, _, _ in listed}
+    assert current_id in by_id
+    assert mendel_id in by_id
+    assert by_id[mendel_id].extractor == "mendel"
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
 async def test_corrupt_stored_state_raises(database: str) -> None:
     job_id = uuid.uuid4()
     engine = create_engine(sync_database_url(database))
@@ -1072,7 +1105,7 @@ async def test_corrupt_stored_state_raises(database: str) -> None:
             text(
                 "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
                 "document_checksum) "
-                "VALUES (:job_id, 1, 'queued', 'default', 'default', :checksum)"
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'queued', 'default', 'unknown-extractor', :checksum)"
             ),
             {"job_id": job_id, "checksum": CHECKSUM},
         )

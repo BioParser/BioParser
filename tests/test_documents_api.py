@@ -602,6 +602,21 @@ def test_submit_document_job_invalid_backend(
     assert res.status_code == 422
 
 
+def test_submit_document_job_invalid_extractor(
+    client: TestClient,
+) -> None:
+    client.post(
+        "/api/documents",
+        files={"file": ("paper.pdf", MINIMAL_PDF, "application/pdf")},
+    )
+
+    res = client.post(
+        f"/api/documents/{MINIMAL_PDF_HASH}/jobs",
+        json={"extractor": "mendel"},
+    )
+    assert res.status_code == 422
+
+
 def test_submit_document_job_queue_error_marks_failed(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],

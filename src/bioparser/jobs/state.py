@@ -13,7 +13,7 @@ from pydantic import (
 )
 
 from bioparser.artifact_paths import ArtifactPath
-from bioparser.extractor_names import EXTRACTORS
+from bioparser.extractor_names import STORED_EXTRACTOR_NAMES
 from bioparser.hashing import Sha256Hex
 from bioparser.parser_names import PARSER_BACKENDS
 
@@ -143,8 +143,8 @@ class JobState(BaseModel):
     @field_validator("extractor")
     @classmethod
     def known_extractor(cls, value: str) -> str:
-        if value not in EXTRACTORS:
-            raise ValueError(f"must be one of: {', '.join(EXTRACTORS)}")
+        if value not in STORED_EXTRACTOR_NAMES:
+            raise ValueError(f"must be one of: {', '.join(STORED_EXTRACTOR_NAMES)}")
         return value
 
     @model_validator(mode="after")

@@ -364,6 +364,16 @@ def test_job_state_rejects_an_unknown_extractor() -> None:
         _queued(extractor="other")
 
 
+def test_job_state_loads_retired_mendel_extractor() -> None:
+    state = _queued(
+        extractor="mendel",
+        status="done",
+        parse_result_ref=RESULT_REF,
+        extract_result_ref=EXTRACT_REF,
+    )
+    assert state.extractor == "mendel"
+
+
 def test_job_state_rejects_unknown_field() -> None:
     with pytest.raises(ValidationError):
         _queued(unexpected_field="surprise")

@@ -38,7 +38,7 @@ const PARSERS = Object.entries(PARSER_CHOICES) as [
 // (ExtractorName in src/bioparser/extractor_names.py), so tsc fails when a name is added,
 // removed or renamed there and not here. Choosing traits is #32.
 type ExtractorName = CreateJobRequest["extractor"];
-const EXTRACTOR_LABELS: Record<ExtractorName, string> = { default: "Default", mendel: "Mendel" };
+const EXTRACTOR_LABELS: Record<ExtractorName, string> = { default: "Default" };
 const EXTRACTORS = Object.entries(EXTRACTOR_LABELS) as [ExtractorName, string][];
 
 // The most files that can wait in the list to be sent. The API has no such limit: this only

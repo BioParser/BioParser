@@ -148,6 +148,20 @@ function badJson(response: ServerResponse) {
   send(response, 400, body);
 }
 
+function invalidExtractor(response: ServerResponse, extractor: string) {
+  const body: Schemas["HTTPValidationError"] = {
+    detail: [
+      {
+        loc: ["body", "extractor"],
+        msg: "Input should be 'default'",
+        type: "literal_error",
+        input: extractor,
+      },
+    ],
+  };
+  send(response, 422, body);
+}
+
 function formParts(
   body: Buffer,
   boundary: string,
@@ -267,7 +281,11 @@ const ROUTES: Route[] = [
       void readBody(request).then((body) => {
         let parser: MockJob["parser"] = "mineru";
         try {
-          const parsed = jsonBody(body) as { parser?: string };
+          const parsed = jsonBody(body) as { parser?: string; extractor?: string };
+          if (parsed.extractor !== undefined && parsed.extractor !== "default") {
+            invalidExtractor(response, parsed.extractor);
+            return;
+          }
           if (parsed.parser === "default" || parsed.parser === "mineru") {
             parser = parsed.parser;
           }

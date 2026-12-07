@@ -482,9 +482,9 @@ export interface components {
              * Extractor
              * @description Extractor backend name
              * @default default
-             * @enum {string}
+             * @constant
              */
-            extractor: "default" | "mendel";
+            extractor: "default";
         };
         /**
          * DocumentMetadataResponse
