@@ -15,7 +15,7 @@ from pydantic import (
 from bioparser.artifact_paths import ArtifactPath
 from bioparser.extractor_names import STORED_EXTRACTOR_NAMES
 from bioparser.hashing import Sha256Hex
-from bioparser.parser_names import PARSER_BACKENDS
+from bioparser.parser_names import STORED_PARSER_NAMES
 
 
 class JobStateError(RuntimeError):
@@ -136,8 +136,8 @@ class JobState(BaseModel):
     @field_validator("parser")
     @classmethod
     def known_parser(cls, value: str) -> str:
-        if value not in PARSER_BACKENDS:
-            raise ValueError(f"must be one of: {', '.join(PARSER_BACKENDS)}")
+        if value not in STORED_PARSER_NAMES:
+            raise ValueError(f"must be one of: {', '.join(STORED_PARSER_NAMES)}")
         return value
 
     @field_validator("extractor")

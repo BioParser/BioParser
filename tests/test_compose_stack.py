@@ -1,10 +1,11 @@
 """The Compose stack in real containers: a secret shows only in /run/secrets.
 
 The test builds the API, migrate and worker images. It starts redis, postgres, migrate, the
-API and the two workers with new secrets. The workers start without mineru and vllm: a
-worker calls those services only before it claims a job. The test needs the Docker daemon
-and some minutes. It uses its own project, image names, port and secrets, and removes them
-at the end. Opt in:
+API and the two workers with new secrets. Workers run without mineru and vllm because this
+test only checks secret mounts and leakage, not the parse pipeline. That belongs in e2e.
+
+The test needs the Docker daemon and some minutes. It uses its own project, image names,
+port and secrets, and removes them at the end. Opt in:
 
     BIOPARSER_TEST_COMPOSE_STACK=1 uv run pytest tests/test_compose_stack.py
 """
@@ -35,10 +36,6 @@ pytestmark = [
 
 ROOT = Path(__file__).resolve().parents[1]
 PDF = ("paper.pdf", b"%PDF-1.4\n%%EOF\n", "application/pdf")
-# A paper of 3 pages. The default parser reads it, and then the job goes to the extractor.
-PAPER = ROOT / "tests" / "parser" / "fixtures" / "plos-biology-3000248.pdf"
-# The warning of src/bioparser/worker/extract/before_claim.py, after the load of the job.
-VLLM_DOWN = "vLLM is not answering"
 WORKERS = ("parser-worker", "extractor-worker")
 # The files in /run/secrets of each service: each target is the name of a setting.
 MOUNTS = {
@@ -68,14 +65,11 @@ class Stack:
         self.built = ("bioparser", "migrate", *WORKERS)
         self.images = [f"{self.project}-{service}" for service in self.built]
         self.override = directory / "override.yml"
-        self.override.write_text(
-            "services:\n"
-            + "".join(
-                f"  {service}: {{image: {image}}}\n"
-                for service, image in zip(self.built, self.images, strict=True)
-            ),
-            encoding="utf-8",
-        )
+        service_lines = [
+            f"  {service}: {{image: {image}}}\n"
+            for service, image in zip(self.built, self.images, strict=True)
+        ]
+        self.override.write_text("services:\n" + "".join(service_lines), encoding="utf-8")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
         self.env |= {"BIOPARSER_SECRETS_DIR": str(self.secrets), "BIOPARSER_PORT": str(self.port)}
 
@@ -133,33 +127,6 @@ class Stack:
             time.sleep(1)
         raise AssertionError("the API did not start")
 
-    def submit_paper(self, key: str) -> str:
-        """Queue the paper through the API, and return the job id."""
-        with self.api(key) as client:
-            file = (PAPER.name, PAPER.read_bytes(), "application/pdf")
-            submitted = client.post("/api/extractions", files={"file": file})
-        assert submitted.status_code == 202, submitted.text
-        return str(submitted.json()["job_id"])
-
-    def wait_for_the_workers(self, key: str, job_id: str) -> None:
-        """Each worker reads the job from Redis and from Postgres with its secret files.
-
-        The parser worker parses the paper: the status becomes parsed. The extractor worker
-        loads the job, and it stops before its claim, because vllm does not answer. Its
-        warning has the job id.
-        """
-        status = ""
-        for _ in range(180):
-            with self.api(key) as client:
-                job = client.get(f"/api/jobs/{job_id}").json()
-            status = job["status"]
-            assert status != "failed", job
-            logs = self.compose("logs", "--no-color", "extractor-worker").stdout.splitlines()
-            if status == "parsed" and any(job_id in line and VLLM_DOWN in line for line in logs):
-                return
-            time.sleep(1)
-        raise AssertionError(f"the workers did not take job {job_id}: status {status!r}")
-
 
 @pytest.fixture(scope="module")
 def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
@@ -168,8 +135,9 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
     try:
         stack.compose("build", *stack.built)
         # up waits until redis and postgres are healthy and migrate exited with 0.
+        stack.compose("up", "--detach", "--wait", "redis", "postgres", "migrate")
         stack.compose("up", "--detach", "bioparser")
-        # A worker calls mineru or vllm only before it claims a job. It starts without them.
+        # Workers are started without mineru or vllm; this test does not run jobs through them.
         stack.compose("up", "--detach", "--no-deps", *WORKERS)
         stack.wait_for_api()
         yield stack
@@ -192,8 +160,6 @@ def test_the_stack_works_with_the_secret_files(stack: Stack) -> None:
         assert set(stack.run_in(service, "ls /run/secrets").split()) == names, service
     migrate = stack.compose("run", "--rm", "--no-deps", "migrate", "ls", "/run/secrets")
     assert set(migrate.stdout.split()) == {"bioparser_database_password", "postgres_app_password"}
-    key = stack.value("bioparser_api_key")
-    stack.wait_for_the_workers(key, stack.submit_paper(key))
 
 
 def test_no_secret_shows_outside_run_secrets(stack: Stack) -> None:
@@ -236,15 +202,15 @@ def test_the_documented_rotation_works(stack: Stack) -> None:
     # up fails when migrate cannot log in with the new superuser password.
     stack.compose("up", "--detach", "--force-recreate", "redis", "migrate", "bioparser")
     stack.wait_for_api()
-    # The docs recreate the workers too. --no-deps: this stack has no mineru and no vllm.
     stack.compose("up", "--detach", "--force-recreate", "--no-deps", *WORKERS)
 
     with stack.api(old_key) as client:
         assert client.get("/api/jobs").status_code == 401
-    # The API queues the job (202) with the new Redis password and the bioparser_app password
-    # that migrate set. Then the workers take the job with the new files.
     new_key = stack.value("bioparser_api_key")
-    stack.wait_for_the_workers(new_key, stack.submit_paper(new_key))
+    with stack.api(new_key) as client:
+        assert client.get("/api/jobs").status_code == 200
+        submitted = client.post("/api/extractions", files={"file": PDF})
+        assert submitted.status_code == 202, submitted.text
     old_works = "PONG" in stack.run_in("redis", f"REDISCLI_AUTH={old_redis} redis-cli ping")
     assert not old_works, "Redis takes the old password"  # no password in the message
 

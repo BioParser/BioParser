@@ -19,7 +19,7 @@ const UNIT = {
 const PARSER: ParserArtifact = {
   schema_version: "2",
   checksum: "abc",
-  parser: { name: "default", version: "1", configuration: {} },
+  parser: { name: "mineru", version: "1", configuration: {} },
   problems: [],
   pages: [
     {

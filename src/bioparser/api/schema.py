@@ -185,7 +185,7 @@ class CreateJobRequest(BaseModel):
         json_schema_extra={
             "examples": [
                 {
-                    "parser": "default",
+                    "parser": "mineru",
                     "extractor": "default",
                 }
             ]

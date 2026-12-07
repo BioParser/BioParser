@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/BioParser/BioParser/actions/workflows/ci.yml/badge.svg)](https://github.com/BioParser/BioParser/actions/workflows/ci.yml)
 
-BioParser extracts mammal trait data (for example body length and weight) from born-digital scientific PDFs. Everything runs locally: a PDF parser (pdfplumber or MinerU) splits the article into traceable blocks, and a local LLM served by vLLM extracts observations with evidence.
+BioParser extracts mammal trait data (for example body length and weight) from born-digital scientific PDFs. Everything runs locally: MinerU splits the article into traceable blocks, and a local LLM served by vLLM extracts observations with evidence.
 
 > **Status: early development.** `POST /api/extractions` stores a PDF and creates a job. The parser and extractor workers advance it. When the job is `done`, `GET /api/jobs/{job_id}/ets` returns the ETS rows, and the web UI shows them at `/ui/jobs/{job_id}` with CSV and JSON downloads. Details: [docs/api.md](docs/api.md).
 
@@ -147,7 +147,7 @@ BIOPARSER_UI_DIST_PATH=frontend/dist uv run bioparser
 uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
 ```
 
-Omit `-o` to print the artifact JSON to stdout. This uses the default backend. For the PDF viewer (`pdf-view`), the MinerU backend, or building the worker image, see [docs/parser.md](docs/parser.md).
+Omit `-o` to print the artifact JSON to stdout. Parsing uses the MinerU backend (a running MinerU service or Compose stack). For the PDF viewer (`pdf-view`), CLI options, or building the worker image, see [docs/parser.md](docs/parser.md).
 
 ### Send a prompt to vLLM
 

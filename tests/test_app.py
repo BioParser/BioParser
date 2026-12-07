@@ -54,7 +54,7 @@ JOB_STATUS_ADAPTER: TypeAdapter[JobStatusResponse] = TypeAdapter(JobStatusRespon
 JOB_LIST_ADAPTER: TypeAdapter[list[JobStatusResponse]] = TypeAdapter(list[JobStatusResponse])
 DOCUMENT_CHECKSUM = "a" * 64
 PDF_REF = f"pdf/{DOCUMENT_CHECKSUM}"
-PARSE_REF = f"{PDF_REF}/parsed/default/1"
+PARSE_REF = f"{PDF_REF}/parsed/mineru/8/standard/1"
 EXTRACT_REF = f"{PARSE_REF}/extracted/default/1"
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 # What each status needs on a stored job besides its id: refs and error
@@ -77,7 +77,7 @@ def _job(status: JobStatus, **fields: Any) -> JobState:
     """A valid stored job in [status]. [fields] replace the defaults for that status."""
     values = {
         "job_id": uuid4(),
-        "parser": "default",
+        "parser": "mineru",
         "extractor": "default",
         "status": status,
         "document_checksum": DOCUMENT_CHECKSUM,
@@ -1319,7 +1319,7 @@ def test_job_status_response_requires_an_aware_creation_time() -> None:
         "created_at": "2026-01-01T00:00:00",
         "display_name": None,
         "title": None,
-        "parser": "default",
+        "parser": "mineru",
         "extractor": "default",
         "document_checksum": DOCUMENT_CHECKSUM,
     }

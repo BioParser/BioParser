@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from stubs import fake_mineru, result_zip
+from fake_mineru_http import fake_mineru, result_zip
 
 from bioparser import logging_config
 from bioparser.logging_config import JsonFormatter

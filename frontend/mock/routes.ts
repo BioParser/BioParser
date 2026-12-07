@@ -148,6 +148,20 @@ function badJson(response: ServerResponse) {
   send(response, 400, body);
 }
 
+function invalidParser(response: ServerResponse, parser: string) {
+  const body: Schemas["HTTPValidationError"] = {
+    detail: [
+      {
+        loc: ["body", "parser"],
+        msg: "Input should be 'mineru'",
+        type: "literal_error",
+        input: parser,
+      },
+    ],
+  };
+  send(response, 422, body);
+}
+
 function invalidExtractor(response: ServerResponse, extractor: string) {
   const body: Schemas["HTTPValidationError"] = {
     detail: [
@@ -286,8 +300,12 @@ const ROUTES: Route[] = [
             invalidExtractor(response, parsed.extractor);
             return;
           }
-          if (parsed.parser === "default" || parsed.parser === "mineru") {
-            parser = parsed.parser;
+          if (parsed.parser !== undefined && parsed.parser !== "mineru") {
+            invalidParser(response, parsed.parser);
+            return;
+          }
+          if (parsed.parser === "mineru") {
+            parser = "mineru";
           }
         } catch {
           badJson(response);

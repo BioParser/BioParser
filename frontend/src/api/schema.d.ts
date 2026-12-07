@@ -467,17 +467,17 @@ export interface components {
          * CreateJobRequest
          * @example {
          *       "extractor": "default",
-         *       "parser": "default"
+         *       "parser": "mineru"
          *     }
          */
         CreateJobRequest: {
             /**
              * Parser
              * @description Parser backend name
-             * @default default
-             * @enum {string}
+             * @default mineru
+             * @constant
              */
-            parser: "default" | "mineru";
+            parser: "mineru";
             /**
              * Extractor
              * @description Extractor backend name

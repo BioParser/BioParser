@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError, getReadiness, type JobList, type JobStatus, listJobs } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
@@ -93,6 +94,15 @@ export function DashboardPage() {
     refetchInterval: INTERVAL,
   });
   const all = jobs.data ?? [];
+  const legacyParserOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const job of all) {
+      if (job.parser && job.parser !== "mineru") {
+        names.add(job.parser);
+      }
+    }
+    return [...names].sort();
+  }, [all]);
   const items = waitingOnly ? all.filter((job) => waitingFor(job) !== null) : all;
   const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const page = Math.min(
@@ -159,9 +169,13 @@ export function DashboardPage() {
               Parser
               <select value={parser} onChange={(event) => filter("parser", event.target.value)}>
                 <option value="">All parsers</option>
-                <option value="default">Default</option>
                 <option value="mineru">MinerU</option>
-                {parser && !["default", "mineru"].includes(parser) && (
+                {legacyParserOptions.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+                {parser && parser !== "mineru" && !legacyParserOptions.includes(parser) && (
                   <option value={parser}>{parser}</option>
                 )}
               </select>

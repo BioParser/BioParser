@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from stubs import (
+from fake_mineru_http import (
     STUB_JSON,
     failed_task,
     fake_mineru,

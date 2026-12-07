@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import os
 
-from bioparser.parser.backend.default.parser import DefaultParser
 from bioparser.parser.backend.mineru.parser import MinerUParser
 from bioparser.parser.errors import ParserBackendUnavailableError
 from bioparser.parser.protocol import PdfParser
-from bioparser.parser_names import DEFAULT_PARSER_NAME, MINERU_PARSER_NAME, PARSER_BACKENDS
+from bioparser.parser_names import MINERU_PARSER_NAME, PARSER_BACKENDS
 from bioparser.services.mineru.client import (
     DEFAULT_BASE_URL,
     DEFAULT_TIER,
@@ -24,13 +23,10 @@ def get_parser(
 ) -> PdfParser:
     """Return a parser instance for a backend name.
 
-    `timeout_s` limits a parse in the MinerU service. The default backend runs in-process
-    and ignores it. Without `mineru_base_url` and `mineru_tier`, MinerU is reached at
-    $BIOPARSER_MINERU_BASE_URL (else DEFAULT_BASE_URL) and asked for
-    $BIOPARSER_MINERU_TIER (else DEFAULT_TIER).
+    `timeout_s` limits a parse in the MinerU service. Without `mineru_base_url` and
+    `mineru_tier`, MinerU is reached at $BIOPARSER_MINERU_BASE_URL (else
+    DEFAULT_BASE_URL) and asked for $BIOPARSER_MINERU_TIER (else DEFAULT_TIER).
     """
-    if name == DEFAULT_PARSER_NAME:
-        return DefaultParser()
     if name == MINERU_PARSER_NAME:
         base_url = mineru_base_url or os.environ.get("BIOPARSER_MINERU_BASE_URL", DEFAULT_BASE_URL)
         tier = mineru_tier or os.environ.get("BIOPARSER_MINERU_TIER", DEFAULT_TIER)

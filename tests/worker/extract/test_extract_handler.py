@@ -105,7 +105,7 @@ def _parser_artifact(text: str = QUOTE) -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum=PDF_CHECKSUM,
-        parser=ParserInfo(name="default", version="1", configuration={}),
+        parser=ParserInfo(name="mineru", version="1", configuration={}),
         pages=[
             Page(
                 page_number=1,
@@ -133,7 +133,7 @@ def _parsed() -> JobState:
     return JobState(
         job_id=JOB_ID,
         status="parsed",
-        parser="default",
+        parser="mineru",
         extractor="default",
         document_checksum="ab" * 32,
         parse_result_ref=PARSE_REF,
@@ -548,7 +548,7 @@ def test_a_job_still_parsing_is_left_alone() -> None:
     state = JobState(
         job_id=JOB_ID,
         status="parsing",
-        parser="default",
+        parser="mineru",
         extractor="default",
         document_checksum="ab" * 32,
         created_at=CREATED_AT,

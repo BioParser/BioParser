@@ -454,7 +454,7 @@ def test_extract_stores_the_document_and_queues_a_job(
     assert set(body) == {"job_id", "status"}
     assert body["status"] == "queued"
     state = job_store.states[body["job_id"]]
-    assert state.parser == "default"
+    assert state.parser == "mineru"
     assert state.extractor == "default"
     assert state.document_checksum == MINIMAL_PDF_HASH
     assert artifact_storage.artifacts[f"pdf/{MINIMAL_PDF_HASH}"][0] == MINIMAL_PDF
@@ -577,7 +577,7 @@ def test_submit_document_job_default_parameters(
     assert res.status_code == 202
     job_id = res.json()["job_id"]
     state = job_store.states[job_id]
-    assert state.parser == "default"
+    assert state.parser == "mineru"
     assert state.extractor == "default"
 
 
@@ -598,6 +598,21 @@ def test_submit_document_job_invalid_backend(
     res = client.post(
         f"/api/documents/{MINIMAL_PDF_HASH}/jobs",
         json={"parser": "invalid_parser_name"},
+    )
+    assert res.status_code == 422
+
+
+def test_submit_document_job_rejects_default_parser(
+    client: TestClient,
+) -> None:
+    client.post(
+        "/api/documents",
+        files={"file": ("paper.pdf", MINIMAL_PDF, "application/pdf")},
+    )
+
+    res = client.post(
+        f"/api/documents/{MINIMAL_PDF_HASH}/jobs",
+        json={"parser": "default"},
     )
     assert res.status_code == 422
 
@@ -658,9 +673,9 @@ def test_list_document_jobs(
     assert res.json() == []
 
     # Launch 2 jobs for doc 1, 1 job for doc 2
-    j1 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "default"}).json()
+    j1 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "mineru"}).json()
     j2 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "mineru"}).json()
-    j3 = client.post(f"/api/documents/{SECOND_PDF_HASH}/jobs", json={"parser": "default"}).json()
+    j3 = client.post(f"/api/documents/{SECOND_PDF_HASH}/jobs", json={"parser": "mineru"}).json()
 
     res1 = client.get(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", params={"detail": "full"})
     assert res1.status_code == 200
@@ -701,10 +716,10 @@ def test_list_jobs_and_filtering(
         files={"file": ("paper.pdf", MINIMAL_PDF, "application/pdf")},
     )
 
-    # Create 3 jobs: 2 mineru (1 queued, 1 parsed), 1 default queued
+    # Create 3 mineru jobs: 2 queued, 1 parsed
     res1 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "mineru"})
     res2 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "mineru"})
-    res3 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "default"})
+    res3 = client.post(f"/api/documents/{MINIMAL_PDF_HASH}/jobs", json={"parser": "mineru"})
 
     j1_id = res1.json()["job_id"]
     j2_id = res2.json()["job_id"]
@@ -743,8 +758,8 @@ def test_list_jobs_and_filtering(
     mineru_res = client.get("/api/jobs?parser=mineru")
     assert mineru_res.status_code == 200
     mineru_jobs = mineru_res.json()
-    assert len(mineru_jobs) == 2
-    assert {j["job_id"] for j in mineru_jobs} == {j1_id, j2_id}
+    assert len(mineru_jobs) == 3
+    assert {j["job_id"] for j in mineru_jobs} == {j1_id, j2_id, j3_id}
 
     # 4. Filter by both status=parsed and parser=mineru
     parsed_mineru_res = client.get("/api/jobs?status=parsed&parser=mineru")
