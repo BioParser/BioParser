@@ -297,6 +297,48 @@ class TestReplaceBehavior:
             == []
         )
 
+    async def test_windows_transient_permission_error_retries_metadata_read_and_replace(
+        self, storage: FileSystemArtifactStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from bioparser.storage import filesystem as fs_module
+
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        meta = ArtifactMetadata(artifact_path=artifact_path, media_type="application/json")
+        await storage.replace(b'{"v":1}', meta)
+
+        monkeypatch.setattr(fs_module, "_RETRY_ON_PERMISSION_ERROR", True)
+        monkeypatch.setattr(FileSystemArtifactStorage, "_WINDOWS_IO_RETRY_DELAY_S", 0.0)
+
+        real_read_text = Path.read_text
+        read_failures = 2
+
+        def flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
+            nonlocal read_failures
+            if self.name.endswith(".meta.json") and read_failures > 0:
+                read_failures -= 1
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        real_replace = os.replace
+        replace_failures = 2
+
+        def flaky_replace(src: object, dst: object) -> None:
+            nonlocal replace_failures
+            if replace_failures > 0:
+                replace_failures -= 1
+                raise PermissionError(13, "Permission denied", str(dst))
+            real_replace(src, dst)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Path, "read_text", flaky_read_text)
+        monkeypatch.setattr(os, "replace", flaky_replace)
+
+        await storage.replace(b'{"v":2}', meta)
+        assert await storage.retrieve(artifact_path) == b'{"v":2}'
+        assert read_failures == 0
+        assert replace_failures == 0
+
 
 class TestErrorHandling:
     async def test_retrieve_non_existent_raises(self, storage: FileSystemArtifactStorage) -> None:

@@ -34,6 +34,9 @@ from bioparser.storage.models import (
 )
 
 LOGGER = logging.getLogger(__name__)
+# Windows NTFS raises transient PermissionError when os.replace() and open() race on
+# the same metadata file, or when open() races with unlink() on a superseded data blob.
+_RETRY_ON_PERMISSION_ERROR = os.name == "nt"
 
 
 class FileBlobMetadata(ArtifactMetadata):
@@ -71,8 +74,9 @@ class FileSystemArtifactStorage:
     All operations validate that generated paths remain strictly within the storage root.
     """
 
-    _MAX_REPLACE_RETRIES = 5
-    _WINDOWS_REPLACE_RETRY_DELAY_S = 0.01
+    _MAX_REPLACE_RETRIES = 10
+    _WINDOWS_IO_RETRIES = 20
+    _WINDOWS_IO_RETRY_DELAY_S = 0.01
 
     def __init__(self, root_path: Path | str, *, create_root: bool = True) -> None:
         self.root_path = Path(root_path).resolve()
@@ -122,6 +126,18 @@ class FileSystemArtifactStorage:
             )
         return content_path
 
+    def _read_metadata_text(self, metadata_path: Path) -> str:
+        # On Windows, opening metadata_path while a concurrent os.replace() commits can
+        # briefly raise PermissionError; retry briefly before failing.
+        for attempt in range(self._WINDOWS_IO_RETRIES):
+            try:
+                return metadata_path.read_text(encoding="utf-8")
+            except PermissionError:
+                if not _RETRY_ON_PERMISSION_ERROR or attempt == self._WINDOWS_IO_RETRIES - 1:
+                    raise
+                time.sleep(self._WINDOWS_IO_RETRY_DELAY_S)
+        raise AssertionError("unreachable")
+
     def _read_file_blob_metadata(self, artifact_path: str) -> FileBlobMetadata:
         metadata_path = self._get_metadata_path(artifact_path)
         if not metadata_path.is_file():
@@ -131,7 +147,7 @@ class FileSystemArtifactStorage:
         # paths and pydantic text holds parts of the file. The cause stays on the
         # chain (`from exc`), where the log formatter redacts its text.
         try:
-            raw_json = metadata_path.read_text(encoding="utf-8")
+            raw_json = self._read_metadata_text(metadata_path)
             return FileBlobMetadata.model_validate_json(raw_json)
         except FileNotFoundError as exc:
             raise ArtifactNotFoundError(f"Artifact metadata not found: {artifact_path}") from exc
@@ -157,6 +173,18 @@ class FileSystemArtifactStorage:
             content = data_path.read_bytes()
         except FileNotFoundError as exc:
             raise ArtifactNotFoundError(f"Artifact content not found: {artifact_path}") from exc
+        except PermissionError as exc:
+            # On Windows, opening a superseded blob marked delete-pending by a concurrent
+            # replace() raises PermissionError instead of FileNotFoundError.
+            if _RETRY_ON_PERMISSION_ERROR:
+                with contextlib.suppress(StorageError):
+                    if self._read_file_blob_metadata(artifact_path).blob_id != meta.blob_id:
+                        raise ArtifactNotFoundError(
+                            f"Artifact content not found: {artifact_path}"
+                        ) from exc
+            raise StorageError(
+                f"Failed to read artifact {artifact_path}: {type(exc).__name__}"
+            ) from exc
         except OSError as exc:
             raise StorageError(
                 f"Failed to read artifact {artifact_path}: {type(exc).__name__}"
@@ -254,14 +282,14 @@ class FileSystemArtifactStorage:
     def _atomic_replace_metadata(self, tmp_meta_path: Path, metadata_path: Path) -> None:
         # On Windows, os.replace can briefly raise PermissionError while a concurrent reader
         # holds metadata_path open; retry briefly before failing.
-        for attempt in range(self._MAX_REPLACE_RETRIES):
+        for attempt in range(self._WINDOWS_IO_RETRIES):
             try:
                 os.replace(tmp_meta_path, metadata_path)
                 return
             except PermissionError:
-                if os.name != "nt" or attempt == self._MAX_REPLACE_RETRIES - 1:
+                if not _RETRY_ON_PERMISSION_ERROR or attempt == self._WINDOWS_IO_RETRIES - 1:
                     raise
-                time.sleep(self._WINDOWS_REPLACE_RETRY_DELAY_S)
+                time.sleep(self._WINDOWS_IO_RETRY_DELAY_S)
 
     def _replace(
         self,
