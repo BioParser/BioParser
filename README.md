@@ -147,7 +147,7 @@ BIOPARSER_UI_DIST_PATH=frontend/dist uv run bioparser
 uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
 ```
 
-Omit `-o` to print the artifact JSON to stdout. This uses the default backend. For the PDF viewer (`pdf-view`), the MinerU backend, or building the worker image, see [docs/parser.md](docs/parser.md).
+Omit `-o` to print the artifact JSON to stdout. Parsing uses the MinerU backend (a running MinerU service or Compose stack). For the PDF viewer (`pdf-view`), CLI options, or building the worker image, see [docs/parser.md](docs/parser.md).
 
 ### Send a prompt to vLLM
 

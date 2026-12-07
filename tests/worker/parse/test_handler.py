@@ -353,6 +353,24 @@ def test_missing_input_fails_without_retry() -> None:
     assert parser.paths == []
 
 
+def test_parser_without_a_version_is_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("bioparser.parser.backend.mineru.parser.PARSER_VERSIONS", {})
+    jobs = StubJobs(_queued())
+    parser = get_parser("mineru")
+    handler = _handler(
+        jobs,
+        _storage(),
+        RecordingParser(_artifact()),
+        factory=lambda _name: parser,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
 def test_parser_returning_empty_segments_is_internal_error() -> None:
     jobs = StubJobs(_queued())
     storage = _storage()

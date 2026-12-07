@@ -65,7 +65,7 @@ def stub_parser_artifact(text: str = STUB_TEXT) -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum="0" * 64,
-        parser=ParserInfo(name="mineru", version="7", configuration={"tier": "standard"}),
+        parser=ParserInfo(name="mineru", version="8", configuration={"tier": "standard"}),
         pages=[Page(page_number=1, width=595.0, height=842.0, blocks=[block])],
     )
 

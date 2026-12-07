@@ -131,7 +131,6 @@ def _fake_mineru_handler(
     created: list[dict[str, Any]],
     live: dict[str, _LiveTask],
     origin: list[str],
-    unlimited: bool,
 ) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: bytes, content_type: str) -> None:
@@ -170,8 +169,6 @@ def _fake_mineru_handler(
                 created.append(request)
                 if pending:
                     plan = pending.pop(0)
-                elif unlimited:
-                    plan = FakeTask(task_id=f"compose-{len(created)}")
                 else:
                     self._json(503, {"error": {"code": "no_tasks", "message": "secret text"}})
                     return
@@ -250,38 +247,6 @@ def _fake_mineru_handler(
     return Handler
 
 
-def run_fake_mineru_server(
-    host: str,
-    port: int,
-    *,
-    unlimited: bool = False,
-    tasks: Sequence[FakeTask] = (),
-    health: Sequence[int] = (),
-) -> None:
-    """Run mineru-api's Tasks API until the process is stopped.
-
-    When ``unlimited`` is true, each POST /v1/tasks after ``tasks`` are used gets a new
-    completed stub parse.
-    """
-    pending = list(tasks)
-    probes = list(health)
-    seen: list[str] = []
-    created: list[dict[str, Any]] = []
-    live: dict[str, _LiveTask] = {}
-    origin = [f"http://{host}:{port}"]
-    handler = _fake_mineru_handler(
-        pending=pending,
-        probes=probes,
-        seen=seen,
-        created=created,
-        live=live,
-        origin=origin,
-        unlimited=unlimited,
-    )
-    server = ThreadingHTTPServer((host, port), handler)
-    server.serve_forever(poll_interval=0.05)
-
-
 @contextmanager
 def fake_mineru(*tasks: FakeTask, health: Sequence[int] = ()) -> Iterator[FakeMinerU]:
     """mineru-api's Tasks API (MinerU 4.2) on loopback. Each POST /v1/tasks plays the next of
@@ -299,7 +264,6 @@ def fake_mineru(*tasks: FakeTask, health: Sequence[int] = ()) -> Iterator[FakeMi
         created=created,
         live=live,
         origin=origin,
-        unlimited=False,
     )
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     origin.append(f"http://127.0.0.1:{server.server_address[1]}")

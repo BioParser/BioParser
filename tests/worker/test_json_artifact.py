@@ -9,7 +9,7 @@ from bioparser.storage.models import StoredArtifact
 from bioparser.worker.json_artifact import store_json_artifact
 from bioparser.worker.stage import PermanentJobFailure
 
-PATH = "pdf/abc/parsed/mineru/7/standard/1/extracted/default/0"
+PATH = "pdf/abc/parsed/mineru/8/standard/1/extracted/default/0"
 WINNER = b'{"schema_version":"1"}'
 OURS = b'{"schema_version":"1","observations":[]}'
 

@@ -54,7 +54,7 @@ JOB_STATUS_ADAPTER: TypeAdapter[JobStatusResponse] = TypeAdapter(JobStatusRespon
 JOB_LIST_ADAPTER: TypeAdapter[list[JobStatusResponse]] = TypeAdapter(list[JobStatusResponse])
 DOCUMENT_CHECKSUM = "a" * 64
 PDF_REF = f"pdf/{DOCUMENT_CHECKSUM}"
-PARSE_REF = f"{PDF_REF}/parsed/mineru/7/standard/1"
+PARSE_REF = f"{PDF_REF}/parsed/mineru/8/standard/1"
 EXTRACT_REF = f"{PARSE_REF}/extracted/default/1"
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 # What each status needs on a stored job besides its id: refs and error

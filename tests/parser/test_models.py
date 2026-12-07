@@ -19,7 +19,7 @@ def _sample_artifact() -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum="a" * 64,
-        parser=ParserInfo(name="mineru", version="7", configuration={"tier": "standard"}),
+        parser=ParserInfo(name="mineru", version="8", configuration={"tier": "standard"}),
         pages=[
             Page(
                 page_number=1,

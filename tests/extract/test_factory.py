@@ -20,7 +20,7 @@ def _parsed_job() -> JobState:
         parser="mineru",
         extractor=DEFAULT_EXTRACTOR_NAME,
         document_checksum="a" * 64,
-        parse_result_ref="pdf/" + ("a" * 64) + "/parsed/mineru/7/standard",
+        parse_result_ref="pdf/" + ("a" * 64) + "/parsed/mineru/8/standard",
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
     )
 
