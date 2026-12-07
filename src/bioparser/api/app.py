@@ -61,6 +61,7 @@ from .errors import (
     EMPTY_FILE,
     INVALID_CHECKSUM,
     INVALID_CONTENT_LENGTH,
+    INVALID_ETS_EDIT,
     INVALID_JOB_ID,
     INVALID_PDF,
     JOB_ALREADY_FINISHED,
@@ -81,6 +82,7 @@ from .job_responses import (
     job_body,
     job_body_full,
     job_ets_rows,
+    update_job_ets_rows,
 )
 from .middleware import TypedRequestBodyLimitMiddleware
 from .schema import (
@@ -94,6 +96,7 @@ from .schema import (
     ReadinessResponse,
     ReadinessUnavailableResponse,
     UpdateDocumentRequest,
+    UpdateEtsRowsRequest,
     UploadLimitsResponse,
 )
 from .ui import add_ui_routes
@@ -326,8 +329,8 @@ _INTERNAL_NOTE = (
     "For the BioParser UI. The body is the artifact as stored; its shape follows its "
     "`schema_version` and can change."
 )
-# A job's artifact never changes: its path holds the checksum of the input and the
-# producer's version, storage cannot replace it, and the job keeps the same ref.
+# A job's parser and extraction artifacts never change: each path holds the checksum of the
+# input and the producer's version, workers store them write-once, and the job keeps the same ref.
 _IMMUTABLE = "private, max-age=31536000, immutable"
 
 
@@ -880,15 +883,43 @@ async def cancel_job(
         503: error_response(DATABASE_UNAVAILABLE, STORAGE_UNAVAILABLE),
     },
 )
-async def job_ets(request: Request, job_id: str) -> EtsRowsResponse:
-    """The ETS rows for a done job, in observation order.
+async def job_ets(request: Request, response: Response, job_id: str) -> EtsRowsResponse:
+    """The ETS rows for a done job, in observation order, including any saved curator edits.
 
     A job that is not done has no rows yet.
     """
     state, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
+    response.headers["Cache-Control"] = "no-store"
     return await job_ets_rows(request, state)
+
+
+@app.patch(
+    "/api/jobs/{job_id}/ets",
+    dependencies=[Depends(require_api_key)],
+    response_model=EtsRowsResponse,
+    responses={
+        401: error_response(UNAUTHORIZED),
+        404: error_response(JOB_NOT_FOUND),
+        409: error_response(ARTIFACT_NOT_AVAILABLE),
+        422: error_response(INVALID_JOB_ID, INVALID_ETS_EDIT),
+        500: error_response(JOB_STATE_UNREADABLE, ARTIFACT_INVALID),
+        503: error_response(DATABASE_UNAVAILABLE, STORAGE_UNAVAILABLE),
+    },
+)
+async def patch_job_ets(
+    request: Request,
+    response: Response,
+    job_id: str,
+    body: UpdateEtsRowsRequest,
+) -> EtsRowsResponse:
+    """Persist curator edits to one or more ETS rows of a done job and return the updated rows."""
+    state, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
+    if state.status != "done":
+        raise http_error(409, ARTIFACT_NOT_AVAILABLE)
+    response.headers["Cache-Control"] = "no-store"
+    return await update_job_ets_rows(request, state, body)
 
 
 @app.get(

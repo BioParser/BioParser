@@ -171,6 +171,133 @@ class TestDuplicateUploadBehavior:
         assert stored.metadata.size_bytes == len(stored.content)
 
 
+class TestReplaceBehavior:
+    async def test_replace_creates_and_overwrites_artifact_cleaning_old_blob(
+        self, storage: FileSystemArtifactStorage
+    ) -> None:
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        meta = ArtifactMetadata(artifact_path=artifact_path, media_type="application/json")
+
+        await storage.replace(b'{"schema_version":"1","rows":{"1":{"sex":"male"}}}', meta)
+        assert await storage.retrieve(artifact_path) == (
+            b'{"schema_version":"1","rows":{"1":{"sex":"male"}}}'
+        )
+        first_blobs = list(storage.root_path.glob(f"{artifact_path}.*.data"))
+        assert len(first_blobs) == 1
+
+        updated = b'{"schema_version":"1","rows":{"1":{"sex":"female"}}}'
+        await storage.replace(updated, meta)
+        assert await storage.retrieve(artifact_path) == updated
+        second_blobs = list(storage.root_path.glob(f"{artifact_path}.*.data"))
+        assert len(second_blobs) == 1
+        assert second_blobs[0] != first_blobs[0]
+        assert not first_blobs[0].exists()
+
+    async def test_replace_preserves_previous_artifact_on_payload_error(
+        self, storage: FileSystemArtifactStorage
+    ) -> None:
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        await storage.replace(
+            b"original",
+            ArtifactMetadata(artifact_path=artifact_path, media_type="application/json"),
+        )
+        with pytest.raises(StoragePayloadError, match="size_bytes"):
+            await storage.replace(
+                b"new",
+                ArtifactMetadata(
+                    artifact_path=artifact_path, media_type="application/json", size_bytes=999
+                ),
+            )
+        assert await storage.retrieve(artifact_path) == b"original"
+
+    async def test_concurrent_replace_and_retrieve(
+        self, storage: FileSystemArtifactStorage
+    ) -> None:
+        import concurrent.futures
+
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        meta = ArtifactMetadata(artifact_path=artifact_path, media_type="application/json")
+        await storage.replace(b'{"v":0}', meta)
+
+        def _writer() -> None:
+            for idx in range(1, 25):
+                asyncio.run(storage.replace(f'{{"v":{idx}}}'.encode(), meta))
+
+        def _reader() -> list[bytes]:
+            seen: list[bytes] = []
+            for _ in range(25):
+                seen.append(asyncio.run(storage.retrieve(artifact_path)))
+            return seen
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            writer = executor.submit(_writer)
+            readers = [executor.submit(_reader) for _ in range(2)]
+            writer.result()
+            for reader in readers:
+                values = reader.result()
+                assert all(v.startswith(b'{"v":') and v.endswith(b"}") for v in values)
+
+        assert await storage.retrieve(artifact_path) == b'{"v":24}'
+
+    async def test_concurrent_replaces_do_not_leak_superseded_blobs(
+        self, storage: FileSystemArtifactStorage
+    ) -> None:
+        import concurrent.futures
+
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        meta = ArtifactMetadata(artifact_path=artifact_path, media_type="application/json")
+
+        def _writer(worker_id: int) -> None:
+            for idx in range(15):
+                asyncio.run(storage.replace(f'{{"w":{worker_id},"i":{idx}}}'.encode(), meta))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(_writer, i) for i in range(4)]
+            for future in futures:
+                future.result()
+
+        blobs = list(storage.root_path.glob(f"{artifact_path}.*.data"))
+        assert len(blobs) == 1
+        assert await storage.exists(artifact_path)
+
+    async def test_replace_rejects_traversal_and_checksum_mismatch_and_cleans_up_on_write_error(
+        self, storage: FileSystemArtifactStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with pytest.raises(StoragePathTraversalError):
+            await storage.replace(
+                b"bad",
+                ArtifactMetadata.model_construct(
+                    artifact_path="jobs/../escape", media_type="application/json"
+                ),
+            )
+
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        with pytest.raises(StoragePayloadError, match="checksum"):
+            await storage.replace(
+                b"content",
+                ArtifactMetadata(
+                    artifact_path=artifact_path,
+                    media_type="application/json",
+                    checksum=sha256_bytes(b"different"),
+                ),
+            )
+        assert not await storage.exists(artifact_path)
+
+        monkeypatch.setattr(Path, "write_text", _raise_os_error_with_planted_path)
+        with pytest.raises(StorageError):
+            await storage.replace(
+                b"content",
+                ArtifactMetadata(artifact_path=artifact_path, media_type="application/json"),
+            )
+        assert list(storage.root_path.glob(f"{artifact_path}.*.data")) == []
+        assert (
+            list(
+                (storage.root_path / "jobs" / "3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34").glob(".tmp_*")
+            )
+            == []
+        )
+
+
 class TestErrorHandling:
     async def test_retrieve_non_existent_raises(self, storage: FileSystemArtifactStorage) -> None:
         with pytest.raises(ArtifactNotFoundError):

@@ -95,15 +95,21 @@ describe("rowFields", () => {
     expect(fields).toHaveLength(ANNOTATION_COLUMNS.length + 1);
   });
 
-  it("applies in-browser row edits cleanly", () => {
-    const updated = applyRowEdits(row(), {
-      measurementMethod: "calipers",
-      sex: "female",
-      verbatimScientificName: null,
-    });
+  it("applies in-browser row edits cleanly and clears taxonID when scientificName changes", () => {
+    const updated = applyRowEdits(
+      row({ scientificName: "Mus musculus", taxonID: "GBIF:2438775" }),
+      {
+        measurementMethod: "calipers",
+        sex: "female",
+        verbatimScientificName: null,
+        scientificName: "Rattus norvegicus",
+      },
+    );
     expect(updated.measurementMethod).toBe("calipers");
     expect(updated.sex).toBe("female");
     expect(updated.verbatimScientificName).toBeNull();
+    expect(updated.scientificName).toBe("Rattus norvegicus");
+    expect(updated.taxonID).toBeNull();
   });
 });
 

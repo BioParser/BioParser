@@ -2,8 +2,9 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from bioparser.ets.edits import EditableEtsColumn
 from bioparser.ets.models import EtsRow
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, ExtractorName
 from bioparser.hashing import Sha256Hex
@@ -128,6 +129,26 @@ class EtsRowsResponse(BaseModel):
     bibliographicCitation: str = Field(min_length=1)
     author: str = Field(min_length=1)
     rows: list[EtsRow]
+
+
+class EtsRowPatch(BaseModel):
+    """Editable ETS field changes for one observation row."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    row_index: StrictInt = Field(ge=0, description="Zero-based observation index")
+    fields: dict[EditableEtsColumn, StrictStr | None] = Field(
+        min_length=1,
+        description="Editable ETS column values to set; null or blank clears optional columns",
+    )
+
+
+class UpdateEtsRowsRequest(BaseModel):
+    """Persist curator edits to one or more ETS rows of a done job."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    edits: list[EtsRowPatch] = Field(min_length=1, max_length=1000)
 
 
 JobStatusResponse = (

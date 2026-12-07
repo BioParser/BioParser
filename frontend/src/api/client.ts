@@ -19,6 +19,8 @@ export type ExtractionArtifact = Schemas["ExtractionArtifact"];
 // A done job's results: one ETS row per observation, in observation order.
 export type EtsRowsResponse = Schemas["EtsRowsResponse"];
 export type EtsRow = Schemas["EtsRow"];
+export type EtsRowPatch = Schemas["EtsRowPatch"];
+export type UpdateEtsRowsRequest = Schemas["UpdateEtsRowsRequest"];
 // One job with the stored record, which the API returns for detail=full.
 export type JobStatusFullResponse =
   | Schemas["JobFullResponse"]
@@ -188,6 +190,21 @@ export function cancelJob(jobId: string, signal?: AbortSignal): Promise<Cancelle
 // extraction artifact cannot be read.
 export function getJobEts(jobId: string, signal?: AbortSignal): Promise<EtsRowsResponse> {
   return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/ets`, { signal });
+}
+
+// Persist curator edits to one or more editable ETS fields of a done job and return the updated rows.
+export function updateJobEts(
+  jobId: string,
+  body: UpdateEtsRowsRequest,
+  options?: { signal?: AbortSignal; keepalive?: boolean },
+): Promise<EtsRowsResponse> {
+  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/ets`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: options?.signal,
+    keepalive: options?.keepalive,
+  });
 }
 
 // The largest PDF the API accepts (BIOPARSER_MAX_UPLOAD_BYTES), so the browser checks

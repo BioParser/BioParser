@@ -1,9 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { EtsRow } from "../api/client";
+import { clearApiKey, setApiKey } from "../api/apiKey";
+import type { EtsRow, EtsRowsResponse, UpdateEtsRowsRequest } from "../api/client";
+import { applyRowEdits } from "../results/fields";
+import { AUTOSAVE_DEBOUNCE_MS } from "../results/JobResults";
 import { saveFile } from "../results/saveFile";
+import { resultsQueryKey } from "../results/useJobResults";
 import { JobDetailPage } from "./JobDetailPage";
 
 // The browser download is replaced, so a test reads the file the page built.
@@ -37,9 +41,18 @@ function etsRow(overrides: Partial<EtsRow> = {}): EtsRow {
 let fetchMock: Mock<typeof fetch>;
 
 // The job read, the results, and the evidence artifacts (409 is enough to open the view).
-function stubApi(ets: () => Response) {
-  fetchMock = vi.fn<typeof fetch>(async (input) => {
+function stubApi(
+  ets: () => Response,
+  patchEts?: (body: UpdateEtsRowsRequest) => Response | Promise<Response>,
+) {
+  fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const path = String(input);
+    if (path.endsWith("/ets") && init?.method === "PATCH") {
+      if (patchEts) {
+        return patchEts(JSON.parse(String(init.body)) as UpdateEtsRowsRequest);
+      }
+      return ets();
+    }
     if (path.endsWith("/ets")) return ets();
     if (path.includes("/artifacts/")) {
       return Response.json(
@@ -55,14 +68,32 @@ function stubApi(ets: () => Response) {
 const DATASET_CITATION = "a".repeat(64);
 const DATASET_AUTHOR = "BioParser";
 
-function stubRows(rows: EtsRow[]) {
-  stubApi(() =>
-    Response.json({
-      bibliographicCitation: DATASET_CITATION,
-      author: DATASET_AUTHOR,
-      rows,
-    }),
+function stubRows(
+  rows: EtsRow[],
+  options?: {
+    patch?: (body: UpdateEtsRowsRequest, current: EtsRowsResponse) => Response | Promise<Response>;
+  },
+) {
+  let stored: EtsRowsResponse = {
+    bibliographicCitation: DATASET_CITATION,
+    author: DATASET_AUTHOR,
+    rows: rows.map((row) => ({ ...row })),
+  };
+  stubApi(
+    () => Response.json(stored),
+    (body) => {
+      if (options?.patch) {
+        return options.patch(body, stored);
+      }
+      const nextRows = stored.rows.map((row) => ({ ...row }));
+      for (const patch of body.edits) {
+        nextRows[patch.row_index] = applyRowEdits(nextRows[patch.row_index], patch.fields);
+      }
+      stored = { ...stored, rows: nextRows };
+      return Response.json(stored);
+    },
   );
+  return () => stored;
 }
 
 function renderPage(path = `/jobs/${JOB_ID}`) {
@@ -114,6 +145,7 @@ async function savedText(call: number): Promise<{ name: string; type: string; te
 
 afterEach(() => {
   cleanup();
+  setApiKey("test-key", false);
   vi.mocked(saveFile).mockClear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -348,20 +380,46 @@ describe("JobDetailPage results", () => {
     expect(await bodyRows()).toHaveLength(1);
   });
 
-  it("lets curators edit empty and populated measurement columns and exports the edits", async () => {
-    stubRows([etsRow()]);
-    renderPage();
+  it("auto-saves edited fields, persists across reload, and exports edited CSV and JSON", async () => {
+    const getStored = stubRows([etsRow()]);
+    const firstRender = renderPage();
     const [row] = await bodyRows();
     fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
 
-    expect(screen.queryByRole("button", { name: "Reset edits" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("Measurement method"), {
-      target: { value: "digital calipers" },
-    });
+    const methodInput = screen.getByLabelText("Measurement method");
+    fireEvent.change(methodInput, { target: { value: "digital calipers" } });
     fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "female" } });
-    fireEvent.change(screen.getByLabelText("Verbatim trait value"), { target: { value: "22.0" } });
+    const valueInput = screen.getByLabelText("Verbatim trait value");
+    fireEvent.change(valueInput, { target: { value: "22.0" } });
+    // Blur flushes the batched edits immediately without waiting for debounce.
+    fireEvent.blur(valueInput);
 
+    expect(await screen.findByText("All changes saved")).toBeDefined();
     expect(within((await bodyRows())[0]).getByText("22.0 g")).toBeDefined();
+
+    const patches = fetchMock.mock.calls.filter(
+      ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+    );
+    expect(patches).toHaveLength(1);
+    expect(getStored().rows[0]).toMatchObject({
+      measurementMethod: "digital calipers",
+      sex: "female",
+      verbatimTraitValue: "22.0",
+    });
+
+    // Simulate a full page reload (fresh QueryClient and router mount).
+    firstRender.client.clear();
+    cleanup();
+    renderPage();
+
+    const [reloadedRow] = await bodyRows();
+    expect(within(reloadedRow).getByText("22.0 g")).toBeDefined();
+    fireEvent.click(within(reloadedRow).getByRole("button", { name: /fields of observation 1/ }));
+    expect((screen.getByLabelText("Measurement method") as HTMLInputElement).value).toBe(
+      "digital calipers",
+    );
+    expect((screen.getByLabelText("Sex") as HTMLInputElement).value).toBe("female");
+    expect((screen.getByLabelText("Verbatim trait value") as HTMLInputElement).value).toBe("22.0");
 
     fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
     const csv = await savedText(0);
@@ -374,11 +432,256 @@ describe("JobDetailPage results", () => {
     expect(exported.rows[0].measurementMethod).toBe("digital calipers");
     expect(exported.rows[0].sex).toBe("female");
     expect(exported.rows[0].verbatimTraitValue).toBe("22.0");
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset edits" }));
-    expect(within((await bodyRows())[0]).getByText("21.5 g")).toBeDefined();
-    expect((screen.getByLabelText("Measurement method") as HTMLInputElement).value).toBe("");
-    expect(screen.queryByRole("button", { name: "Reset edits" })).toBeNull();
+  it("debounces rapid edits into one automatic save without blur", async () => {
+    stubRows([etsRow()]);
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+    vi.useFakeTimers();
+
+    fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "f" } });
+    fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "fe" } });
+    fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "female" } });
+    expect(screen.getByText("Saving changes…")).toBeDefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DEBOUNCE_MS + 50);
+    });
+    const patches = fetchMock.mock.calls.filter(
+      ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+    );
+    expect(patches).toHaveLength(1);
+    expect(JSON.parse(String(patches[0][1]?.body))).toEqual({
+      edits: [{ row_index: 0, fields: { sex: "female" } }],
+    });
+    expect(screen.getByText("All changes saved")).toBeDefined();
+  });
+
+  it("shows an error and lets the user retry when auto-save fails", async () => {
+    let shouldFail = true;
+    stubRows([etsRow()], {
+      patch: (body, current) => {
+        if (shouldFail) {
+          return Response.json(
+            { detail: { code: "storage_unavailable", message: "Storage down" } },
+            { status: 503 },
+          );
+        }
+        const nextRows = current.rows.map((row) => ({ ...row }));
+        for (const patch of body.edits) {
+          nextRows[patch.row_index] = applyRowEdits(nextRows[patch.row_index], patch.fields);
+        }
+        return Response.json({ ...current, rows: nextRows });
+      },
+    });
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    const input = screen.getByLabelText("Measurement method");
+    fireEvent.change(input, { target: { value: "ruler" } });
+    fireEvent.blur(input);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Changes could not be saved.");
+    expect((input as HTMLInputElement).value).toBe("ruler");
+
+    shouldFail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry save" }));
+    expect(await screen.findByText("All changes saved")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("validates non-empty verbatimTraitName locally without sending invalid blank edits", async () => {
+    stubRows([etsRow()]);
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    const traitInput = screen.getByLabelText("Verbatim trait name");
+    fireEvent.change(traitInput, { target: { value: "   " } });
+    fireEvent.blur(traitInput);
+
+    expect(screen.getByRole("alert").textContent).toContain("Verbatim trait name cannot be empty.");
+    expect(
+      fetchMock.mock.calls.filter(
+        ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+      ),
+    ).toHaveLength(0);
+
+    fireEvent.change(traitInput, { target: { value: "adult mass" } });
+    fireEvent.blur(traitInput);
+    expect(await screen.findByText("All changes saved")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("preserves newer keystrokes typed while an earlier save is still in flight", async () => {
+    const resolvers: Array<() => void> = [];
+    const applied: string[] = [];
+    let currentRows = [etsRow()];
+    stubRows([etsRow()], {
+      patch: (body) =>
+        new Promise<Response>((resolve) => {
+          const next = body.edits[0].fields.measurementMethod ?? "";
+          applied.push(next);
+          resolvers.push(() => {
+            currentRows = [applyRowEdits(currentRows[0], body.edits[0].fields)];
+            resolve(
+              Response.json({
+                bibliographicCitation: DATASET_CITATION,
+                author: DATASET_AUTHOR,
+                rows: currentRows,
+              }),
+            );
+          });
+        }),
+    });
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    const input = screen.getByLabelText("Measurement method") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "calip" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(resolvers).toHaveLength(1));
+
+    // User keeps typing while the first PATCH is in flight.
+    fireEvent.change(input, { target: { value: "calipers" } });
+    await act(async () => {
+      resolvers[0]();
+    });
+    // The stale first response must not overwrite "calipers" with "calip".
+    expect(input.value).toBe("calipers");
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+    await act(async () => {
+      resolvers[1]();
+    });
+    expect(await screen.findByText("All changes saved")).toBeDefined();
+    expect(applied).toEqual(["calip", "calipers"]);
+    expect(input.value).toBe("calipers");
+  });
+
+  it("clears Saving status and excludes blank verbatimTraitName from exports when cleared mid-debounce", async () => {
+    stubRows([etsRow()]);
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+    vi.useFakeTimers();
+
+    const traitInput = screen.getByLabelText("Verbatim trait name");
+    fireEvent.change(traitInput, { target: { value: "b" } });
+    expect(screen.getByText("Saving changes…")).toBeDefined();
+
+    // Clearing the required field cancels the pending save and must not leave "Saving changes…" stuck.
+    fireEvent.change(traitInput, { target: { value: "" } });
+    expect(screen.queryByText("Saving changes…")).toBeNull();
+    expect(screen.getByText("Fix invalid fields to save all changes.")).toBeDefined();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DEBOUNCE_MS + 50);
+    });
+    expect(
+      fetchMock.mock.calls.filter(
+        ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+      ),
+    ).toHaveLength(0);
+
+    // Downloading while verbatimTraitName is cleared keeps the valid persisted value in exports.
+    fireEvent.click(screen.getByRole("button", { name: "Download JSON" }));
+    const exported = JSON.parse((await savedText(0)).text) as { rows: EtsRow[] };
+    expect(exported.rows[0].verbatimTraitName).toBe("body mass");
+  });
+
+  it("flushes pending edits on SPA unmount without keepalive and updates query cache", async () => {
+    const getStored = stubRows([etsRow()]);
+    const { client, router } = renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    fireEvent.change(screen.getByLabelText("Measurement method"), {
+      target: { value: "microbalance" },
+    });
+    // Unmount mid-debounce (simulating SPA navigation away).
+    cleanup();
+    await waitFor(() => expect(getStored().rows[0].measurementMethod).toBe("microbalance"));
+    const patches = fetchMock.mock.calls.filter(
+      ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+    );
+    expect(patches).toHaveLength(1);
+    expect(patches[0][1]?.keepalive).toBeUndefined();
+    expect(
+      (client.getQueryData(resultsQueryKey(JOB_ID)) as EtsRowsResponse | undefined)?.rows[0]
+        .measurementMethod,
+    ).toBe("microbalance");
+    void router;
+  });
+
+  it("merges in-flight and dirty edits into a keepalive PATCH on pagehide", async () => {
+    let resolveFirst: (() => void) | undefined;
+    stubRows([etsRow()], {
+      patch: (body, current) => {
+        if (resolveFirst === undefined) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = () => resolve(Response.json(current));
+          });
+        }
+        return Response.json({
+          ...current,
+          rows: [applyRowEdits(current.rows[0], body.edits[0].fields)],
+        });
+      },
+    });
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    const methodInput = screen.getByLabelText("Measurement method");
+    fireEvent.change(methodInput, { target: { value: "calipers" } });
+    fireEvent.blur(methodInput);
+    await waitFor(() => expect(resolveFirst).toBeDefined());
+
+    // Queue a second edit on another column while the first PATCH is still in flight.
+    fireEvent.change(screen.getByLabelText("Sex"), { target: { value: "female" } });
+    window.dispatchEvent(new Event("pagehide"));
+
+    const patches = fetchMock.mock.calls.filter(
+      ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+    );
+    expect(patches).toHaveLength(2);
+    expect(patches[1][1]?.keepalive).toBe(true);
+    expect(JSON.parse(String(patches[1][1]?.body))).toEqual({
+      edits: [{ row_index: 0, fields: { measurementMethod: "calipers", sex: "female" } }],
+    });
+    resolveFirst?.();
+  });
+
+  it("does not fire an extra PATCH on unmount after API key rejection or forget", async () => {
+    setApiKey("valid-key", false);
+    stubRows([etsRow()], {
+      patch: () => {
+        clearApiKey("rejected");
+        return Response.json(
+          { detail: { code: "unauthorized", message: "Invalid key" } },
+          { status: 401 },
+        );
+      },
+    });
+    renderPage();
+    const [row] = await bodyRows();
+    fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+    const input = screen.getByLabelText("Measurement method");
+    fireEvent.change(input, { target: { value: "ruler" } });
+    fireEvent.blur(input);
+    await screen.findByRole("alert");
+
+    cleanup();
+    const patches = fetchMock.mock.calls.filter(
+      ([path, init]) => String(path).endsWith("/ets") && init?.method === "PATCH",
+    );
+    expect(patches).toHaveLength(1);
   });
 
   it("marks each field that a warning names next to its value", async () => {

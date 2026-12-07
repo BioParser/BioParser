@@ -606,6 +606,20 @@
   margin-bottom: var(--space-3);
 }
 
+.results-save-status {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.results-save-error {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
 .results-toolbar label {
   display: inline-flex;
   align-items: center;
@@ -769,6 +783,13 @@
 .results-field-warning {
   display: block;
   color: var(--color-warning);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.results-field-error {
+  display: block;
+  color: var(--color-danger);
   font-size: var(--text-sm);
   font-weight: 600;
 }
