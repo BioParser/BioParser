@@ -222,7 +222,7 @@ def test_render_artifact_markdown_merges_continuation_tables_and_paragraphs() ->
                         kind=BlockKind.TEXT,
                         role=BlockRole.BODY,
                         continuation_of="p2",
-                        content=TextContent(text="4 2 . 5 0 mm."),
+                        content=TextContent(text="42.50 mm."),
                     ),
                 ],
             ),
@@ -237,3 +237,59 @@ def test_render_artifact_markdown_merges_continuation_tables_and_paragraphs() ->
     pipe_rows = "\n".join(f"| Sp {i} | {10.0 + i:.1f} |" for i in range(60))
     pipe_blocks = split_blocks(f"| Taxon | Length |\n| --- | --- |\n{pipe_rows}", 1_000)
     assert len(pipe_blocks) >= 2 and all("| Taxon | Length |" in b for b in pipe_blocks)
+
+
+def test_spaced_decimal_fallback_is_gated_to_legacy_mineru_artifacts() -> None:
+    blocks = [
+        ContentBlock(
+            block_id="p0",
+            order=0,
+            kind=BlockKind.TEXT,
+            role=BlockRole.BODY,
+            content=TextContent(
+                text="Body length was 4 2 . 5 0 mm (p < 0 . 0 5.); range 1.2 3 . 4 and 5 . 1 7 5 . 4 9."
+            ),
+        ),
+        ContentBlock(
+            block_id="t0",
+            order=1,
+            kind=BlockKind.TABLE,
+            role=BlockRole.BODY,
+            content=TableContent(
+                cells=[
+                    TableCell(row=0, column=0, text="Trait"),
+                    TableCell(row=0, column=1, text="Value"),
+                    TableCell(row=1, column=0, text="FA"),
+                    TableCell(row=1, column=1, text="4 . 7 ± 0 . 9 4.0 – 6.0 (5 . 1 7 5 .49)"),
+                ]
+            ),
+        ),
+    ]
+    legacy_mineru = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="a" * 64,
+        parser=ParserInfo(name="mineru", version="7", configuration={}),
+        pages=[Page(page_number=1, width=1.0, height=1.0, blocks=blocks)],
+    )
+    mineru_v8 = legacy_mineru.model_copy(
+        update={"parser": ParserInfo(name="mineru", version="8", configuration={})}
+    )
+    default_v3 = legacy_mineru.model_copy(
+        update={"parser": ParserInfo(name="default", version="3", configuration={})}
+    )
+
+    legacy_md = clean_markdown(render_artifact_markdown(legacy_mineru))
+    assert "Body length was 42.50 mm (p < 0.05.); range 1.2 3.4 and 5.17 5.49." in legacy_md
+    assert "| FA | 4.7 ± 0.9 4.0 – 6.0 (5.17 5 .49) |" in legacy_md
+
+    v8_md = clean_markdown(render_artifact_markdown(mineru_v8))
+    assert "4 2 . 5 0 mm" in v8_md
+    assert "(5 . 1 7 5 .49)" in v8_md
+
+    default_md = clean_markdown(render_artifact_markdown(default_v3))
+    assert "4 2 . 5 0 mm" in default_md
+
+    # Direct clean_markdown collapses $...$ math digits without touching plain prose
+    assert clean_markdown("Table 1 . 2 specimens weighed $4 2 . 5 0$ g.") == (
+        "Table 1 . 2 specimens weighed $42.50$ g."
+    )

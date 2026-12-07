@@ -16,12 +16,14 @@ from bioparser.parser.models import (
     TableContent,
     TextContent,
 )
+from bioparser.parser_names import MINERU_PARSER_NAME
 
 DEFAULT_BLOCK_CHARS = 24_000
 HEAD_CHARS = 1_500
 DOC_CONTEXT_CHARS = 1_200
 TABLE_WEIGHT = 2
 _HEADING_BREAK = 0.6
+_MINERU_MATH_COLLAPSE_VERSION = 8
 
 _SKIP_ROLES = frozenset({BlockRole.HEADER, BlockRole.FOOTER, BlockRole.REFERENCE})
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -30,7 +32,7 @@ _IMAGE = re.compile(r"!\[([^\[\]]*)\]\([^()]*\)")
 _BLANK_RUNS = re.compile(r"\n{3,}")
 _MATH = re.compile(r"\$([^$\n]+)\$")
 _MATH_DIGIT_SPACE = re.compile(r"(?<=\d) +(?=[\d.])|(?<=\.) +(?=\d)")
-_SPACED_DECIMAL = re.compile(r"(?<![A-Za-z0-9])\d(?: +\d)* +\. +\d(?: +\d)*(?![A-Za-z0-9])")
+_SPACED_DOT = re.compile(r" +\. +")
 _HEADING = re.compile(r"#{1,6}[ \t]+(.+)")
 _NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*\.?|[IVXLC]+\.)\s+")
 _BACK_MATTER = re.compile(
@@ -166,6 +168,101 @@ def _duplicate_header_count(
     return count
 
 
+def _is_ascii_digit(ch: str) -> bool:
+    return "0" <= ch <= "9"
+
+
+def _starts_next_decimal(text: str, pos: int) -> bool:
+    """Return True if text at `pos` starts a decimal point followed by a digit."""
+    n = len(text)
+    j = pos
+    while j < n and text[j] == " ":
+        j += 1
+    if j >= n or text[j] != ".":
+        return False
+    j += 1
+    while j < n and text[j] == " ":
+        j += 1
+    return j < n and _is_ascii_digit(text[j])
+
+
+def _collapse_spaced_decimals(text: str) -> str:
+    """Collapse pre-v8 MinerU spaced decimals (``4 2 . 5 0`` -> ``42.50``) in linear time."""
+    if "." not in text:
+        return text
+    out: list[str] = []
+    copied = 0
+    n = len(text)
+    for dot in _SPACED_DOT.finditer(text):
+        left = dot.start()
+        if left <= copied or not _is_ascii_digit(text[left - 1]):
+            continue
+        int_digits: list[str] = []
+        match_start = left
+        pos = left
+        while True:
+            d_pos = pos - 1
+            if d_pos < copied or not _is_ascii_digit(text[d_pos]):
+                break
+            if d_pos > 0 and (text[d_pos - 1].isalnum() or text[d_pos - 1] == "."):
+                break
+            int_digits.append(text[d_pos])
+            match_start = d_pos
+            sp = d_pos - 1
+            while sp >= copied and text[sp] == " ":
+                sp -= 1
+            if sp < d_pos - 1 and sp >= copied and _is_ascii_digit(text[sp]):
+                pos = sp + 1
+            else:
+                break
+        if not int_digits:
+            continue
+
+        right = dot.end()
+        if right >= n or not _is_ascii_digit(text[right]):
+            continue
+        frac_digits: list[str] = []
+        match_end = right
+        pos = right
+        while pos < n and _is_ascii_digit(text[pos]):
+            d_end = pos + 1
+            if d_end < n and text[d_end].isalnum():
+                break
+            if _starts_next_decimal(text, d_end):
+                break
+            frac_digits.append(text[pos])
+            match_end = d_end
+            sp = d_end
+            while sp < n and text[sp] == " ":
+                sp += 1
+            if sp > d_end and sp < n and _is_ascii_digit(text[sp]):
+                pos = sp
+            else:
+                break
+        if not frac_digits:
+            continue
+
+        int_digits.reverse()
+        out.append(text[copied:match_start])
+        out.append("".join(int_digits) + "." + "".join(frac_digits))
+        copied = match_end
+
+    if copied == 0:
+        return text
+    out.append(text[copied:])
+    return "".join(out)
+
+
+def _needs_spaced_decimal_fallback(artifact: ParserArtifact) -> bool:
+    """Return True for cached MinerU artifacts produced before parser v8 collapsed math."""
+    if artifact.parser.name != MINERU_PARSER_NAME:
+        return False
+    try:
+        return int(artifact.parser.version) < _MINERU_MATH_COLLAPSE_VERSION
+    except ValueError:
+        return False
+
+
 def render_artifact_markdown(artifact: ParserArtifact) -> str:
     """Render a ParserArtifact's text and table blocks as clean Markdown + HTML tables.
 
@@ -242,7 +339,10 @@ def render_artifact_markdown(artifact: ParserArtifact) -> str:
                 table_state[block.block_id] = (len(parts) - 1, rows)
                 last_text_id = None
                 last_text_idx = -1
-    return "\n\n".join(parts)
+    rendered = "\n\n".join(parts)
+    if _needs_spaced_decimal_fallback(artifact):
+        return _collapse_spaced_decimals(rendered)
+    return rendered
 
 
 def _section_key(title: str) -> str:
@@ -257,7 +357,6 @@ def clean_markdown(text: str) -> str:
     t = _IMAGE.sub(lambda m: m.group(1).strip(), t)
     t = "\n".join(line.rstrip(" \t") for line in t.split("\n"))
     t = _MATH.sub(lambda m: "$" + _MATH_DIGIT_SPACE.sub("", m.group(1)) + "$", t)
-    t = _SPACED_DECIMAL.sub(lambda m: _MATH_DIGIT_SPACE.sub("", m.group(0)), t)
     kept_lines: list[str] = []
     removing = False
     for line in t.split("\n"):
