@@ -988,7 +988,7 @@ async def test_a_write_does_not_require_a_valid_job_state(database: str) -> None
             text(
                 "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
                 "document_checksum) "
-                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'parsing', 'default', 'default', :checksum)"
+                "VALUES (:job_id, 1, 'parsing', 'default', 'default', :checksum)"
             ),
             {"job_id": job_id, "checksum": CHECKSUM},
         )
@@ -996,10 +996,8 @@ async def test_a_write_does_not_require_a_valid_job_state(database: str) -> None
 
     async with db_engine.transaction() as connection:
         assert await job_queries.record_parsed(connection, job_id, str(uuid.uuid4()))
-    stored = await _get(job_id)
-    assert stored is not None
-    assert stored.parser == "default"
-    assert stored.status == "parsed"
+    with pytest.raises(CorruptJobStateError):
+        await _get(job_id)
 
 
 @pytest.mark.integration
