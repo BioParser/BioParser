@@ -11,6 +11,7 @@ from alembic import command
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 
 from bioparser.db.engine import sync_database_url
 from bioparser.db.migrate import alembic_config, main
@@ -32,6 +33,10 @@ _COLUMNS = {
     "cancelled_stage": ("YES", "text", None),
     "parsing_claims": ("NO", "integer", None),
     "extracting_claims": ("NO", "integer", None),
+    "parsing_started_at": ("YES", "timestamp with time zone", None),
+    "parsed_at": ("YES", "timestamp with time zone", None),
+    "extracting_started_at": ("YES", "timestamp with time zone", None),
+    "finished_at": ("YES", "timestamp with time zone", None),
     "created_at": ("NO", "timestamp with time zone", None),
     "updated_at": ("NO", "timestamp with time zone", None),
     "deleted_at": ("YES", "timestamp with time zone", None),
@@ -46,6 +51,10 @@ _CHECKS = {
     "jobs_failed_stage_check",
     "jobs_waiting_check",
     "jobs_cancelled_stage_check",
+    "jobs_parsing_started_at_check",
+    "jobs_parsed_at_check",
+    "jobs_extracting_started_at_check",
+    "jobs_finished_at_check",
 }
 _DOCUMENTS_COLUMNS = {
     "checksum": ("NO", "character varying", 64),
@@ -501,4 +510,61 @@ def test_downgrading_the_cancel_revision_fails_cancelled_jobs(
         }
         assert "cancelled_stage" not in _columns(admin, name)
     finally:
+        _drop_database(admin, name)
+
+
+@pytest.mark.integration
+def test_the_stage_times_revision_keeps_existing_jobs_without_times() -> None:
+    """Existing jobs have no stage times after the upgrade, and the downgrade drops them."""
+    raw = os.environ.get("BIOPARSER_TEST_DATABASE_URL")
+    if not raw:
+        pytest.skip("BIOPARSER_TEST_DATABASE_URL is not set")
+
+    admin_url = make_url(sync_database_url(raw)).set(database="postgres")
+    admin = admin_url.render_as_string(hide_password=False)
+    name = f"migrate_{uuid4().hex}"
+    _create_database(admin, name)
+    target = admin_url.set(database=name).render_as_string(hide_password=False)
+    engine = create_engine(target)
+    config = alembic_config(target)
+    done, queued = uuid4(), uuid4()
+    try:
+        command.upgrade(config, "20261203_120000")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO documents (checksum, display_name, size_bytes) "
+                    "VALUES (:checksum, NULL, 0)"
+                ),
+                {"checksum": "cd" * 32},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
+                    "document_checksum, parse_result_ref, extract_result_ref) VALUES "
+                    "(:done, 2, 'done', 'default', 'default', :checksum, 'p', 'e'), "
+                    "(:queued, 2, 'queued', 'default', 'default', :checksum, NULL, NULL)"
+                ),
+                {"done": done, "queued": queued, "checksum": "cd" * 32},
+            )
+
+        command.upgrade(config, "head")
+        with engine.begin() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT parsing_started_at, parsed_at, extracting_started_at, finished_at "
+                    "FROM jobs"
+                )
+            ).all()
+            assert [tuple(row) for row in rows] == [(None, None, None, None)] * 2
+        with pytest.raises(IntegrityError, match="jobs_finished_at_check"), engine.begin() as c:
+            c.execute(
+                text("UPDATE jobs SET finished_at = now() WHERE job_id = :id"), {"id": queued}
+            )
+
+        command.downgrade(config, "20261203_120000")
+        assert "finished_at" not in _columns(admin, name)
+        assert "jobs_finished_at_check" not in _check_names(admin, name)
+    finally:
+        engine.dispose()
         _drop_database(admin, name)

@@ -21,6 +21,10 @@ function job(id: string, status: JobStatus = "done"): JobList[number] {
     parser: "mineru",
     extractor: "default",
     document_checksum: "abc",
+    parsing_started_at: null,
+    parsed_at: null,
+    extracting_started_at: null,
+    finished_at: null,
   };
   if (status === "failed") {
     return {
@@ -190,6 +194,25 @@ describe("Dashboard", () => {
     expect(rows[1].querySelector("time")?.dateTime).toBe("2026-11-06T12:00:00Z");
   });
 
+  it("shows the total time of a done job, from upload to result", async () => {
+    jobs = [
+      { ...job("timed"), finished_at: "2026-11-06T12:04:05Z" },
+      // Older than the stage times, still running, or ended without a result.
+      job("untimed"),
+      job("running", "extracting"),
+      { ...job("stopped", "failed"), finished_at: "2026-11-06T12:01:00Z" },
+    ];
+    mount();
+    await screen.findByRole("link", { name: "timed.pdf" });
+    const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headings.at(-1)).toBe("Total time");
+    const totals = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td:last-child")?.textContent);
+    expect(totals).toEqual(["4 min 5 s", "—", "—", "—"]);
+  });
+
   it("shows a cancelled job by its stage, and filters by cancelled", async () => {
     const stoppedLate: JobList[number] = {
       job_id: "one",
@@ -199,6 +222,10 @@ describe("Dashboard", () => {
       parser: "mineru",
       extractor: "default",
       document_checksum: "abc",
+      parsing_started_at: null,
+      parsed_at: null,
+      extracting_started_at: null,
+      finished_at: null,
       status: "cancelled",
       cancelled_stage: "extracting",
     };

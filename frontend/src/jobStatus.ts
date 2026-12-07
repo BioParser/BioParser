@@ -46,8 +46,8 @@ export function jobStatusLabel(job: JobStatusFullResponse): string {
 
 export const WAITING_LABEL = "Waiting";
 
-// The job a page has, as a cancel left it. A cancel changes only the status and the stage, so
-// the stored record stays, and the wait and anything else of the old status go.
+// The job a page has, as a cancel left it. A cancel changes only the status, the stage and
+// finished_at, so the stored record stays, and the wait and anything else of the old status go.
 export function cancelledJob(
   job: JobStatusFullResponse,
   cancel: CancelledJobResponse,
@@ -62,5 +62,11 @@ export function cancelledJob(
     parser: job.parser,
     extractor: job.extractor,
     document_checksum: job.document_checksum,
+    // A cancel ends the job, but its short response has no time. The page shows the job
+    // as cancelled with the times it had, and a reload shows when it ended.
+    parsing_started_at: job.parsing_started_at,
+    parsed_at: job.parsed_at,
+    extracting_started_at: job.extracting_started_at,
+    finished_at: null,
   };
 }

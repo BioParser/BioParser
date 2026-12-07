@@ -178,8 +178,8 @@ export async function deleteJob(jobId: string, signal?: AbortSignal): Promise<vo
 }
 
 // Cancels a job that has not finished and returns the short job, as getJob without detail=full
-// does. The stored record does not change, so the caller applies the body to the job it has (see
-// cancelledJob). 409 job_already_finished when the job is already done, failed or cancelled.
+// does. The stored record does not change apart from finished_at, so the caller applies the body
+// to the job it has (see cancelledJob). 409 job_already_finished when the job is already done, failed or cancelled.
 export function cancelJob(jobId: string, signal?: AbortSignal): Promise<CancelledJobResponse> {
   return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", signal });
 }

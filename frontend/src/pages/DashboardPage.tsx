@@ -9,6 +9,7 @@ import {
   WAITING_LABEL,
   waitingFor,
 } from "../jobStatus";
+import { formatDuration, isoDuration, jobTimes } from "../jobTiming";
 import type { DeletedJobState } from "./JobDetailPage";
 
 const INTERVAL = 5000;
@@ -61,6 +62,13 @@ function Progress({ job }: { job: JobList[number] }) {
       ))}
     </ol>
   );
+}
+
+// From upload to result, for a done job. The job's page times the other statuses.
+function TotalTime({ job }: { job: JobList[number] }) {
+  const total = job.status === "done" ? jobTimes(job, Date.now()).total : null;
+  if (total === null) return <>—</>;
+  return <time dateTime={isoDuration(total)}>{formatDuration(total)}</time>;
 }
 
 export function DashboardPage() {
@@ -199,13 +207,19 @@ export function DashboardPage() {
                   <caption>Jobs, newest first</caption>
                   <thead>
                     <tr>
-                      {["File", "Status", "Progress", "Parser", "Extractor", "Created"].map(
-                        (heading) => (
-                          <th key={heading} scope="col">
-                            {heading}
-                          </th>
-                        ),
-                      )}
+                      {[
+                        "File",
+                        "Status",
+                        "Progress",
+                        "Parser",
+                        "Extractor",
+                        "Created",
+                        "Total time",
+                      ].map((heading) => (
+                        <th key={heading} scope="col">
+                          {heading}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
@@ -237,6 +251,9 @@ export function DashboardPage() {
                           <time dateTime={job.created_at}>
                             {new Date(job.created_at).toLocaleString()}
                           </time>
+                        </td>
+                        <td>
+                          <TotalTime job={job} />
                         </td>
                       </tr>
                     ))}

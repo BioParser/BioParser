@@ -1430,7 +1430,7 @@
     "/api/jobs/{job_id}": {
       "get": {
         "summary": "Job Status",
-        "description": "The job.\n\n`queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,\n`waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while\nthe stage's service cannot take the job, and `waiting_since` is when that wait began.\nBoth are null otherwise. `failed` is `job_id`, `status`, `error`, and\n`failed_stage`, the status the job had when it failed. `cancelled` is `job_id`,\n`status`, and `cancelled_stage`, the status the job had when it was cancelled. The\nETS rows are `GET /api/jobs/{job_id}/ets`. This route does not read the extraction\nartifact.\n\n`?detail=full` adds the stored record: `created_at`, `display_name`, `title`, `parser`,\n`extractor`, and `document_checksum`.",
+        "description": "The job.\n\n`queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,\n`waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while\nthe stage's service cannot take the job, and `waiting_since` is when that wait began.\nBoth are null otherwise. `failed` is `job_id`, `status`, `error`, and\n`failed_stage`, the status the job had when it failed. `cancelled` is `job_id`,\n`status`, and `cancelled_stage`, the status the job had when it was cancelled. The\nETS rows are `GET /api/jobs/{job_id}/ets`. This route does not read the extraction\nartifact.\n\n`?detail=full` adds the stored record: `created_at`, `display_name`, `title`, `parser`,\n`extractor`, `document_checksum`, and the stage times `parsing_started_at`,\n`parsed_at`, `extracting_started_at`, and `finished_at`.",
         "operationId": "job_status_api_jobs__job_id__get",
         "security": [
           {
@@ -1735,7 +1735,7 @@
     "/api/jobs/{job_id}/cancel": {
       "post": {
         "summary": "Cancel Job",
-        "description": "Cancel a job that is `queued`, `parsing`, `parsed` or `extracting`.\n\nThe job becomes `cancelled`, a final status. The body is the job as\n`GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the\nstatus the job had when it was cancelled. The stored record does not change, so a\nclient can apply these fields to the job it already has. `?detail=full` adds the\nstored record, as on the reads. The check and the write are one statement, so a job\nthat finishes at the same moment keeps its result and the cancel is `409`. Work\nthat is already running is not stopped: its result is not recorded. A parser\nartifact stored before or after the cancel stays and can be reused.",
+        "description": "Cancel a job that is `queued`, `parsing`, `parsed` or `extracting`.\n\nThe job becomes `cancelled`, a final status. The body is the job as\n`GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the\nstatus the job had when it was cancelled. The stored record does not change apart\nfrom `finished_at`, so a client can apply these fields to the job it already has.\n`?detail=full` adds the stored record, as on the reads. The check and the write are one statement, so a job\nthat finishes at the same moment keeps its result and the cancel is `409`. Work\nthat is already running is not stopped: its result is not recorded. A parser\nartifact stored before or after the cancel stays and can be reused.",
         "operationId": "cancel_job_api_jobs__job_id__cancel_post",
         "security": [
           {
@@ -2681,6 +2681,58 @@
             "type": "string",
             "title": "Document Checksum"
           },
+          "parsing_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsing Started At",
+            "description": "When the latest parse attempt started"
+          },
+          "parsed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsed At",
+            "description": "When the parse finished"
+          },
+          "extracting_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracting Started At",
+            "description": "When the latest extraction attempt started"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At",
+            "description": "When the job became done, failed or cancelled"
+          },
           "job_id": {
             "type": "string",
             "format": "uuid",
@@ -2711,6 +2763,10 @@
           "parser",
           "extractor",
           "document_checksum",
+          "parsing_started_at",
+          "parsed_at",
+          "extracting_started_at",
+          "finished_at",
           "job_id",
           "status",
           "cancelled_stage"
@@ -3738,6 +3794,58 @@
             "type": "string",
             "title": "Document Checksum"
           },
+          "parsing_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsing Started At",
+            "description": "When the latest parse attempt started"
+          },
+          "parsed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsed At",
+            "description": "When the parse finished"
+          },
+          "extracting_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracting Started At",
+            "description": "When the latest extraction attempt started"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At",
+            "description": "When the job became done, failed or cancelled"
+          },
           "job_id": {
             "type": "string",
             "format": "uuid",
@@ -3771,6 +3879,10 @@
           "parser",
           "extractor",
           "document_checksum",
+          "parsing_started_at",
+          "parsed_at",
+          "extracting_started_at",
+          "finished_at",
           "job_id",
           "status",
           "error",
@@ -3915,6 +4027,58 @@
             "type": "string",
             "title": "Document Checksum"
           },
+          "parsing_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsing Started At",
+            "description": "When the latest parse attempt started"
+          },
+          "parsed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsed At",
+            "description": "When the parse finished"
+          },
+          "extracting_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracting Started At",
+            "description": "When the latest extraction attempt started"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At",
+            "description": "When the job became done, failed or cancelled"
+          },
           "job_id": {
             "type": "string",
             "format": "uuid",
@@ -3968,6 +4132,10 @@
           "parser",
           "extractor",
           "document_checksum",
+          "parsing_started_at",
+          "parsed_at",
+          "extracting_started_at",
+          "finished_at",
           "job_id",
           "status",
           "waiting_for",

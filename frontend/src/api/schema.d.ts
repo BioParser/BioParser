@@ -156,7 +156,8 @@ export interface paths {
          *     artifact.
          *
          *     `?detail=full` adds the stored record: `created_at`, `display_name`, `title`, `parser`,
-         *     `extractor`, and `document_checksum`.
+         *     `extractor`, `document_checksum`, and the stage times `parsing_started_at`,
+         *     `parsed_at`, `extracting_started_at`, and `finished_at`.
          */
         get: operations["job_status_api_jobs__job_id__get"];
         put?: never;
@@ -191,9 +192,9 @@ export interface paths {
          *
          *     The job becomes `cancelled`, a final status. The body is the job as
          *     `GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the
-         *     status the job had when it was cancelled. The stored record does not change, so a
-         *     client can apply these fields to the job it already has. `?detail=full` adds the
-         *     stored record, as on the reads. The check and the write are one statement, so a job
+         *     status the job had when it was cancelled. The stored record does not change apart
+         *     from `finished_at`, so a client can apply these fields to the job it already has.
+         *     `?detail=full` adds the stored record, as on the reads. The check and the write are one statement, so a job
          *     that finishes at the same moment keeps its result and the cancel is `409`. Work
          *     that is already running is not stopped: its result is not recorded. A parser
          *     artifact stored before or after the cancel stays and can be reused.
@@ -379,6 +380,26 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
@@ -697,6 +718,26 @@ export interface components {
             /** Document Checksum */
             document_checksum: string;
             /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
+            /**
              * Job Id
              * Format: uuid
              */
@@ -787,6 +828,26 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid

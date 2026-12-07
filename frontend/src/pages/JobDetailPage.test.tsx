@@ -13,6 +13,10 @@ const metadata = {
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
 };
 const clients: QueryClient[] = [];
 afterEach(() => {
@@ -110,6 +114,79 @@ describe("JobDetailPage", () => {
       expect(fetchMock.mock.calls.length).toBe(status === "done" ? 2 : 1);
     },
   );
+
+  // The value beside a label in the job's details.
+  function detail(label: string): string | null | undefined {
+    return screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+  }
+
+  it("shows how long the parse, the extraction and the whole job took", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: RequestInfo | URL) =>
+        answer(path, {
+          ...metadata,
+          status: "done",
+          waiting_for: null,
+          waiting_since: null,
+          parsing_started_at: "2026-11-10T10:01:00Z",
+          parsed_at: "2026-11-10T10:03:00Z",
+          extracting_started_at: "2026-11-10T10:04:00Z",
+          finished_at: "2026-11-10T10:09:30Z",
+        }),
+      ),
+    );
+    renderPage();
+    await screen.findByText("Status: done");
+    expect(detail("Parse time")).toBe("2 min");
+    expect(detail("Extraction time")).toBe("5 min 30 s");
+    // From the upload to the result: the queue and any wait count too.
+    expect(detail("Total time")).toBe("9 min 30 s");
+    const total = screen.getByText("9 min 30 s");
+    expect(total.tagName).toBe("TIME");
+    expect(total.getAttribute("datetime")).toBe("PT570S");
+  });
+
+  it("counts a running job's time up while the page is open", async () => {
+    vi.useFakeTimers({ now: new Date("2026-11-10T10:00:40Z") });
+    stubJob("parsing");
+    renderPage();
+    await tick();
+    expect(detail("Parse time")).toBe("—");
+    expect(detail("Total time")).toBe("40 s so far");
+    await tick(2000);
+    expect(detail("Total time")).toBe("42 s so far");
+  });
+
+  it("says a failed job's time ran until it failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          ...metadata,
+          status: "failed",
+          error: { code: "parse_failed" },
+          failed_stage: "parsing",
+          parsing_started_at: "2026-11-10T10:00:05Z",
+          finished_at: "2026-11-10T10:01:00Z",
+        }),
+      ),
+    );
+    renderPage();
+    await screen.findByText("Status: failed");
+    expect(detail("Parse time")).toBe("—");
+    expect(detail("Extraction time")).toBe("—");
+    expect(detail("Total time")).toBe("1 min, until it failed");
+  });
+
+  it("shows no times for a job older than the stage times", async () => {
+    stubJob("done");
+    renderPage();
+    await screen.findByText("Status: done");
+    expect(detail("Parse time")).toBe("—");
+    expect(detail("Extraction time")).toBe("—");
+    expect(detail("Total time")).toBe("—");
+  });
 
   it("shows the file, job ID, parser, extractor and creation time", async () => {
     stubJob("queued");

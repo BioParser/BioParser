@@ -77,6 +77,18 @@ SafeErrorCode = Literal[
     "internal_error",
 ]
 
+# The statuses a job may have once each stage time is set.
+_STAGE_TIME_STATUSES: Mapping[str, frozenset[JobStatus]] = MappingProxyType(
+    {
+        "parsing_started_at": frozenset(
+            {"parsing", "parsed", "extracting", "done", "failed", "cancelled"}
+        ),
+        "parsed_at": frozenset({"parsed", "extracting", "done", "failed", "cancelled"}),
+        "extracting_started_at": frozenset({"extracting", "done", "failed", "cancelled"}),
+        "finished_at": frozenset({"done", "failed", "cancelled"}),
+    }
+)
+
 # Schema version for the JobState contract. Bump the version up when the shape of JobState
 # changes in a way that is not backward compatible, so a stored record from
 # an older version is recognized as such rather than silently misread.
@@ -116,6 +128,14 @@ class JobState(BaseModel):
     parsing_claims: int = Field(default=0, ge=0)
     extracting_claims: int = Field(default=0, ge=0)
     created_at: AwareDatetime
+    # When each stage started and ended. A claim overwrites its stage's start time, so a
+    # retried stage keeps the start of its latest attempt: for a stage that ended, the
+    # attempt that succeeded. `finished_at` is when the job became done, failed or
+    # cancelled. All are empty on jobs created before they were recorded.
+    parsing_started_at: AwareDatetime | None = None
+    parsed_at: AwareDatetime | None = None
+    extracting_started_at: AwareDatetime | None = None
+    finished_at: AwareDatetime | None = None
 
     def claims(self, status: JobStatus) -> int:
         """How many times this stage has been claimed. Other statuses are not claims."""
@@ -156,6 +176,16 @@ class JobState(BaseModel):
             )
         if self.waiting_for is not None and self.status not in WAITING_STATUSES[self.waiting_for]:
             raise ValueError(f"status={self.status!r} cannot be waiting for the {self.waiting_for}")
+        return self
+
+    @model_validator(mode="after")
+    def _stage_times_match_status(self) -> Self:
+        # The same rules as the jobs table's checks: a time is never set before the status
+        # that writes it. A missing time is allowed, for jobs older than these fields.
+        reached = _STAGE_TIME_STATUSES
+        for name in ("parsing_started_at", "parsed_at", "extracting_started_at", "finished_at"):
+            if getattr(self, name) is not None and self.status not in reached[name]:
+                raise ValueError(f"status={self.status!r} cannot have {name} set")
         return self
 
     @model_validator(mode="after")

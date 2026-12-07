@@ -97,6 +97,12 @@ archive. PDFs and versioned outputs live behind an artifact storage interface:
   are each one statement. The statement changes its own columns and matches only a status
   that may make that change. No matching row leaves the job as it is. `created_at`
   and `updated_at` are set by the database. The update trigger sets `updated_at`.
+- **Stage times:** the same statements set `parsing_started_at` and
+  `extracting_started_at` (each claim, so a retry overwrites them), `parsed_at`, and
+  `finished_at` (done, failed, or cancelled), from the database clock. A check
+  constraint keeps each one empty until the job has reached its status. `updated_at`
+  cannot stand in for them: it changes on every write. Rows older than these columns
+  keep them empty.
 - **Waits:** when MinerU or vLLM cannot take the job, the stage defers it and
   records `waiting_for` (`parser` or `extractor`). It sets `waiting_since` only if it
   is empty, and writes nothing when the row already records that wait. The status and
@@ -302,6 +308,10 @@ Job state holds the document checksum and the artifact paths, typed `ArtifactPat
 | `cancelled_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `cancelled`. It is the status the job had when it was cancelled. |
 | `waiting_for` | `parser` or `extractor` | Set while the stage's service cannot take the job and the job is deferred. `parser` only in `queued` or `parsing`, `extractor` only in `parsed` or `extracting`. Cleared by a claim, a retry, a failure, or a cancel. |
 | `waiting_since` | timestamp | Set together with `waiting_for`: when that wait began. A later deferral keeps it. |
+| `parsing_started_at` | timestamp | When the latest parse claim started. Not in `queued`. |
+| `parsed_at` | timestamp | When the job became `parsed`. Not in `queued` or `parsing`. |
+| `extracting_started_at` | timestamp | When the latest extraction claim started. Only from `extracting` on. |
+| `finished_at` | timestamp | When the job became `done`, `failed`, or `cancelled`. Only in those statuses. |
 
 Queue messages carry only `job_id`. Workers read the checksum and the result paths from job state.
 
