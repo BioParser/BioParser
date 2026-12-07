@@ -257,21 +257,18 @@ describe("StartJobPage", () => {
     const fetchMock = stubApi();
     renderPage();
     fireEvent.click(within(screen.getByRole("group", { name: "Parser" })).getByLabelText("MinerU"));
-    fireEvent.click(
-      within(screen.getByRole("group", { name: "Extractor" })).getByLabelText("Mendel"),
-    );
     chooseFiles(pdf("a.pdf"));
     fireEvent.change(screen.getByRole("textbox", { name: "Title for a.pdf" }), {
-      target: { value: "Paper for Mendel" },
+      target: { value: "Paper on MinerU" },
     });
     await startJobs();
     const uploadCall = fetchMock.mock.calls.find(isUpload);
     const body = uploadCall?.[1]?.body;
-    expect(body instanceof FormData ? body.get("title") : undefined).toBe("Paper for Mendel");
+    expect(body instanceof FormData ? body.get("title") : undefined).toBe("Paper on MinerU");
     const startCall = fetchMock.mock.calls.find(([path]) => String(path).endsWith("/jobs"));
     expect(JSON.parse(String(startCall?.[1]?.body))).toEqual({
       parser: "mineru",
-      extractor: "mendel",
+      extractor: "default",
     });
   });
 
