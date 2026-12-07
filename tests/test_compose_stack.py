@@ -22,7 +22,6 @@ from pathlib import Path
 
 import httpx2
 import pytest
-
 from scripts.generate_secrets import make_secrets
 
 pytestmark = [

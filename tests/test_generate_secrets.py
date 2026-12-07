@@ -9,8 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-
-import scripts.generate_secrets as generate_secrets
+from scripts import generate_secrets
 from scripts.generate_secrets import (
     DIRECTORY_VARIABLE,
     EXTERNAL,
