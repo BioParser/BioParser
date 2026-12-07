@@ -2,7 +2,7 @@
 
 Run it in the directory that holds docker-compose.yml:
 
-    python3 src/bioparser/scripts/generate_secrets.py
+    python3 scripts/generate_secrets.py
 
 The files go to the directory that Compose reads: BIOPARSER_SECRETS_DIR from the shell, else
 its last value in .env, else ./secrets. A file that exists keeps its value. To rotate a secret,

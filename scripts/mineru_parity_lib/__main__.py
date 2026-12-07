@@ -1,4 +1,4 @@
-"""Parity and performance command: ``python -m tests.mineru.parity``."""
+"""Parity CLI implementation. Run ``uv run python scripts/mineru_parity.py``."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ _CPU_TIERS: tuple[MinerUTier, ...] = ("flash", "basic")
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compare an unpatched MinerU image with the patched image."
+        prog="mineru_parity",
+        description="Compare an unpatched MinerU image with the patched image.",
     )
     parser.add_argument("--device", choices=("cpu", "gpu"), required=True)
     parser.add_argument("--baseline-image", required=True)

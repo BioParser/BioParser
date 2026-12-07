@@ -22,7 +22,7 @@ Compose runs eight services:
 
 - `traefik` terminates TLS/HTTPS on host port `TRAEFIK_HTTPS_PORT` (default 443), limits the request rate of each client IP address, enforces Basic Authentication (users from the file in `TRAEFIK_USERS_FILE`, which you make; the repository ships none), and routes internally to `http://bioparser:8080`. Plain HTTP is disabled so credentials never travel unencrypted. It runs as unprivileged user `65534:65534` (`nobody`), uses file-based configuration (`docker/traefik/bioparser.yml`), and requires no Docker socket access.
 
-The README has the default install and start commands. This page covers env vars, secrets, networking, logs, HTTPS, and `test_prompt`.
+The README has the default install and start commands. This page covers env vars, secrets, networking, logs, HTTPS, and `scripts/test_prompt.py`.
 
 ## Environment
 
@@ -65,7 +65,7 @@ With `docker-compose.traefik.yml`:
 `TRAEFIK_LOG_LEVEL`: log verbosity for Traefik (default `INFO`).  
 `TRAEFIK_USERS_FILE`: required. Path to the Basic Auth users file you made (see below). Compose refuses to start Traefik while it is empty.  
 
-Inside Compose, the extractor worker uses `BIOPARSER_VLLM_BASE_URL=http://vllm:8000/v1`, and the parser worker uses `BIOPARSER_MINERU_BASE_URL=http://mineru:8000`. On the host, `test_prompt` should use `http://localhost:8000/v1` (the default in `.env.example`).
+Inside Compose, the extractor worker uses `BIOPARSER_VLLM_BASE_URL=http://vllm:8000/v1`, and the parser worker uses `BIOPARSER_MINERU_BASE_URL=http://mineru:8000`. On the host, `scripts/test_prompt.py` should use `http://localhost:8000/v1` (the default in `.env.example`).
 
 Weights cache on the host at `~/.cache/huggingface` (or `%USERPROFILE%/.cache/huggingface` on Windows; override with `HF_CACHE_DIR`).
 
@@ -76,7 +76,7 @@ Weights cache on the host at `~/.cache/huggingface` (or `%USERPROFILE%/.cache/hu
 Make the files before the first start, in the directory that holds `docker-compose.yml`:
 
 ```sh
-python3 src/bioparser/scripts/generate_secrets.py
+python3 scripts/generate_secrets.py
 ```
 
 The script writes a random value of 64 hex digits to each file that does not exist. It does not change a file that exists. Your own value must be printable ASCII without spaces, double quotes or backslashes.
@@ -214,20 +214,20 @@ Traefik uses file-based configuration (`docker/traefik/bioparser.yml`), runs as 
 
 ## Test prompt
 
-`test_prompt` sends one prompt to vLLM. It does not go through the FastAPI app. Needs [uv](https://docs.astral.sh/uv/) and Python 3.13 on the host (`uv sync`).
+`scripts/test_prompt.py` sends one prompt to vLLM. It does not go through the FastAPI app. Needs [uv](https://docs.astral.sh/uv/) and Python 3.13 on the host (`uv sync`).
 
 With Compose vLLM published on localhost:8000:
 
 ```sh
-uv run test_prompt "Say hello in one sentence"
-uv run test_prompt --help
-uv run test_prompt "Summarize this" --system-prompt "Be brief" --temperature 0.0 --max-tokens 256
+uv run python scripts/test_prompt.py "Say hello in one sentence"
+uv run python scripts/test_prompt.py --help
+uv run python scripts/test_prompt.py "Summarize this" --system-prompt "Be brief" --temperature 0.0 --max-tokens 256
 ```
 
 Override the URL if needed:
 
 ```sh
-BIOPARSER_VLLM_BASE_URL=http://localhost:8000/v1 uv run test_prompt "Hello"
+BIOPARSER_VLLM_BASE_URL=http://localhost:8000/v1 uv run python scripts/test_prompt.py "Hello"
 ```
 
-If vLLM is still loading, `test_prompt` exits with a short message instead of a connection traceback. Wait until `curl http://127.0.0.1:8000/health` succeeds, then retry.
+If vLLM is still loading, the script exits with a short message instead of a connection traceback. Wait until `curl http://127.0.0.1:8000/health` succeeds, then retry.

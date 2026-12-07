@@ -1,18 +1,18 @@
 # PDF parser
 
-Parse jobs use the MinerU backend (`parser: "mineru"`). The host scripts `pdf-parse` and `pdf-view` call the same backend. The parser worker reaches MinerU at `BIOPARSER_MINERU_BASE_URL` (Compose: `http://mineru:8000`).
+Parse jobs use the MinerU backend (`parser: "mineru"`). The host tools `scripts/pdfparse.py` and `scripts/pdf_view.py` call the same backend. The parser worker reaches MinerU at `BIOPARSER_MINERU_BASE_URL` (Compose: `http://mineru:8000`).
 
 ```sh
-uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf --backend mineru -o artifact.json
+uv run python scripts/pdfparse.py tests/parser/fixtures/plos-biology-3000248.pdf --backend mineru -o artifact.json
 ```
 
 Omit `-o` to print the artifact JSON to stdout.
 
 ```sh
-uv run pdf-view tests/parser/fixtures/plos-biology-1002000.pdf
+uv run python scripts/pdf_view.py tests/parser/fixtures/plos-biology-1002000.pdf
 ```
 
-Then open `http://127.0.0.1:8765/` (loopback only; change with `--port`). Run `uv run pdf-view` with no file to upload a PDF in the browser. For MinerU it lists every tier (`flash` through `advanced`) and disables choices that `GET /v1/tiers` on the running service does not advertise; re-parse and cache are per tier. After a parse the status line shows the tier.
+Then open `http://127.0.0.1:8765/` (loopback only; change with `--port`). Run `uv run python scripts/pdf_view.py` with no file to upload a PDF in the browser. For MinerU it lists every tier (`flash` through `advanced`) and disables choices that `GET /v1/tiers` on the running service does not advertise; re-parse and cache are per tier. After a parse the status line shows the tier.
 
 ## Advent symbol fonts
 
@@ -54,7 +54,7 @@ On the host, run the image built for Compose with its port on loopback (the Comp
 ```sh
 docker build -f docker/mineru.Dockerfile --target cpu -t bioparser-mineru:cpu .
 docker run --rm -d --name mineru-host -p 127.0.0.1:8001:8000 bioparser-mineru:cpu
-uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf --backend mineru -o artifact.json
+uv run python scripts/pdfparse.py tests/parser/fixtures/plos-biology-3000248.pdf --backend mineru -o artifact.json
 ```
 
 The scripts reach MinerU at `BIOPARSER_MINERU_BASE_URL`, default `http://127.0.0.1:8001`.
@@ -73,7 +73,7 @@ docker build -f docker/mineru.Dockerfile --target cpu -t bioparser-mineru:cpu .
 docker build -f docker/mineru.Dockerfile --target gpu -t bioparser-mineru:gpu .
 ```
 
-`APPLY_PATCHES=0` builds the same image without the MinerU patches. The install and the model download stay in earlier layers, so the unpatched tag and the patched tag share them. A value other than 0 or 1 fails the build. The commands, the CPU and GPU runs, and the report are in [tests/mineru/parity/README.md](../tests/mineru/parity/README.md).
+`APPLY_PATCHES=0` builds the same image without the MinerU patches. The install and the model download stay in earlier layers, so the unpatched tag and the patched tag share them. A value other than 0 or 1 fails the build. The commands, the CPU and GPU runs, and the report are in [scripts/mineru_parity_lib/README.md](../scripts/mineru_parity_lib/README.md).
 
 Each target downloads and verifies the models of its tier at build time (`mineru-models-download --tier basic`, or `--tier standard --vlm-engine vllm`). The download has no revision option, so it follows the current Hugging Face weights. The MinerU package is pinned, and so is DocVortex, the library that builds MinerU's middle.json: MinerU accepts any DocVortex 0.6.x from 0.6.24, so an unpinned build could change the output under the same MinerU version. Other dependencies (vLLM, torch, transformers) are not locked. `tests/parser/mineru/test_docker_image.py` checks both pins against the mapper's `MINERU_VERSION` and `DOCVORTEX_VERSION`. The running image sets `MINERU_MODEL_SOURCE=local` and `HF_HUB_OFFLINE=1`, so it never fetches weights. It loads the models at start (`--preload-models`); `GET /v1/health` answers once they are ready. Uploads and results are kept for an hour (`MINERU_API_RETENTION_SECONDS`), and the interactive API docs are off. The tier ceiling the service serves is the image command, `--tier`: `basic` in the cpu target, `advanced` in the gpu target. The number of parses that run at once is `--concurrency`, from `MINERU_API_CONCURRENCY` (default 1, set by Compose). Compose does not override the tier. The cpu target sets `MINERU_MODEL_ONNX_DEVICE=cpu`: otherwise MinerU 4.1+ probes for a GPU at the first parse, may time a calibration run, and writes its choice to its config file.
 

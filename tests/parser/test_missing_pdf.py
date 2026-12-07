@@ -7,7 +7,7 @@ import pytest
 
 from bioparser.parser import PARSER_BACKENDS
 from bioparser.parser.backend.factory import get_parser
-from bioparser.scripts import pdfparse
+from scripts import pdfparse
 
 PLANTED_DIR = "planted-secret-dir"
 

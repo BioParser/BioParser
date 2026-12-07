@@ -43,7 +43,7 @@ from bioparser.logging_config import stopwatch
 type MinerUTier = Literal["flash", "basic", "standard", "advanced"]
 MINERU_TIERS: tuple[MinerUTier, ...] = get_args(MinerUTier.__value__)
 DEFAULT_TIER: MinerUTier = "basic"
-# Where the host scripts (pdf-parse, pdf-view) find mineru-api when BIOPARSER_MINERU_BASE_URL is
+# Where the host tools in scripts/ find mineru-api when BIOPARSER_MINERU_BASE_URL is
 # unset: a container run on loopback (docs/parser.md). The worker is always given a URL.
 DEFAULT_BASE_URL = "http://127.0.0.1:8001"
 OCR_MODE = "auto"

@@ -27,7 +27,7 @@ Prerequisites: Docker with Compose v2. The default stack uses an NVIDIA GPU and 
    its passwords in `.env` needs one more step: see [Secrets](docs/docker-compose.md#secrets).
 
 ```sh
-   python3 src/bioparser/scripts/generate_secrets.py
+   python3 scripts/generate_secrets.py
 ```
 
    Write a Hugging Face **read** token with access to the private default model
@@ -74,7 +74,7 @@ Stop with `Ctrl+C` or `docker compose down`.
 | Grafana (logs of all services) | `http://localhost:3000` (user `admin`) |
 | MinerU, Redis, Postgres, Loki, Alloy, docker-api | not published (internal network only) |
 
-Published ports bind to `127.0.0.1` only. Ports, environment variables, log queries, and `test_prompt`: [docs/docker-compose.md](docs/docker-compose.md).
+Published ports bind to `127.0.0.1` only. Ports, environment variables, log queries, and `scripts/test_prompt.py`: [docs/docker-compose.md](docs/docker-compose.md).
 
 ## Default extraction path
 
@@ -144,20 +144,24 @@ BIOPARSER_UI_DIST_PATH=frontend/dist uv run bioparser
 ### Parse a PDF
 
 ```sh
-uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
+uv run python scripts/pdfparse.py tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
 ```
 
+<<<<<<< HEAD
 Omit `-o` to print the artifact JSON to stdout. Parsing uses the MinerU backend (a running MinerU service or Compose stack). For the PDF viewer (`pdf-view`), CLI options, or building the worker image, see [docs/parser.md](docs/parser.md).
+=======
+Omit `-o` to print the artifact JSON to stdout. This uses the default backend. For the PDF viewer (`scripts/pdf_view.py`), the MinerU backend, or building the worker image, see [docs/parser.md](docs/parser.md).
+>>>>>>> 30ee338d (Move developer scripts out of the bioparser package)
 
 ### Send a prompt to vLLM
 
 With the Compose stack running:
 
 ```sh
-uv run test_prompt "Say hello in one sentence"
+uv run python scripts/test_prompt.py "Say hello in one sentence"
 ```
 
-This calls vLLM directly, not the API. Options: `uv run test_prompt --help`.
+This calls vLLM directly, not the API. Options: `uv run python scripts/test_prompt.py --help`.
 
 ## Checks and tests
 
@@ -207,7 +211,7 @@ Run them on all files: `uv run pre-commit run --all-files`.
 - [Extraction artifact](docs/extraction-artifact.md): grounded observation schema and table-cell citations
 - [ETS adapter](docs/ets-adapter.md): mapping grounded observations to ETS v0.10 rows
 - [API](docs/api.md): HTTP contract, current scope, module layout
-- [Docker Compose](docs/docker-compose.md): services, environment variables, logs, `test_prompt`
+- [Docker Compose](docs/docker-compose.md): services, environment variables, logs, host scripts
 - [Local PDF parser](docs/parser.md): parser backends and the dev viewer
 - [Collaboration practices](docs/collaboration.md): branching, PRs, reviews
 - [Definition of Done](docs/dod.md)

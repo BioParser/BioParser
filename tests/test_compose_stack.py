@@ -23,7 +23,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from bioparser.scripts.generate_secrets import make_secrets
+from scripts.generate_secrets import make_secrets
 
 pytestmark = [
     pytest.mark.compose,

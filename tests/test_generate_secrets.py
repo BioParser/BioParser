@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from bioparser.scripts import generate_secrets
-from bioparser.scripts.generate_secrets import (
+import scripts.generate_secrets as generate_secrets
+from scripts.generate_secrets import (
     DIRECTORY_VARIABLE,
     EXTERNAL,
     GENERATED,
