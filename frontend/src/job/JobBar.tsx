@@ -212,7 +212,7 @@ export function JobBar({
       {job && deleting && (
         <DeleteDialog
           jobId={jobId}
-          displayName={job.display_name}
+          displayName={job.title ?? job.display_name}
           onClose={() => setDeleting(false)}
         />
       )}
