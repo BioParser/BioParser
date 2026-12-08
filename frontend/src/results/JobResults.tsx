@@ -31,6 +31,8 @@ import { flagsRow, informationalLabel, parseWarnings, warningText } from "./warn
 // Blurring an input, downloading, or leaving the page flushes immediately.
 export const AUTOSAVE_DEBOUNCE_MS = 400;
 const MAX_EDIT_VALUE_LENGTH = 4000;
+// Matches UpdateEtsRowsRequest.edits max_length=1000 on the API.
+export const MAX_EDITS_PER_PATCH = 1000;
 // Browser fetch keepalive bodies are capped at 64 KiB; leave headroom for headers/overhead.
 const MAX_KEEPALIVE_BYTES = 60_000;
 
@@ -57,6 +59,17 @@ interface SaveBatchEntry {
   rowIndex: number;
   fields: Partial<Record<AnnotationColumn, string | null>>;
   cells: [AnnotationColumn, DirtyCell][];
+}
+
+export function chunkRowPatches(
+  edits: readonly EtsRowPatch[],
+  maxItems = MAX_EDITS_PER_PATCH,
+): EtsRowPatch[][] {
+  const chunks: EtsRowPatch[][] = [];
+  for (let offset = 0; offset < edits.length; offset += maxItems) {
+    chunks.push(edits.slice(offset, offset + maxItems));
+  }
+  return chunks;
 }
 
 function cellKey(observationIndex: number, column: AnnotationColumn): string {
@@ -150,9 +163,15 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
       return;
     }
 
-    // Snapshot the dirty cells so new edits typed during the request queue cleanly.
+    // Snapshot up to MAX_EDITS_PER_PATCH dirty rows so each PATCH stays within the API limit;
+    // remaining rows drain serially in the finally block once this request succeeds.
     const batch: SaveBatchEntry[] = [];
+    const takenRows: number[] = [];
     for (const [rowIndex, cols] of dirtyRef.current.entries()) {
+      if (batch.length >= MAX_EDITS_PER_PATCH) {
+        break;
+      }
+      takenRows.push(rowIndex);
       const fields: Partial<Record<AnnotationColumn, string | null>> = {};
       const cells: [AnnotationColumn, DirtyCell][] = [];
       for (const [column, cell] of cols.entries()) {
@@ -163,7 +182,9 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
         batch.push({ rowIndex, fields, cells });
       }
     }
-    dirtyRef.current.clear();
+    for (const rowIndex of takenRows) {
+      dirtyRef.current.delete(rowIndex);
+    }
 
     if (batch.length === 0) {
       return;
@@ -218,7 +239,10 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
       }
     } catch (error) {
       const nonRetryable = isNonRetryableSaveError(error);
-      if (!nonRetryable) {
+      if (nonRetryable) {
+        // Drop any queued overflow rows too so unmount/beforeunload does not linger after 401/404/409.
+        dirtyRef.current.clear();
+      } else {
         // Re-queue unsuperseded cells so Retry save sends them without clobbering newer input.
         for (const { rowIndex, cells } of batch) {
           for (const [column, cell] of cells) {
@@ -294,12 +318,14 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
         row_index: rowIndex,
         fields,
       }));
-      const byteLength = new TextEncoder().encode(JSON.stringify({ edits })).length;
-      void updateJobEts(
-        jobIdRef.current,
-        { edits },
-        { keepalive: byteLength <= MAX_KEEPALIVE_BYTES },
-      ).catch(() => {});
+      for (const chunk of chunkRowPatches(edits)) {
+        const byteLength = new TextEncoder().encode(JSON.stringify({ edits: chunk })).length;
+        void updateJobEts(
+          jobIdRef.current,
+          { edits: chunk },
+          { keepalive: byteLength <= MAX_KEEPALIVE_BYTES },
+        ).catch(() => {});
+      }
     };
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (

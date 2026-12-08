@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { clearApiKey, setApiKey } from "../api/apiKey";
 import type { EtsRow, EtsRowsResponse, UpdateEtsRowsRequest } from "../api/client";
 import { applyRowEdits } from "../results/fields";
-import { AUTOSAVE_DEBOUNCE_MS } from "../results/JobResults";
+import { AUTOSAVE_DEBOUNCE_MS, chunkRowPatches, MAX_EDITS_PER_PATCH } from "../results/JobResults";
 import { saveFile } from "../results/saveFile";
 import { resultsQueryKey } from "../results/useJobResults";
 import { JobDetailPage } from "./JobDetailPage";
@@ -719,6 +719,22 @@ describe("JobDetailPage results", () => {
       expect(unload.defaultPrevented).toBe(false);
     },
   );
+
+  it("chunks row patches at the 1000-row API limit", () => {
+    expect(chunkRowPatches([])).toEqual([]);
+    const exact = Array.from({ length: MAX_EDITS_PER_PATCH }, (_, row_index) => ({
+      row_index,
+      fields: { sex: "female" },
+    }));
+    expect(chunkRowPatches(exact).map((c) => c.length)).toEqual([MAX_EDITS_PER_PATCH]);
+    const overflow = Array.from({ length: MAX_EDITS_PER_PATCH * 2 + 5 }, (_, row_index) => ({
+      row_index,
+      fields: { sex: "male" },
+    }));
+    const chunks = chunkRowPatches(overflow);
+    expect(chunks.map((c) => c.length)).toEqual([MAX_EDITS_PER_PATCH, MAX_EDITS_PER_PATCH, 5]);
+    expect(chunks[2][0]?.row_index).toBe(MAX_EDITS_PER_PATCH * 2);
+  });
 
   it("marks each field that a warning names next to its value", async () => {
     stubRows([

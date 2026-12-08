@@ -55,6 +55,8 @@ from .schema import (
 LOGGER = logging.getLogger(__name__)
 # Serializes concurrent PATCH read-modify-write cycles for the same job within this process.
 # WeakValueDictionary drops each lock once no request is holding it.
+# Assumes single-replica API deployments (replicas: 1); scaling past 1 replica would require
+# a cross-process lock or optimistic concurrency check on the edits artifact.
 _JOB_EDIT_LOCKS: weakref.WeakValueDictionary[UUID, asyncio.Lock] = weakref.WeakValueDictionary()
 
 

@@ -65,6 +65,13 @@ def test_normalize_rejects_overlength_value() -> None:
     assert normalize_edit_value("measurementRemarks", "x" * MAX_EDIT_VALUE_LENGTH) == (
         "x" * MAX_EDIT_VALUE_LENGTH
     )
+    # Non-BMP characters count as 2 UTF-16 code units (matching HTML maxLength).
+    non_bmp_max = "𝑀" * (MAX_EDIT_VALUE_LENGTH // 2)
+    assert normalize_edit_value("measurementRemarks", non_bmp_max) == non_bmp_max
+    with pytest.raises(EtsEditError, match=str(MAX_EDIT_VALUE_LENGTH)):
+        normalize_edit_value("measurementRemarks", non_bmp_max + "𝑀")
+    with pytest.raises(ValueError, match="maximum edit length"):
+        EtsEditsArtifact(rows={"1": {"measurementRemarks": non_bmp_max + "𝑀"}})
 
 
 def test_merge_and_apply_prunes_reverted_fields() -> None:

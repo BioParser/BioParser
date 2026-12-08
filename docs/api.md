@@ -581,7 +581,7 @@ updated `EtsRowsResponse` (`Cache-Control: no-store`).
   `taxonRank`, `sex`, `lifeStage`, `measurementMethod`, `measurementRemarks`,
   `measurementDeterminedBy`, `statisticalMethod`, `individualCount`, `dispersion`,
   `measurementValue_min`, `measurementValue_max`, `measurementAccuracy`, `references`,
-  `verbatimLocality`) to a string (up to 4000 characters) or `null`.
+  `verbatimLocality`) to a string (up to 4000 UTF-16 code units, matching HTML `maxLength`) or `null`.
 - Blank strings clear optional columns to `null`. `verbatimTraitName` cannot be `null` or
   blank. Unknown columns, non-string/non-null values, and extra fields are rejected with `422`.
 - Edits are stored in artifact storage at `jobs/<job_id>/ets-edits` (`schema_version = "1"`,

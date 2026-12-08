@@ -18,7 +18,14 @@ from bioparser.ets.adapter import EtsResult
 from bioparser.ets.models import EtsRow
 
 ETS_EDITS_SCHEMA_VERSION: Final = "1"
+# Matched to HTML input/textarea maxLength (UTF-16 code units) so client and server agree
+# on non-BMP characters (same convention as MAX_TITLE_UTF16_UNITS in uploads.py).
 MAX_EDIT_VALUE_LENGTH: Final = 4000
+
+
+def _utf16_len(value: str) -> int:
+    return len(value.encode("utf-16-le", "surrogatepass")) // 2
+
 
 # The 19 row-level curator/measurement columns from docs/annotation.md.
 # Must stay in sync with ANNOTATION_COLUMNS in frontend/src/results/fields.ts.
@@ -72,7 +79,9 @@ class EtsEditsArtifact(BaseModel):
             if _MEASUREMENT_ID_RE.fullmatch(measurement_id) is None:
                 raise ValueError("row key must be a 1-based decimal measurementID")
             for column, cell in fields.items():
-                if cell is not None and len(cell) > MAX_EDIT_VALUE_LENGTH:
+                if cell is not None and (
+                    len(cell) > MAX_EDIT_VALUE_LENGTH or _utf16_len(cell) > MAX_EDIT_VALUE_LENGTH
+                ):
                     raise ValueError(f"{column} exceeds maximum edit length")
                 if column in _REQUIRED_COLUMNS and (cell is None or not cell.strip()):
                     raise ValueError(f"{column} cannot be empty")
@@ -108,6 +117,9 @@ def normalize_edit_value(column: EditableEtsColumn, value: str | None) -> str | 
         if column in _REQUIRED_COLUMNS:
             raise EtsEditError(f"{column} cannot be empty")
         return None
+
+    if _utf16_len(cleaned) > MAX_EDIT_VALUE_LENGTH:
+        raise EtsEditError(f"{column} must be at most {MAX_EDIT_VALUE_LENGTH} characters")
 
     return cleaned
 
