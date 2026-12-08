@@ -272,9 +272,9 @@ Convention:
   via `artifact_path_segments(job)` on `PdfParser` and `Extractor`. Typically this starts
   with the backend name and its version from `bioparser.parser_names.PARSER_VERSIONS` or
   `bioparser.extractor_names.EXTRACTOR_VERSIONS`, followed by any configuration or job-scoped
-  segments (for example, `default/3` for the default parser, `mineru/7/standard` for MinerU's
-  `standard` tier, `default/3/<job-id>` for `default`, or `mendel/1/<job-id>` for `mendel`).
-- Because the `default` and `mendel` extractors include `<job-id>`, each job stores its own
+  segments (for example, `mineru/7/standard` for MinerU's
+  `standard` tier, or `default/4/<job-id>` for the default extractor).
+- Because the default extractor includes `<job-id>`, each job stores its own
   result and runs extraction again even when an earlier job already extracted that parse, while
   a retry of the same job keeps its path and reuses any stored result for that job. Parsers do
   not include `<job-id>`, so parses stay shared across jobs for the same PDF and parser settings.
@@ -291,8 +291,7 @@ Convention:
   of that parse, including a MinerU tier. The extractor worker runs the extractor named
   on the job and checks the artifact's recorded version against
   `bioparser.extractor_names.EXTRACTOR_VERSIONS` when the extraction runs. The job does not
-  store that version. New jobs name the extractor `default`, whose version is `3`.
-  `mendel` is a second extractor, at version `1`. A version bump changes that job's
+  store that version. New jobs name the extractor `default`, whose version is `4`. A version bump changes that job's
   path, so a retry does not reuse the result stored under the old version. The builders
   live in `bioparser.artifact_paths`.
 - Build paths with the builders, never by string formatting. Each builder argument must be

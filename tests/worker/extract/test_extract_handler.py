@@ -105,7 +105,7 @@ def _parser_artifact(text: str = QUOTE) -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum=PDF_CHECKSUM,
-        parser=ParserInfo(name="default", version="1", configuration={}),
+        parser=ParserInfo(name="mineru", version="1", configuration={}),
         pages=[
             Page(
                 page_number=1,
@@ -133,7 +133,7 @@ def _parsed() -> JobState:
     return JobState(
         job_id=JOB_ID,
         status="parsed",
-        parser="default",
+        parser="mineru",
         extractor="default",
         document_checksum="ab" * 32,
         parse_result_ref=PARSE_REF,
@@ -548,7 +548,7 @@ def test_a_job_still_parsing_is_left_alone() -> None:
     state = JobState(
         job_id=JOB_ID,
         status="parsing",
-        parser="default",
+        parser="mineru",
         extractor="default",
         document_checksum="ab" * 32,
         created_at=CREATED_AT,
@@ -731,7 +731,7 @@ def test_two_mineru_tiers_get_two_extractions() -> None:
 
 
 def test_worker_runs_the_extractor_named_on_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("bioparser.jobs.state.EXTRACTORS", ("default", "other"))
+    monkeypatch.setattr("bioparser.jobs.state.STORED_EXTRACTOR_NAMES", ("default", "other"))
     monkeypatch.setattr(
         "bioparser.worker.extract.handler.EXTRACTOR_VERSIONS",
         {"other": "4"},
@@ -829,7 +829,7 @@ def test_registered_extractor_stores_the_resolved_version() -> None:
 
     version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
     assert seen == [DEFAULT_EXTRACTOR_NAME]
-    assert version == "4"
+    assert version == "5"
     assert jobs.state is not None
     assert jobs.state.status == "done"
     assert jobs.state.extract_result_ref == extract_result_path(

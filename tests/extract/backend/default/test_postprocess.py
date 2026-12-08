@@ -132,3 +132,69 @@ def test_correct_table_taxa_fixes_column_taxon_drift_and_strips_unitless() -> No
     assert refined[0].record["verbatimScientificName"] == "N. macrotis"
     assert refined[0].record["scientificName"] == "Nyctinomops macrotis"
     assert "verbatimTraitUnit" not in refined[0].record
+
+
+def test_postprocess_strips_footnote_marks_ignores_citation_headers_and_expands_unique_genus() -> (
+    None
+):
+    artifact = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="a" * 64,
+        parser=ParserInfo(name="mineru", version="8", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="t0",
+                        order=0,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Trait"),
+                                TableCell(
+                                    row=0,
+                                    column=1,
+                                    text="North Field Station, 10th of May, 2016",
+                                ),
+                                TableCell(row=1, column=0, text="W*"),
+                                TableCell(row=1, column=1, text="14.5"),
+                                TableCell(row=2, column=0, text="1ph5MT"),
+                                TableCell(row=2, column=1, text="15.0"),
+                            ]
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    grids = build_table_grids(artifact)
+    items = [
+        LinkedItem(
+            record={
+                "verbatimScientificName": "Myotis ater",
+                "verbatimTraitName": "body weight (W)",
+                "verbatimTraitValue": "14.5",
+            },
+            block_id="t0",
+            table_id="t0",
+            cells=((1, 1),),
+        ),
+        LinkedItem(
+            record={
+                "verbatimScientificName": "M. nigra",
+                "verbatimTraitName": "1ph5MT - First phalanx of the fifth metacarpal",
+                "verbatimTraitValue": "15.0",
+            },
+            block_id="t0",
+            table_id="t0",
+            cells=((2, 1),),
+        ),
+    ]
+    refined = refine_linked_items(items, grids, "Myotis ater and M. nigra.")
+    assert refined[0].record["verbatimTraitName"] == "W"
+    assert refined[1].record["verbatimTraitName"] == "1ph5MT"
+    assert refined[1].record["scientificName"] == "Myotis nigra"

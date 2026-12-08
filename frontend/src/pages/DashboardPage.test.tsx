@@ -322,11 +322,11 @@ describe("Dashboard", () => {
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "failed" } });
     await screen.findByRole("link", { name: "first.pdf" });
     expect(router.state.location.search).toBe("?status=failed&parser=mineru");
-    fireEvent.change(screen.getByLabelText("Parser"), { target: { value: "default" } });
+    fireEvent.change(screen.getByLabelText("Parser"), { target: { value: "" } });
     await screen.findByRole("link", { name: "first.pdf" });
-    expect(listCalls().at(-1)?.[0]).toBe("/api/jobs?detail=full&status=failed&parser=default");
+    expect(listCalls().at(-1)?.[0]).toBe("/api/jobs?detail=full&status=failed");
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "" } });
-    expect(router.state.location.search).toBe("?parser=default");
+    expect(router.state.location.search).toBe("");
   });
 
   it("pages ten rows at a time without fetching another list", async () => {

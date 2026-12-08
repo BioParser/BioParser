@@ -258,8 +258,7 @@
       <label class="toggle">
         Backend
         <select id="backend">
-          <option value="default">default</option>
-          <option value="mineru">mineru</option>
+          <option value="mineru" selected>mineru</option>
         </select>
       </label>
       <label class="toggle" id="mineru-tier-wrap" hidden>
@@ -357,7 +356,7 @@
       let suppressParseTargetSwitch = false;
 
       function selectedBackend() {
-        return backendSelect.value || "default";
+        return backendSelect.value || "mineru";
       }
 
       function selectedMineruTier() {

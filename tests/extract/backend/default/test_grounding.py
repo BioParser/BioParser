@@ -177,3 +177,94 @@ def test_ground_records_cites_negative_unicode_minus_numbers() -> None:
     reject_mismatched_ranges(observations, paper)
     assert observations[0].verbatimTraitValue is not None
     assert observations[0].verbatimTraitValue.text == "−5.2"
+
+
+def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substring_matches() -> (
+    None
+):
+    paper = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="c" * 64,
+        parser=ParserInfo(name="mineru", version="8", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="p0",
+                        order=0,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.BODY,
+                        content=TextContent(
+                            text=(
+                                "In the original description of Myotis ater, tail length was 42.5."
+                            )
+                        ),
+                    ),
+                    ContentBlock(
+                        block_id="t0",
+                        order=1,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Parameter"),
+                                TableCell(row=0, column=1, text="M. cf. ater, Sample Site"),
+                                TableCell(row=1, column=0, text="W*"),
+                                TableCell(row=1, column=1, text="10.8"),
+                            ]
+                        ),
+                    ),
+                ],
+            ),
+            Page(
+                page_number=2,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="t1",
+                        order=0,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        continuation_of="t0",
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Forearm length*"),
+                                TableCell(row=0, column=1, text="36.50"),
+                            ]
+                        ),
+                    )
+                ],
+            ),
+        ],
+    )
+    records = [
+        {
+            "verbatimScientificName": "Myotis cf. ater",
+            "verbatimTraitName": "Forearm length",
+            "verbatimTraitValue": "36.50",
+            "verbatimTraitUnit": "g",
+        },
+        {
+            "verbatimScientificName": "Myotis cf. ater",
+            "verbatimTraitName": "body weight (W)",
+            "verbatimTraitValue": "10.8",
+        },
+    ]
+    observations = ground_records(paper, records)
+    assert len(observations) == 2
+    reject_mismatched_ranges(observations, paper)
+
+    cont_obs, first_obs = observations
+    assert cont_obs.verbatimScientificName is not None
+    assert cont_obs.verbatimScientificName.text == "M. cf. ater"
+    assert cont_obs.verbatimScientificName.evidence[0].block_id == "t0"
+    assert cont_obs.scientificName is not None
+    assert cont_obs.scientificName.value == "Myotis cf. ater"
+    assert cont_obs.verbatimTraitName.text == "Forearm length"
+    # "g" must not match unboundedly inside "original".
+    assert cont_obs.verbatimTraitUnit is None
+    assert first_obs.verbatimTraitName.text == "W"

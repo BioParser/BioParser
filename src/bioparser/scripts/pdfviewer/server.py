@@ -89,11 +89,7 @@ async def _parse_or_http_error(
     pdf_bytes: bytes, backend: str, mineru_tier: MinerUTier
 ) -> ParserArtifact:
     try:
-        parser = (
-            get_parser(backend, mineru_tier=mineru_tier)
-            if backend == MINERU_PARSER_NAME
-            else get_parser(backend)
-        )
+        parser = get_parser(backend, mineru_tier=mineru_tier)
         return await parse_pdf_bytes(parser, pdf_bytes)
     except ParserBackendUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -110,11 +106,7 @@ def _load_path(path: Path, backend: str, mineru_tier: MinerUTier) -> _Document:
     if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
     pdf_bytes = pdf_path.read_bytes()
-    parser = (
-        get_parser(backend, mineru_tier=mineru_tier)
-        if backend == MINERU_PARSER_NAME
-        else get_parser(backend)
-    )
+    parser = get_parser(backend, mineru_tier=mineru_tier)
     artifact = asyncio.run(parser.parse(pdf_path))
     key = _artifact_key(backend, mineru_tier)
     return _Document(pdf_bytes=pdf_bytes, artifacts={key: artifact})

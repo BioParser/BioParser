@@ -1,13 +1,9 @@
 # PDF parser
 
-A parse job runs either `default` or `mineru`. The host scripts `pdf-parse` and `pdf-view` call the same backends. The worker image runs them as its own process.
-
-## Default
-
-`default` reads digital-born text. It is fast and light, and it is what the scripts use when you do not pass `--backend`.
+Parse jobs use the MinerU backend (`parser: "mineru"`). The host scripts `pdf-parse` and `pdf-view` call the same backend. The parser worker reaches MinerU at `BIOPARSER_MINERU_BASE_URL` (Compose: `http://mineru:8000`).
 
 ```sh
-uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
+uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf --backend mineru -o artifact.json
 ```
 
 Omit `-o` to print the artifact JSON to stdout.
@@ -16,11 +12,11 @@ Omit `-o` to print the artifact JSON to stdout.
 uv run pdf-view tests/parser/fixtures/plos-biology-1002000.pdf
 ```
 
-Then open `http://127.0.0.1:8765/` (loopback only; change with `--port`). Run `uv run pdf-view` with no file to upload a PDF in the browser. The page can switch backend. For MinerU it lists every tier (`flash` through `advanced`) and disables choices that `GET /v1/tiers` on the running service does not advertise; re-parse and cache are per tier. After a parse the status line shows the tier.
+Then open `http://127.0.0.1:8765/` (loopback only; change with `--port`). Run `uv run pdf-view` with no file to upload a PDF in the browser. For MinerU it lists every tier (`flash` through `advanced`) and disables choices that `GET /v1/tiers` on the running service does not advertise; re-parse and cache are per tier. After a parse the status line shows the tier.
 
 ## Advent symbol fonts
 
-Advent 3B2 is the typesetter, not one typeface. It is proprietary commercial software, later sold as Arbortext Advanced Print Publisher. The typesetting engine was never published, so there is no public list of the symbol subsets it embeds. It embeds each symbol font under a generated name that starts with `Adv`, such as `AdvP`, `AdvPi`, `AdvT`, or `AdvTT`. The glyph name and the unicode map agree with each other. The drawing does not. A glyph named `comma` is drawn as `<`. A glyph named `six` is ± in one of these fonts, × in another, and ° in a third. pdfplumber and pdfium both follow the map, so switching the reader does not fix the character. Both backends rewrite the map before they read the file. The artifact checksum stays the hash of the original PDF. The rewritten file is only what the parsers read. The default parser rewrites it inside the child process the worker can stop, and that child's log is kept. MinerU rewrites it in a child process of its own, which the worker stops the same way.
+Advent 3B2 is the typesetter, not one typeface. It is proprietary commercial software, later sold as Arbortext Advanced Print Publisher. The typesetting engine was never published, so there is no public list of the symbol subsets it embeds. It embeds each symbol font under a generated name that starts with `Adv`, such as `AdvP`, `AdvPi`, `AdvT`, or `AdvTT`. The glyph name and the unicode map agree with each other. The drawing does not. A glyph named `comma` is drawn as `<`. A glyph named `six` is ± in one of these fonts, × in another, and ° in a third. pdfplumber and pdfium both follow the map, so switching the reader does not fix the character. Parsers rewrite the map before they read the file. The artifact checksum stays the hash of the original PDF. The rewritten file is only what the parsers read. MinerU runs the repair in a child process the worker can stop; the worker keeps that child's log.
 
 The repair follows four rules.
 
@@ -32,11 +28,11 @@ A small Adv font has at most 8 glyphs with ink. A standard text encoding does no
 
 A large `Adv` font that has not been seen keeps an unlisted glyph as the map claims. That includes an unseen text face. A glyph that has a row is still rewritten. `AdvP41461E` is large, and its `currency` glyph is a circled times.
 
-Some rows drop a glyph. `AdvP4C4E46` glyph `ffi` is the bar over a square root. A few client glyphs are accents drawn before their letter, or formula pieces with no ink. Those are dropped too. Each drop is mapped to U+0000. pdfium omits that character, which is what MinerU reads. pdfplumber keeps it, so the default parser strips U+0000 from each word. The letter under an accent remains, and the bar does not sit between a radical and its quantity.
+Some rows drop a glyph. `AdvP4C4E46` glyph `ffi` is the bar over a square root. A few client glyphs are accents drawn before their letter, or formula pieces with no ink. Those are dropped too. Each drop is mapped to U+0000. pdfium omits that character, which is what MinerU reads. The letter under an accent remains, and the bar does not sit between a radical and its quantity.
 
 ## MinerU
 
-`mineru` is the heavier backend. It can recover richer layout and reading order. It runs as its own service, `mineru-api` from MinerU 4.2, and the parser sends it the PDF over HTTP through MinerU's Tasks API: `POST /v1/tasks` names the PDF, a `PUT` uploads it (skipped when MinerU already holds a file with the same SHA-256), `GET /v1/tasks/{task_id}` is polled until the parse ends, and the result is a ZIP whose `middle_json.json` the mapper reads. MinerU 4.1 removed `POST /v1/file_parse` from `mineru-api`. On CPU, plan for 8 GB of RAM or more for long papers. Earlier measurements are in [Resource needs](#mineru-resource-needs).
+`mineru` is the production backend. It can recover richer layout and reading order. It runs as its own service, `mineru-api` from MinerU 4.2, and the parser sends it the PDF over HTTP through MinerU's Tasks API: `POST /v1/tasks` names the PDF, a `PUT` uploads it (skipped when MinerU already holds a file with the same SHA-256), `GET /v1/tasks/{task_id}` is polled until the parse ends, and the result is a ZIP whose `middle_json.json` the mapper reads. MinerU 4.1 removed `POST /v1/file_parse` from `mineru-api`. On CPU, plan for 8 GB of RAM or more for long papers. Earlier measurements are in [Resource needs](#mineru-resource-needs).
 
 MinerU sets quality with a tier, chosen by `BIOPARSER_MINERU_TIER` on the parser worker:
 
@@ -47,7 +43,7 @@ MinerU sets quality with a tier, chosen by `BIOPARSER_MINERU_TIER` on the parser
 | `standard` | Small models plus MinerU's VLM; native PDF text and tables are kept where they read cleanly | GPU (default) |
 | `advanced` | Standard's models, with every block, tables included, going through the VLM | GPU, set `BIOPARSER_MINERU_TIER=advanced` |
 
-A service's `--tier` is a ceiling: it serves that tier and the ones below it. The CPU image serves up to `basic`, the GPU image up to `advanced` (so `standard` too). Since MinerU 4.1 a `standard` ceiling no longer serves `advanced`. Each tier stores its artifacts under its own path, `pdf/<sha256>/parsed/mineru/7/<tier>`: the tier is one more path segment after the version, not part of the version. Version 7 stores a box and glyph lines on each measured table cell, including advanced tier tables. Version 6 stores MinerU's measured glyph edges on text. Version 5 is the symbol-font repair without them. Version 4 stores glyph edges without that repair. Version 3 is MinerU 4.2.3 before those edges, and version 2 is MinerU 4.0.12. Older results are not reused, so PDFs are parsed again once after the upgrade. So changing the tier parses PDFs again rather than reusing results from another tier. `full` is not a tier: it is MinerU's install extra with the VLM engines, and the GPU image installs it.
+A service's `--tier` is a ceiling: it serves that tier and the ones below it. The CPU image serves up to `basic`, the GPU image serves up to `advanced` (so `standard` too). Since MinerU 4.1 a `standard` ceiling no longer serves `advanced`. Each tier stores its artifacts under its own path, `pdf/<sha256>/parsed/mineru/8/<tier>`: the tier is one more path segment after the version, not part of the version. Version 8 collapses spaced digits inside MinerU math formulas (`<eq>` table cells and inline/display equations). Version 7 stores a box and glyph lines on each measured table cell, including advanced tier tables. Version 6 stores MinerU's measured glyph edges on text. Version 5 is the symbol-font repair without them. Version 4 stores glyph edges without that repair. Version 3 is MinerU 4.2.3 before those edges, and version 2 is MinerU 4.0.12. Older results are not reused, so PDFs are parsed again once after the upgrade. So changing the tier parses PDFs again rather than reusing results from another tier. `full` is not a tier: it is MinerU's install extra with the VLM engines, and the GPU image installs it.
 
 On **standard** and **advanced**, the vision model returns the table as HTML with no cell boxes. The vision HTML stays the table. A second pass in the image patch runs OCR on the table crop and reads each cell's text off it: the characters inside the cell's search band are searched for the cell text, and the recognizer's own character edges become the cell's glyph lines. No structure model runs on that pass. A turned table is matched on the upright crop and mapped back onto the page. A cell whose text is not found keeps no box and no lines.
 
@@ -64,6 +60,7 @@ uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf --backend mineru
 The scripts reach MinerU at `BIOPARSER_MINERU_BASE_URL`, default `http://127.0.0.1:8001`.
 
 MinerU 4.2.3 names a PDF it cannot read: `file_corrupted`, `file_encrypted`, `file_too_large`, `file_type_unsupported` or `resource_limit`. Such a job fails as `invalid_pdf` with no retry, as does an empty PDF or one with no mappable text. Every other failed parse, `parse_failed` above all, is retried: MinerU gives that code to a crash or a lack of memory as well as to a PDF it could not read, so a PDF that really is bad ends as a failed job (`retries_exhausted`) once the job's claims run out. A request MinerU refuses (a 4xx, such as a tier it does not serve), a result ZIP over 256 MiB or a `middle_json.json` over 64 MiB, a URL MinerU names outside its own address, or a middle.json from another MinerU release fails the job as `parse_failed` with no retry, and the worker logs the cause. A task MinerU lost (it restarted: tasks live in its memory) is retried. While MinerU is starting (`GET /v1/health` answers 503), the parse worker defers the job before it claims it, then tries again later without spending a parse claim. If MinerU still has not answered after an hour, the job fails as `deferral_expired`. The same code is used when Postgres or the extractor's dependency never answers. `failed_stage` says where the job was waiting. Inside a delivery, MinerU is not blocked waiting for models to load. A parse still running at the time limit is cancelled in MinerU and fails as `timeout`; one that is still queued in MinerU is cancelled and retried. A parse that is complete keeps its result: the download of the result ZIP is not part of the client's wait and has its own limit of 15 s, and the job is retried if the download runs out of time. The client waits for the limit it is given. Time a PDF spends queued in MinerU counts toward that limit. Keep the number of parser workers at or below MinerU's `--concurrency`. A parse that ends early, by an error or by the queue cancelling the worker, cancels its MinerU task too; only a worker that is killed (for example by the OOM killer) leaves its task running until it ends, and the redelivered job queues behind it. Requests to MinerU ignore `HTTP_PROXY` and `HTTPS_PROXY` and follow no redirect, so the PDF goes straight to the service.
+
 ## MinerU image
 
 `docker/mineru.Dockerfile` builds the service in two targets:
@@ -86,7 +83,7 @@ On the GPU stack, MinerU and the vLLM extraction service share the card. MinerU'
 
 ## Worker image
 
-The worker image runs the parser worker as its own process. It holds BioParser only; `mineru` jobs go to the MinerU service at `BIOPARSER_MINERU_BASE_URL` (Compose: `http://mineru:8000`), and `default` jobs run pdfplumber in a child process the worker can kill when a time limit fires.
+The worker image runs the parser worker as its own process. It holds BioParser only and sends parse jobs to the MinerU service at `BIOPARSER_MINERU_BASE_URL` (Compose: `http://mineru:8000`). Advent symbol-font repair runs in a child process the worker can stop when a time limit fires.
 
 ### Build
 

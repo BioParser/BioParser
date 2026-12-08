@@ -5,6 +5,7 @@ from pydantic import AnyUrl, Field, PostgresDsn, SecretStr, field_validator, mod
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from bioparser.docker_secrets import SECRETS_DIR
+from bioparser.extract.backend.default.blocks import DEFAULT_BLOCK_CHARS
 from bioparser.extract.backend.default.config import DefaultExtractorConfig
 from bioparser.logging_config import parse_level
 
@@ -47,6 +48,7 @@ class ExtractWorkerSettings(BaseSettings):
     extract_samples: int = Field(default=8, ge=0)
     extract_min_votes: int = Field(default=5, ge=1)
     extract_decision_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    extract_block_chars: int = Field(default=DEFAULT_BLOCK_CHARS, ge=1_000)
 
     @property
     def extract_max_claims(self) -> int:
@@ -59,6 +61,7 @@ class ExtractWorkerSettings(BaseSettings):
             samples=self.extract_samples,
             min_votes=self.extract_min_votes,
             decision_threshold=self.extract_decision_threshold,
+            block_chars=self.extract_block_chars,
         )
 
     @model_validator(mode="after")

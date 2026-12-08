@@ -279,11 +279,11 @@ Dispatch a parsing and extraction job for an already-stored document with config
 - **Request Body (JSON, optional):**
 ```json
 {
-  "parser": "default",
+  "parser": "mineru",
   "extractor": "default"
 }
 ```
-If omitted or `{}` is sent, parameters default to `parser: "default"` and `extractor: "default"`.
+If omitted or `{}` is sent, parameters default to `parser: "mineru"` and `extractor: "default"`.
 
 **Success — `202 Accepted`:**
 

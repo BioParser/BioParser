@@ -26,6 +26,11 @@ _ORIGINAL_STUDY = "original study"
 _SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
 _DASH_SPLIT = re.compile(r"(?<!\s)\s+[-–—]\s+")
 _GENUS = re.compile(r"[A-Z][a-z]{2,}")
+_ABBREV_GENUS = re.compile(r"^([A-Z])\.\s*([a-z].*)$")
+_CITATION = re.compile(r"\b(?:1[89]|20)\d\d\b|\bet al\b")
+_TRAIT_STOPWORDS = frozenset(
+    {"of", "the", "in", "on", "at", "to", "for", "and", "or", "by", "from", "with", "a", "an"}
+)
 _MARK_AFTER = r"(?=\s*(?:$|[(\[^*†‡§,;:]))"
 _SEX_WORDS = (
     (
@@ -127,7 +132,11 @@ def _trait_key(text: str) -> str:
 
 
 def _trait_words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", text.replace("$", "").translate(_SCRIPT_DIGITS).casefold()))
+    all_words = set(
+        re.findall(r"[a-z0-9]+", text.replace("$", "").translate(_SCRIPT_DIGITS).casefold())
+    )
+    filtered = all_words - _TRAIT_STOPWORDS
+    return filtered or all_words
 
 
 def trait_name_parts(name: str, *, collapse_whitespace: bool = False) -> list[str]:
@@ -159,6 +168,26 @@ def trait_name_parts(name: str, *, collapse_whitespace: bool = False) -> list[st
     return parts
 
 
+def _is_clean_trait_label(label: str, taxon_words: set[str]) -> bool:
+    return not _CITATION.search(label) and not (taxon_words and _trait_words(label) & taxon_words)
+
+
+def _trait_line_score(
+    labels: list[str],
+    keys: set[str],
+    words: set[str],
+    taxon_words: set[str],
+) -> tuple[bool, int, bool]:
+    usable = [lb for lb in labels if _is_clean_trait_label(lb, taxon_words)]
+    if not usable:
+        return (False, 0, False)
+    return (
+        any(_trait_key(lb) in keys for lb in usable),
+        max(len(_trait_words(lb) & words) for lb in usable),
+        any(not qualifies_values(lb) for lb in usable),
+    )
+
+
 def article_trait_names(items: Sequence[LinkedItem], grids: Mapping[str, TableGrid]) -> None:
     """Restore verbatim table/sentence trait labels for verbatimTraitName."""
     for item in items:
@@ -178,19 +207,14 @@ def article_trait_names(items: Sequence[LinkedItem], grids: Mapping[str, TableGr
                 continue
             keys = {k for p in parts if (k := _trait_key(p))}
             words = set().union(*(_trait_words(p) for p in parts))
-            best = max(
-                lines,
-                key=lambda lbls: (
-                    any(_trait_key(lb) in keys for lb in lbls),
-                    max(len(_trait_words(lb) & words) for lb in lbls),
-                    any(not qualifies_values(lb) for lb in lbls),
-                ),
-            )
-            if any(_trait_key(lb) in keys for lb in best) or max(
-                len(_trait_words(lb) & words) for lb in best
-            ):
-                non_qual = [lb for lb in best if not qualifies_values(lb)]
-                item.record["verbatimTraitName"] = non_qual[-1] if non_qual else best[-1]
+            taxon = _trait_words(item.record.get("verbatimScientificName", ""))
+            best = max(lines, key=lambda lbls: _trait_line_score(lbls, keys, words, taxon))
+            if _trait_line_score(best, keys, words, taxon)[:2] != (False, 0):
+                clean = [lb for lb in best if _is_clean_trait_label(lb, taxon)]
+                non_qual = [lb for lb in clean if not qualifies_values(lb)]
+                item.record["verbatimTraitName"] = (
+                    non_qual[-1] if non_qual else (clean[-1] if clean else best[-1])
+                )
         elif item.sentence:
             lower_sent = item.sentence.casefold()
             for part in parts:
@@ -218,8 +242,15 @@ def article_taxon_names(
             pat_sub = name_pattern(previous, subspecies=True)
             pat_plain = name_pattern(previous)
             matched = next((m.group(0) for t in labels if pat_sub and (m := pat_sub.search(t))), "")
-            if not matched and pat_plain and (m := pat_plain.search(table.caption)):
-                matched = m.group(0)
+            if not matched and pat_plain:
+                matched = next(
+                    (
+                        m.group(0)
+                        for cap in _effective_captions(table, grids)
+                        if (m := pat_plain.search(cap))
+                    ),
+                    "",
+                )
         else:
             pat_plain = name_pattern(previous)
             matched = m.group(0) if pat_plain and (m := pat_plain.search(item.sentence)) else ""
@@ -234,6 +265,12 @@ def derive_scientific_names(
     items: Sequence[LinkedItem], full_text: str, hints: Mapping[int, str]
 ) -> None:
     """Populate scientificName when verbatimScientificName is abbreviated or has sp. nov."""
+    by_initial: dict[str, set[str]] = {}
+    for item in items:
+        for col in ("verbatimScientificName", "scientificName"):
+            words = name_words(item.record.get(col, ""))
+            if words and _GENUS.fullmatch(words[0]):
+                by_initial.setdefault(words[0][0], set()).add(words[0])
     cache: dict[tuple[str, str], str] = {}
     for i, item in enumerate(items):
         verbatim = item.record.get("verbatimScientificName", "")
@@ -242,7 +279,19 @@ def derive_scientific_names(
         hint = hints.get(i, "")
         key = (verbatim, hint)
         if key not in cache:
-            cache[key] = accepted_name(verbatim, full_text, hint=hint)
+            resolved = accepted_name(verbatim, full_text, hint=hint)
+            if not resolved and (m := _ABBREV_GENUS.match(verbatim.strip())):
+                initial, rest = m.group(1), m.group(2)
+                hint_words = name_words(hint)
+                if (
+                    hint_words
+                    and _GENUS.fullmatch(hint_words[0])
+                    and hint_words[0].startswith(initial)
+                ):
+                    resolved = f"{hint_words[0]} {rest}"
+                elif len(candidates := by_initial.get(initial, set())) == 1:
+                    resolved = f"{next(iter(candidates))} {rest}"
+            cache[key] = resolved
         resolved = cache[key]
         if resolved and resolved != verbatim:
             item.record["scientificName"] = resolved

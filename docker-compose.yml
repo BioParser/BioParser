@@ -130,8 +130,7 @@ services:
         target: bioparser_database_password
     volumes:
       - artifacts:/data
-    # MinerU runs in its own service. The default backend (pdfplumber) frees each page
-    # after reading it: 316 MiB peak on a 150-page, 15 MiB PDF (1.5 GiB without that).
+    # MinerU runs in its own service; the parse worker calls it over HTTP.
     mem_limit: 2g
     memswap_limit: 2g
     restart: unless-stopped
@@ -162,6 +161,7 @@ services:
       BIOPARSER_EXTRACT_QUEUE_NAME: extract
       BIOPARSER_EXTRACT_MIN_VOTES: ${BIOPARSER_EXTRACT_MIN_VOTES:-5}
       BIOPARSER_EXTRACT_DECISION_THRESHOLD: ${BIOPARSER_EXTRACT_DECISION_THRESHOLD:-0.50}
+      BIOPARSER_EXTRACT_BLOCK_CHARS: ${BIOPARSER_EXTRACT_BLOCK_CHARS:-24000}
     secrets:
       - source: redis_password
         target: bioparser_redis_password

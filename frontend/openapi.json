@@ -2933,20 +2933,14 @@
         "properties": {
           "parser": {
             "type": "string",
-            "enum": [
-              "default",
-              "mineru"
-            ],
+            "const": "mineru",
             "title": "Parser",
             "description": "Parser backend name",
-            "default": "default"
+            "default": "mineru"
           },
           "extractor": {
             "type": "string",
-            "enum": [
-              "default",
-              "mendel"
-            ],
+            "const": "default",
             "title": "Extractor",
             "description": "Extractor backend name",
             "default": "default"
@@ -2958,7 +2952,7 @@
         "examples": [
           {
             "extractor": "default",
-            "parser": "default"
+            "parser": "mineru"
           }
         ]
       },

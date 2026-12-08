@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
-import { DONE, FAILED, LONG_NAME, mockApi, QUEUED, STORED_SUM } from "./mockApi.ts";
+import type { Page } from "@playwright/test";
+import { IDS, LONG_NAME, STORED_SUM } from "../mock/ids.ts";
+import { withApiKey } from "./apiKey.ts";
+import { expect, test } from "./fixtures.ts";
 
 // Every page and view at 360 px, the narrowest phone width #323 asks for. A page fails when
 // it scrolls sideways: a wide table, a long file name or a grid that does not wrap.
@@ -14,21 +16,20 @@ async function expectNoSidewaysScroll(page: Page) {
 }
 
 test("the API key screen", async ({ page }) => {
-  await mockApi(page, { withKey: false });
   await page.goto("/ui/");
   await expect(page.getByLabel("API key")).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("the API key page with a stored key", async ({ page }) => {
-  await mockApi(page);
+  await withApiKey(page);
   await page.goto("/ui/key");
   await expect(page.getByRole("button", { name: "Forget key" })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("the dashboard", async ({ page }) => {
-  await mockApi(page);
+  await withApiKey(page);
   await page.goto("/ui/");
   await expect(page.getByRole("table")).toBeVisible();
   await expect(page.getByText("Up").first()).toBeVisible();
@@ -36,7 +37,7 @@ test("the dashboard", async ({ page }) => {
 });
 
 test("Start a job with files in the list", async ({ page }) => {
-  await mockApi(page);
+  await withApiKey(page);
   await page.goto("/ui/jobs/new");
   const pdf = (name: string, content = "%PDF-1.7\n") => ({
     name,
@@ -55,7 +56,7 @@ test("Start a job with files in the list", async ({ page }) => {
 });
 
 test("Start a job with a PDF already in BioParser", async ({ page }) => {
-  await mockApi(page);
+  await withApiKey(page);
   await page.goto("/ui/jobs/new");
   await page.getByLabel("Or add a PDF already in BioParser").selectOption(STORED_SUM);
   await page.getByRole("button", { name: "Add to list", exact: true }).click();
@@ -65,7 +66,7 @@ test("Start a job with a PDF already in BioParser", async ({ page }) => {
 });
 
 test("Enter in an upload title does not start jobs", async ({ page }) => {
-  await mockApi(page);
+  await withApiKey(page);
   let uploads = 0;
   await page.route("**/api/documents", (route) => {
     // The page also lists the stored PDFs when it opens; only a POST is an upload.
@@ -101,22 +102,22 @@ test("Enter in an upload title does not start jobs", async ({ page }) => {
 });
 
 test("a queued job", async ({ page }) => {
-  await mockApi(page);
-  await page.goto(`/ui/jobs/${QUEUED}`);
+  await withApiKey(page);
+  await page.goto(`/ui/jobs/${IDS.queued}`);
   await expect(page.getByText("Status: queued")).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("a failed job", async ({ page }) => {
-  await mockApi(page);
-  await page.goto(`/ui/jobs/${FAILED}`);
+  await withApiKey(page);
+  await page.goto(`/ui/jobs/${IDS.failedParsing}`);
   await expect(page.getByText("Job failed:")).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("editing a document title", async ({ page }) => {
-  await mockApi(page);
-  await page.goto(`/ui/jobs/${QUEUED}`);
+  await withApiKey(page);
+  await page.goto(`/ui/jobs/${IDS.queued}`);
   await page.getByRole("button", { name: "Edit title" }).click();
   const input = page.getByRole("textbox", { name: "Title", exact: true });
   await expect(input).toBeFocused();
@@ -130,13 +131,13 @@ test("editing a document title", async ({ page }) => {
   await page.getByRole("button", { name: "Edit title" }).click();
   await input.fill("");
   await input.press("Enter");
-  await expect(page.getByRole("heading", { name: LONG_NAME, exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "queued.pdf", exact: true })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("a done job's results", async ({ page }) => {
-  await mockApi(page);
-  await page.goto(`/ui/jobs/${DONE}`);
+  await withApiKey(page);
+  await page.goto(`/ui/jobs/${IDS.done}`);
   await expect(page.getByRole("region", { name: "Observations" })).toBeVisible();
   // The row's fields open in a row below it (#402), which must not widen the page either.
   await page.getByRole("button", { name: /fields of observation 1$/ }).click();
@@ -152,22 +153,22 @@ test("a done job's results", async ({ page }) => {
 });
 
 test("the question before a job is deleted", async ({ page }) => {
-  await mockApi(page);
-  await page.goto(`/ui/jobs/${DONE}`);
+  await withApiKey(page);
+  await page.goto(`/ui/jobs/${IDS.done}`);
   await page.getByRole("button", { name: "Delete job" }).click();
   await expect(page.getByText(/Delete this job\?/)).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("the evidence view with the PDF page", async ({ page }) => {
-  await mockApi(page);
-  await page.goto(`/ui/jobs/${DONE}?observation=0`);
+  await withApiKey(page);
+  await page.goto(`/ui/jobs/${IDS.done}?observation=0`);
   await expect(page.locator('.pdf-page-frame[data-state="drawn"]')).toBeVisible();
   await expectNoSidewaysScroll(page);
 });
 
 test("the not-found page", async ({ page }) => {
-  await mockApi(page);
+  await withApiKey(page);
   await page.goto("/ui/no-such-page");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   await expectNoSidewaysScroll(page);

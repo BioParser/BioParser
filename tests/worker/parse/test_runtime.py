@@ -8,7 +8,7 @@ from threading import Event
 from uuid import UUID
 
 import pytest
-from stubs import fake_mineru, parsed_task
+from fake_mineru_http import fake_mineru, parsed_task
 
 from bioparser.jobs import JobState
 from bioparser.parser_names import MINERU_PARSER_NAME, PARSER_VERSIONS
