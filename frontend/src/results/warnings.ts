@@ -83,8 +83,19 @@ const INFORMATIONAL: Record<string, string> = {
   "not_verified:taxonRank": "Rank not verified",
 };
 
+export function isHandEdited(code: string): boolean {
+  return code.startsWith("hand_edited:");
+}
+
+export function handEditedCode(column: string): string {
+  return `hand_edited:${column}`;
+}
+
 // Whether this code makes its row flagged.
 export function flagsRow(code: string): boolean {
+  if (isHandEdited(code)) {
+    return false;
+  }
   return !Object.hasOwn(INFORMATIONAL, code);
 }
 
@@ -123,6 +134,14 @@ export function namedFields(code: string): string[] {
 
 // The plain-language line for a known code, or null for an unknown one.
 export function warningText(code: string): string | null {
+  if (isHandEdited(code)) {
+    const column = code.slice("hand_edited:".length);
+    const label =
+      column in FIELD_LABELS
+        ? FIELD_LABELS[column as EtsColumn]
+        : column.replaceAll(/([A-Z])/g, " $1");
+    return `The ${label.toLowerCase()} was edited by hand.`;
+  }
   if (Object.hasOwn(COMBINED, code)) {
     return COMBINED[code];
   }

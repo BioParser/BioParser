@@ -99,6 +99,12 @@ describe("flagsRow", () => {
     expect(informationalLabel("not_verified:scientificName")).toBe("Name not verified");
   });
 
+  it("does not flag a row for a hand-edited column", () => {
+    expect(flagsRow("hand_edited:verbatimTraitValue")).toBe(false);
+    expect(informationalLabel("hand_edited:verbatimTraitValue")).toBeNull();
+    expect(warningText("hand_edited:verbatimTraitValue")).toContain("edited by hand");
+  });
+
   it.each([
     "not_numeric:age",
     "out_of_range:month",

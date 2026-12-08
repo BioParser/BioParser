@@ -1,4 +1,4 @@
-import type { ETS_COLUMNS } from "./etsColumns";
+import type { ETS_COLUMNS } from "./etsColumns.ts";
 
 export type EtsColumn = (typeof ETS_COLUMNS)[number];
 

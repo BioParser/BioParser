@@ -194,27 +194,23 @@ describe("Dashboard", () => {
     expect(rows[1].querySelector("time")?.dateTime).toBe("2026-11-06T12:00:00Z");
   });
 
-  it("shows when each job was created in the last column", async () => {
+  it("shows the total time of a done job, from upload to result", async () => {
     jobs = [
-      { ...job("timed"), created_at: "2026-11-06T12:04:05Z" },
-      { ...job("untimed"), created_at: "2026-11-06T11:00:00Z" },
+      { ...job("timed"), finished_at: "2026-11-06T12:04:05Z" },
+      // Older than the stage times, still running, or ended without a result.
+      job("untimed"),
       job("running", "extracting"),
-      job("stopped", "failed"),
+      { ...job("stopped", "failed"), finished_at: "2026-11-06T12:01:00Z" },
     ];
     mount();
     await screen.findByRole("link", { name: "timed.pdf" });
     const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
-    expect(headings.at(-1)).toBe("Created");
-    const created = screen
+    expect(headings.at(-1)).toBe("Total time");
+    const totals = screen
       .getAllByRole("row")
       .slice(1)
-      .map((row) => row.querySelector("td:last-child time")?.getAttribute("dateTime"));
-    expect(created).toEqual([
-      "2026-11-06T12:04:05Z",
-      "2026-11-06T11:00:00Z",
-      "2026-11-06T12:00:00Z",
-      "2026-11-06T12:00:00Z",
-    ]);
+      .map((row) => row.querySelector("td:last-child")?.textContent);
+    expect(totals).toEqual(["4 min 5 s", "—", "—", "—"]);
   });
 
   it("shows a cancelled job by its stage, and filters by cancelled", async () => {

@@ -193,7 +193,7 @@ describe("Deleting a job", () => {
     stubApi(titled, () => new Response(null, { status: 204 }));
     const { router } = renderPage(titled, [titled]);
 
-    await openDelete();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect(await screen.findByText("Deleted the job for Darwin's finches.")).toBeDefined();

@@ -23,7 +23,7 @@ export function artifactQueryKey(kind: "parser" | "extraction", jobId: string) {
 }
 
 // Not under ["job", ...] or ["jobs", ...]: the job poll and the dashboard must not load the
-// rows again. A done job's rows never change, because its extraction artifact never changes.
+// rows again. Curator overrides change the merged GET /ets body; edits invalidate this key.
 export function resultsQueryKey(jobId: string) {
   return ["results", jobId] as const;
 }

@@ -151,6 +151,15 @@
   background: var(--color-surface-muted);
 }
 
+.insp-hand-edit-notice {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  border-left: 3px solid var(--color-border-strong);
+  background: var(--color-surface-muted);
+}
+
 .insp-body > p,
 .insp-body > .insp-waiting {
   margin: var(--space-4);
