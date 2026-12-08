@@ -12,13 +12,13 @@ test("edited observation findings auto-save, survive reload, and appear in JSON 
   page,
 }) => {
   await withApiKey(page);
-  await page.goto(`/ui/jobs/${IDS.done}`);
+  await page.goto(`/ui/jobs/${IDS.doneTables}`);
   await expect(page.getByRole("region", { name: "Observations" })).toBeVisible();
 
   await page.getByRole("button", { name: /fields of observation 1$/ }).click();
-  const methodInput = page.getByLabel("Measurement method");
-  const sexInput = page.getByLabel("Sex");
-  const valueInput = page.getByLabel("Verbatim trait value");
+  const methodInput = page.getByLabel("Measurement method", { exact: true });
+  const sexInput = page.getByLabel("Sex", { exact: true });
+  const valueInput = page.getByLabel("Verbatim trait value", { exact: true });
 
   await methodInput.fill("digital calipers");
   await sexInput.fill("female");
@@ -33,9 +33,24 @@ test("edited observation findings auto-save, survive reload, and appear in JSON 
   await expect(page.locator(".results-table tbody tr").first()).toContainText("99.5");
 
   await page.getByRole("button", { name: /fields of observation 1$/ }).click();
-  await expect(page.getByLabel("Measurement method")).toHaveValue("digital calipers");
-  await expect(page.getByLabel("Sex")).toHaveValue("female");
-  await expect(page.getByLabel("Verbatim trait value")).toHaveValue("99.5");
+  await expect(page.getByLabel("Measurement method", { exact: true })).toHaveValue(
+    "digital calipers",
+  );
+  await expect(page.getByLabel("Sex", { exact: true })).toHaveValue("female");
+  await expect(page.getByLabel("Verbatim trait value", { exact: true })).toHaveValue("99.5");
+
+  // Editing the reported value preserves the original extraction evidence.
+  const evidence = page.getByRole("button", {
+    name: "Show evidence for Verbatim trait value of observation 1",
+    exact: true,
+  });
+  await evidence.click();
+  await expect(page).toHaveURL(/observation=0&field=verbatimTraitValue$/);
+  await expect(page.locator(".evidence-quote mark.evidence-field")).toHaveText("30");
+  await expect(page.locator(".pdf-highlight-field")).toHaveCount(1);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(evidence).toBeFocused();
+  await expect(page.getByLabel("Verbatim trait value", { exact: true })).toHaveValue("99.5");
 
   // Download CSV and JSON and verify both include the persisted edits.
   const [csvDownload] = await Promise.all([

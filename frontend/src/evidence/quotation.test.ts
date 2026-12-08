@@ -175,6 +175,44 @@ describe("indexTextBlocks", () => {
       { text: " ", mark: null },
       { text: "g", mark: "unit" },
     ]);
+    const [fieldQuoted] = buildQuotation(obs, indexed, "verbatimTraitUnit");
+    expect(fieldQuoted?.blockId).toBe("t0#r0c0");
+    expect(fieldQuoted?.segments).toEqual([
+      { text: "12.5 ", mark: null },
+      { text: "g", mark: "field" },
+    ]);
+    // Two sources in the same table must still select their respective cells.
+    obs.genus = {
+      kind: "correction",
+      citation: obs.verbatimTraitName,
+      interpretation: {
+        kind: "interpretation",
+        value: "corrected",
+        passage: {
+          kind: "citation",
+          text: "14.2",
+          evidence: [{ block_id: "t0", row: 1, column: 0, start: 0, end: 4 }],
+        },
+      },
+    };
+    expect(
+      buildQuotation(obs, indexed, "genus").map((block) => [block.blockId, block.segments]),
+    ).toEqual([
+      [
+        "t0#r0c0",
+        [
+          { text: "12.5", mark: "field" },
+          { text: " g", mark: null },
+        ],
+      ],
+      [
+        "t0#r1c0",
+        [
+          { text: "14.2", mark: "passage" },
+          { text: " g", mark: null },
+        ],
+      ],
+    ]);
   });
 
   it("highlights a hit inside a cell from that cell's glyph lines", () => {
@@ -404,6 +442,73 @@ const GLYPHS = indexTextBlocks({
 });
 
 describe("buildQuotation highlights", () => {
+  it("marks a selected citation on a page outside the measurement", () => {
+    const obs = observation(citation("12.5", ["b0", 21, 25]), citation("kg", ["b0", 26, 28]));
+    obs.lifeStage = citation("adults", ["b4", 7, 13]);
+    const blocks = buildQuotation(obs, BLOCKS, "lifeStage");
+    expect(blocks.map((block) => [block.blockId, block.pageNumber])).toEqual([["b4", 2]]);
+    expect(blocks[0]?.segments).toEqual([
+      { text: "4 g in ", mark: null },
+      { text: "adults", mark: "field" },
+    ]);
+  });
+
+  it("marks an interpretation's passage in both quotation and PDF glyph boxes", () => {
+    const obs = observation(citation("12.5", ["g0", 21, 25]), citation("kg", ["g0", 26, 28]));
+    obs.scientificName = {
+      kind: "interpretation",
+      value: "Mus musculus",
+      passage: citation("Mus musculus", ["g0", 0, 12]),
+    };
+    const [block] = buildQuotation(obs, GLYPHS, "scientificName");
+    expect(block?.segments[0]).toEqual({ text: "Mus musculus", mark: "passage" });
+    expect(block?.highlights).toEqual([
+      { mark: "passage", bbox: { x0: left(0), y0: 0.2, x1: right(11), y1: 0.25 } },
+    ]);
+  });
+
+  it("marks a correction's token over its wider passage, retaining both in PDF highlights", () => {
+    const obs = observation(citation("12.5", ["g0", 21, 25]), citation("kg", ["g0", 26, 28]));
+    obs.genus = {
+      kind: "correction",
+      citation: citation("Mus", ["g0", 0, 3]),
+      interpretation: {
+        kind: "interpretation",
+        value: "Mus",
+        passage: citation("Mus musculus", ["g0", 0, 12]),
+      },
+    };
+    const [block] = buildQuotation(obs, GLYPHS, "genus");
+    expect(block?.segments.slice(0, 2)).toEqual([
+      { text: "Mus", mark: "field" },
+      { text: " musculus", mark: "passage" },
+    ]);
+    expect(block?.highlights.map((highlight) => highlight.mark)).toEqual(["field", "passage"]);
+  });
+
+  it("includes both correction sources when they are on different pages", () => {
+    const obs = observation(citation("12.5", ["b0", 21, 25]), citation("kg", ["b0", 26, 28]));
+    obs.genus = {
+      kind: "correction",
+      citation: citation("Mus", ["b0", 0, 3]),
+      interpretation: {
+        kind: "interpretation",
+        value: "Mus",
+        passage: citation("adults", ["b4", 7, 13]),
+      },
+    };
+    expect(buildQuotation(obs, BLOCKS, "genus").map((block) => block.pageNumber)).toEqual([1, 2]);
+  });
+
+  it("returns no quotation for an absent field and rejects broken field ranges", () => {
+    const obs = observation(citation("12.5", ["b0", 21, 25]), citation("kg", ["b0", 26, 28]));
+    expect(buildQuotation(obs, BLOCKS, "sex")).toEqual([]);
+    obs.sex = citation("bad", ["b4", 10, 100]);
+    expect(() => buildQuotation(obs, BLOCKS, "sex")).toThrow(EvidenceMismatchError);
+    obs.sex = citation("bad", ["missing", 0, 3]);
+    expect(() => buildQuotation(obs, BLOCKS, "sex")).toThrow(EvidenceMismatchError);
+  });
+
   it("boxes the value and the unit on one line", () => {
     const [block] = buildQuotation(
       observation(citation("12.5", ["g0", 21, 25]), citation("kg", ["g0", 26, 28])),

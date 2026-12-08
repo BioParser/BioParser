@@ -9,6 +9,9 @@ import {
   updateJobEts,
 } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
+import { type EvidenceField, fieldEvidence, parseEvidenceField } from "../evidence/fieldEvidence";
+import type { Observation } from "../evidence/quotation";
+import { useObservations } from "../evidence/useEvidenceArtifacts";
 import { toCsv } from "./csv";
 import { FIELD_LABELS } from "./fieldLabels";
 import {
@@ -41,7 +44,7 @@ interface JobResultsProps {
   displayName: string | null;
   // The observation whose evidence is open, from 0, or null.
   selectedIndex: number | null;
-  onSelect: (observationIndex: number) => void;
+  onSelect: (observationIndex: number, field?: EvidenceField) => void;
 }
 
 type SaveState =
@@ -134,6 +137,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
   // The observations whose fields are listed. Kept here, so hiding flagged rows and showing
   // them again does not close them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const observations = useObservations(jobId, expanded.size > 0);
   // Optimistic unsaved/in-flight edits per observation index, overlaid on top of server rows.
   const [drafts, setDrafts] = useState<Record<number, RowEdits>>({});
   // Inline validation messages keyed by `${observationIndex}:${column}`.
@@ -488,6 +492,14 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
           void flushSaves();
         }}
       />
+      {expanded.size > 0 && observations.isError && (
+        <p role="status">
+          Field evidence could not be loaded.{" "}
+          <button type="button" onClick={() => void observations.refetch()}>
+            Retry field evidence
+          </button>
+        </p>
+      )}
       {entries.length === 0 ? (
         <p className="empty-state">No observations were found in this document.</p>
       ) : (
@@ -516,6 +528,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
               onSelect={onSelect}
               expanded={expanded}
               onToggleFields={toggleFields}
+              observations={observations.data ?? []}
               onEditField={editField}
               onBlurField={handleFieldBlur}
               invalidFields={invalidFields}
@@ -616,15 +629,17 @@ function ResultsTable({
   onSelect,
   expanded,
   onToggleFields,
+  observations,
   onEditField,
   onBlurField,
   invalidFields,
 }: {
   entries: Entry[];
   selectedIndex: number | null;
-  onSelect: (observationIndex: number) => void;
+  onSelect: (observationIndex: number, field?: EvidenceField) => void;
   expanded: ReadonlySet<number>;
   onToggleFields: (observationIndex: number) => void;
+  observations: Observation[];
   onEditField: (observationIndex: number, column: AnnotationColumn, value: string) => void;
   onBlurField: () => void;
   invalidFields: Record<string, string>;
@@ -710,6 +725,8 @@ function ResultsTable({
                       <FieldList
                         fields={fields}
                         otherCodes={otherCodes(fields, codes)}
+                        observation={observations[index]}
+                        onSelect={(field) => onSelect(index, field)}
                         observationIndex={index}
                         onEditField={(column, value) => onEditField(index, column, value)}
                         onBlurField={onBlurField}
@@ -751,6 +768,8 @@ function Flag({ codes, flagged }: { codes: string[]; flagged: boolean }) {
 function FieldList({
   fields,
   otherCodes,
+  observation,
+  onSelect,
   observationIndex,
   onEditField,
   onBlurField,
@@ -758,6 +777,8 @@ function FieldList({
 }: {
   fields: Field[];
   otherCodes: string[];
+  observation: Observation | undefined;
+  onSelect: (field: EvidenceField) => void;
   observationIndex: number;
   onEditField: (column: AnnotationColumn, value: string) => void;
   onBlurField: () => void;
@@ -780,7 +801,22 @@ function FieldList({
           return (
             <div key={field.column} className="results-field">
               <dt>
-                {editableColumn ? <label htmlFor={inputId}>{field.label}</label> : field.label}
+                {editableColumn ? <label htmlFor={inputId}>{field.label}</label> : null}
+                {observation !== undefined && fieldEvidence(observation, field.column) !== null ? (
+                  <button
+                    type="button"
+                    className="results-field-evidence"
+                    aria-label={`Show evidence for ${field.label} of observation ${observationNumber}`}
+                    onClick={() => {
+                      const column = parseEvidenceField(field.column);
+                      if (column !== null) onSelect(column);
+                    }}
+                  >
+                    {editableColumn ? "Show evidence" : field.label}
+                  </button>
+                ) : editableColumn ? null : (
+                  field.label
+                )}
               </dt>
               <dd>
                 {editableColumn ? (

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { ApiError, type ExtractionArtifact, type ParserArtifact } from "../api/client";
 import { artifactError, EvidenceView } from "./EvidenceView";
+import type { EvidenceField } from "./fieldEvidence";
 import type { Observation } from "./quotation";
 
 // Vitest globals are off, so Testing Library cannot register its cleanup by itself.
@@ -127,7 +128,7 @@ function stubArtifacts(
 }
 
 // A results row that opens the view, so focus has somewhere to return to.
-function Harness({ index }: { index: number }) {
+function Harness({ index, field = null }: { index: number; field?: EvidenceField | null }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -135,17 +136,22 @@ function Harness({ index }: { index: number }) {
         Row
       </button>
       {open && (
-        <EvidenceView jobId="job-1" observationIndex={index} onClose={() => setOpen(false)} />
+        <EvidenceView
+          jobId="job-1"
+          observationIndex={index}
+          field={field}
+          onClose={() => setOpen(false)}
+        />
       )}
     </>
   );
 }
 
-function renderView(index = 0) {
+function renderView(index = 0, field: EvidenceField | null = null) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <Harness index={index} />
+      <Harness index={index} field={field} />
     </QueryClientProvider>,
   );
   const row = screen.getByRole("button", { name: "Row" });
@@ -153,16 +159,75 @@ function renderView(index = 0) {
   fireEvent.click(row);
   return {
     row,
-    rerender: (next: number) =>
+    rerender: (next: number, nextField = field) =>
       view.rerender(
         <QueryClientProvider client={queryClient}>
-          <Harness index={next} />
+          <Harness index={next} field={nextField} />
         </QueryClientProvider>,
       ),
   };
 }
 
 describe("EvidenceView", () => {
+  it("labels a selected citation and updates the same observation's quotation on field change", async () => {
+    const { rerender } = renderView(0, "verbatimTraitValue");
+    const quote = await screen.findByRole("blockquote");
+    expect(quote.querySelector("mark.evidence-field")?.textContent).toBe("12.5");
+    expect(screen.getByText("Printed text").nextElementSibling?.textContent).toBe("12.5");
+    rerender(0, "verbatimTraitUnit");
+    await waitFor(() => expect(quote.querySelector("mark.evidence-field")?.textContent).toBe("kg"));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain("Verbatim trait unit");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
+    expect((scrollIntoView.mock.contexts.at(-1) as HTMLElement).textContent).toBe("kg");
+  });
+
+  it("distinguishes an interpretation from printed text", async () => {
+    const obs = {
+      ...EXTRACTION.observations?.[0],
+      scientificName: {
+        kind: "interpretation",
+        value: "Mus musculus",
+        passage: citation("Mus musculus", ["b0", 0, 12]),
+      },
+    };
+    stubArtifacts(undefined, () => Response.json({ ...EXTRACTION, observations: [obs] }));
+    renderView(0, "scientificName");
+    const quote = await screen.findByRole("blockquote");
+    expect(quote.querySelector("mark.evidence-passage")?.textContent).toBe("Mus musculus");
+    expect(screen.getByText("Interpretation").nextElementSibling?.textContent).toBe("Mus musculus");
+    expect(screen.getByText(/The value is an interpretation/)).toBeTruthy();
+  });
+
+  it("shows a correction's printed token and the reading of its passage", async () => {
+    const obs = {
+      ...EXTRACTION.observations?.[0],
+      genus: {
+        kind: "correction",
+        citation: citation("Mus", ["b0", 0, 3]),
+        interpretation: {
+          kind: "interpretation",
+          value: "Mus",
+          passage: citation("Mus musculus", ["b0", 0, 12]),
+        },
+      },
+    };
+    stubArtifacts(undefined, () => Response.json({ ...EXTRACTION, observations: [obs] }));
+    renderView(0, "genus");
+    const quote = await screen.findByRole("blockquote");
+    expect(quote.querySelector("mark.evidence-field")?.textContent).toBe("Mus");
+    expect(quote.querySelector("mark.evidence-passage")?.textContent).toBe(" musculus");
+    expect(screen.getByText("Printed text").nextElementSibling?.textContent).toBe("Mus");
+    expect(screen.getByText("Source passage").nextElementSibling?.textContent).toBe("Mus musculus");
+  });
+
+  it("does not open a PDF for a field without evidence", async () => {
+    renderView(0, "sex");
+    await screen.findByText("No evidence is available for this field.");
+    expect(screen.queryByRole("blockquote")).toBeNull();
+    expect(screen.queryByText("In the PDF")).toBeNull();
+    expect(openPdf).not.toHaveBeenCalled();
+  });
+
   it("shows the quotation with the value and the unit marked", async () => {
     renderView(0);
     const quote = await screen.findByRole("blockquote");

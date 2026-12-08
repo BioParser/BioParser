@@ -10,6 +10,7 @@ import {
   type JobStatusFullResponse,
 } from "../api/client";
 import { EvidenceView } from "../evidence/EvidenceView";
+import { type EvidenceField, parseEvidenceField } from "../evidence/fieldEvidence";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
 import { jobQueryKey } from "../evidence/usePdfDocument";
 import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
@@ -69,11 +70,14 @@ export function JobDetailPage() {
   const { jobId = "" } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const observationIndex = parseObservationIndex(searchParams.get(OBSERVATION_PARAM));
+  const field = parseEvidenceField(searchParams.get("field"));
   // Each selection is a history entry: Back returns to the previous observation, then closes.
-  function openEvidence(index: number) {
+  function openEvidence(index: number, field?: EvidenceField) {
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set(OBSERVATION_PARAM, String(index));
+      if (field === undefined) next.delete("field");
+      else next.set("field", field);
       return next;
     });
   }
@@ -81,6 +85,7 @@ export function JobDetailPage() {
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       next.delete(OBSERVATION_PARAM);
+      next.delete("field");
       return next;
     });
   }
@@ -135,7 +140,12 @@ export function JobDetailPage() {
         )}
       </div>
       {showEvidence && (
-        <EvidenceView jobId={jobId} observationIndex={observationIndex} onClose={closeEvidence} />
+        <EvidenceView
+          jobId={jobId}
+          observationIndex={observationIndex}
+          field={field}
+          onClose={closeEvidence}
+        />
       )}
     </div>
   );
@@ -148,7 +158,7 @@ function JobStatus({
 }: {
   job: JobStatusFullResponse;
   observationIndex: number | null;
-  onSelectObservation: (index: number) => void;
+  onSelectObservation: (index: number, field?: EvidenceField) => void;
 }) {
   // A failed or cancelled job shows the stage it stopped at.
   const stopped =
