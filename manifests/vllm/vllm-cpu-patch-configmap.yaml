@@ -5,6 +5,7 @@ metadata:
 data:
   # Keep in sync with cpu-logprob-sitecustomize.py (sitecustomize is loaded from this directory).
   sitecustomize.py: |
+    import os
     import sys
     from importlib.machinery import PathFinder
 
@@ -48,13 +49,115 @@ data:
             return spec
 
 
+    class _PatchCpuInt8Fallback:
+        @classmethod
+        def find_spec(cls, fullname, path=None, target=None):
+            if fullname != "vllm.model_executor.layers.utils":
+                return None
+            if cls in sys.meta_path:
+                sys.meta_path.remove(cls)
+            if os.environ.get("VLLM_CPU_INT8_FALLBACK", "1") == "0":
+                return None
+            spec = PathFinder.find_spec(fullname, path, target)
+            if spec and spec.loader:
+                orig_exec = spec.loader.exec_module
+
+                def _exec(module):
+                    orig_exec(module)
+                    import torch
+
+                    int8_mm = getattr(torch.ops.aten, "_weight_int8pack_mm", None)
+                    orig_dispatch = getattr(module, "dispatch_cpu_unquantized_gemm", None)
+                    if int8_mm is None or orig_dispatch is None:
+                        return
+
+                    logged = False
+
+                    def _dispatch_with_int8_fallback(layer, remove_weight):
+                        nonlocal logged
+                        orig_dispatch(layer, remove_weight=remove_weight)
+                        # Keep non-removable weights (embed_tokens / lm_head) in bf16
+                        # to preserve logit/gate fidelity and avoid extra tied memory.
+                        if not remove_weight:
+                            return
+                        w = getattr(layer, "weight", None)
+                        # If zentorch/sgl-kernel/oneDNN succeeded, layer.weight is
+                        # already emptied (numel() == 0), so leave it untouched.
+                        if (
+                            w is None
+                            or w.is_meta
+                            or w.device.type != "cpu"
+                            or w.ndim != 2
+                            or w.numel() == 0
+                            or w.dtype != torch.bfloat16
+                        ):
+                            return
+                        w_f32 = w.detach().float()
+                        scale = (w_f32.abs().amax(dim=1) / 127.0).clamp(min=1e-12)
+                        w_q = (
+                            torch.round(w_f32 / scale.unsqueeze(1))
+                            .clamp(-127, 127)
+                            .to(torch.int8)
+                            .contiguous()
+                        )
+                        scale_bf16 = scale.to(torch.bfloat16).contiguous()
+                        out_features = w.size(0)
+                        del w_f32, scale
+
+                        def _int8_linear(
+                            x,
+                            _weight,
+                            bias,
+                            _wq=w_q,
+                            _s=scale_bf16,
+                            _n=out_features,
+                        ):
+                            orig_shape = x.shape
+                            if x.numel() == 0:
+                                return torch.empty(
+                                    (*orig_shape[:-1], _n),
+                                    dtype=x.dtype,
+                                    device=x.device,
+                                )
+                            x2d = x.reshape(-1, orig_shape[-1])
+                            if x2d.dtype != torch.bfloat16:
+                                x2d = x2d.to(torch.bfloat16)
+                            if not x2d.is_contiguous():
+                                x2d = x2d.contiguous()
+                            out = int8_mm(x2d, _wq, _s)
+                            if bias is not None:
+                                out = out + bias
+                            if out.dtype != x.dtype:
+                                out = out.to(x.dtype)
+                            return out.reshape(*orig_shape[:-1], _n)
+
+                        layer.cpu_linear = _int8_linear
+                        layer.weight = torch.nn.Parameter(
+                            torch.empty(0, dtype=torch.bfloat16, device=w.device),
+                            requires_grad=False,
+                        )
+                        if not logged:
+                            logged = True
+                            module.logger.info(
+                                "CPU unquantized GEMM dispatch: using "
+                                "aten._weight_int8pack_mm (per-channel int8 fallback; "
+                                "lm_head/embed_tokens kept in bfloat16)"
+                            )
+
+                    module.dispatch_cpu_unquantized_gemm = _dispatch_with_int8_fallback
+
+                spec.loader.exec_module = _exec
+            return spec
+
+
     sys.meta_path.insert(0, _PatchRanksKernel)
+    sys.meta_path.insert(0, _PatchCpuInt8Fallback)
   # Keep in sync with verify-cpu-logprob-patch.py
   verify-cpu-logprob-patch.py: |
-    """Exit non-zero unless the OKD CPU logprob patch is mounted and registered.
+    """Exit non-zero unless the OKD CPU startup patches are mounted and registered.
 
-    Does not import vLLM or PyTorch (that would add ~10s+ on every pod start). The import hook
-    in sitecustomize.py is checked on sys.meta_path; the first logprob request loads the module.
+    Does not import vLLM or PyTorch (that would add ~10s+ on every pod start). The import hooks
+    in sitecustomize.py are checked on sys.meta_path; vLLM imports trigger them lazily.
     """
 
     from __future__ import annotations
@@ -67,10 +170,11 @@ data:
     SITECUSTOMIZE = PATCH_DIR / "sitecustomize.py"
     VERIFY_SELF = PATCH_DIR / "verify-cpu-logprob-patch.py"
     PATCH_FINDER_NAME = "_PatchRanksKernel"
+    INT8_FINDER_NAME = "_PatchCpuInt8Fallback"
 
 
-    def _patch_finder_registered() -> bool:
-        return any(getattr(entry, "__name__", None) == PATCH_FINDER_NAME for entry in sys.meta_path)
+    def _patch_finder_registered(name: str = PATCH_FINDER_NAME) -> bool:
+        return any(getattr(entry, "__name__", None) == name for entry in sys.meta_path)
 
 
     def main() -> int:
@@ -90,13 +194,18 @@ data:
             )
             return 1
 
-        if not _patch_finder_registered():
-            print(
-                f"error: {PATCH_FINDER_NAME} not on sys.meta_path; "
-                "sitecustomize.py was not loaded at interpreter startup",
-                file=sys.stderr,
-            )
-            return 1
+        required = [PATCH_FINDER_NAME]
+        if os.environ.get("VLLM_CPU_INT8_FALLBACK", "1") != "0":
+            required.append(INT8_FINDER_NAME)
+
+        for finder_name in required:
+            if not _patch_finder_registered(finder_name):
+                print(
+                    f"error: {finder_name} not on sys.meta_path; "
+                    "sitecustomize.py was not loaded at interpreter startup",
+                    file=sys.stderr,
+                )
+                return 1
 
         print("ok: CPU logprob patch wiring")
         return 0
