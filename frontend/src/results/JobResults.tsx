@@ -46,7 +46,7 @@ type SaveState =
   | { status: "idle" }
   | { status: "saving" }
   | { status: "saved" }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; retryable: boolean };
 
 interface DirtyCell {
   value: string | null;
@@ -95,8 +95,19 @@ function validRowDraft(
 }
 
 function saveErrorMessage(error: unknown): string {
-  if (error instanceof ApiError && error.status === 422 && error.code === "invalid_ets_edit") {
-    return error.message;
+  if (error instanceof ApiError) {
+    if (error.status === 422 && error.code === "invalid_ets_edit") {
+      return error.message;
+    }
+    if (error.status === 401) {
+      return "Changes could not be saved because your API key was rejected.";
+    }
+    if (error.status === 404) {
+      return "Changes could not be saved because this job is no longer available.";
+    }
+    if (error.status === 409) {
+      return "Changes could not be saved because this job's results cannot be edited.";
+    }
   }
   return "Changes could not be saved. Try again.";
 }
@@ -206,7 +217,8 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
         }
       }
     } catch (error) {
-      if (!isNonRetryableSaveError(error)) {
+      const nonRetryable = isNonRetryableSaveError(error);
+      if (!nonRetryable) {
         // Re-queue unsuperseded cells so Retry save sends them without clobbering newer input.
         for (const { rowIndex, cells } of batch) {
           for (const [column, cell] of cells) {
@@ -225,7 +237,11 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
         }
       }
       if (mountedRef.current) {
-        setSaveState({ status: "error", message: saveErrorMessage(error) });
+        setSaveState({
+          status: "error",
+          message: saveErrorMessage(error),
+          retryable: !nonRetryable && dirtyRef.current.size > 0,
+        });
       }
     } finally {
       inFlightRef.current = false;
@@ -290,7 +306,7 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
         dirtyRef.current.size > 0 ||
         inFlightRef.current ||
         Object.keys(invalidFieldsRef.current).length > 0 ||
-        saveStateRef.current.status === "error"
+        (saveStateRef.current.status === "error" && saveStateRef.current.retryable)
       ) {
         event.preventDefault();
       }
@@ -351,7 +367,9 @@ export function JobResults({ jobId, displayName, selectedIndex, onSelect }: JobR
           clearTimeout(timerRef.current);
           timerRef.current = null;
         }
-        setSaveState((previous) => (previous.status === "error" ? previous : { status: "idle" }));
+        setSaveState((previous) =>
+          previous.status === "error" ? { ...previous, retryable: false } : { status: "idle" },
+        );
       }
       return;
     }
@@ -532,10 +550,15 @@ function Downloads({
       </span>
       {saveState.status === "error" && (
         <span role="alert" className="results-save-error">
-          {saveState.message}{" "}
-          <button type="button" onClick={onRetrySave}>
-            Retry save
-          </button>
+          {saveState.message}
+          {saveState.retryable && (
+            <>
+              {" "}
+              <button type="button" onClick={onRetrySave}>
+                Retry save
+              </button>
+            </>
+          )}
         </span>
       )}
     </div>

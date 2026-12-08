@@ -679,7 +679,12 @@ describe("JobDetailPage results", () => {
     const input = screen.getByLabelText("Measurement method");
     fireEvent.change(input, { target: { value: "ruler" } });
     fireEvent.blur(input);
-    await screen.findByRole("alert");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("API key was rejected");
+    expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(false);
 
     cleanup();
     const patches = fetchMock.mock.calls.filter(
@@ -687,6 +692,33 @@ describe("JobDetailPage results", () => {
     );
     expect(patches).toHaveLength(1);
   });
+
+  it.each([
+    { status: 404, code: "job_not_found", text: "no longer available" },
+    { status: 409, code: "job_not_done", text: "cannot be edited" },
+  ])(
+    "hides Retry save and does not block unload on HTTP $status",
+    async ({ status, code, text }) => {
+      stubRows([etsRow()], {
+        patch: () => Response.json({ detail: { code, message: "blocked" } }, { status }),
+      });
+      renderPage();
+      const [row] = await bodyRows();
+      fireEvent.click(within(row).getByRole("button", { name: /fields of observation 1/ }));
+
+      const input = screen.getByLabelText("Measurement method");
+      fireEvent.change(input, { target: { value: "ruler" } });
+      fireEvent.blur(input);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(text);
+      expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
+
+      const unload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(false);
+    },
+  );
 
   it("marks each field that a warning names next to its value", async () => {
     stubRows([

@@ -339,6 +339,60 @@ class TestReplaceBehavior:
         assert read_failures == 0
         assert replace_failures == 0
 
+    async def test_windows_permission_error_retries_when_blob_superseded(
+        self, storage: FileSystemArtifactStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from bioparser.storage import filesystem as fs_module
+
+        artifact_path = "ets_edits/win-superseded"
+        meta = ArtifactMetadata(artifact_path=artifact_path, media_type="application/json")
+        await storage.store(b'{"v":1}', meta)
+        old_blob_path = next(storage.root_path.glob(f"{artifact_path}.*.data"))
+
+        monkeypatch.setattr(fs_module, "_RETRY_ON_PERMISSION_ERROR", True)
+
+        real_read_bytes = Path.read_bytes
+        injected = False
+
+        def superseded_read_bytes(self: Path) -> bytes:
+            nonlocal injected
+            if self == old_blob_path and not injected:
+                injected = True
+                # Simulate a concurrent replace() rotating metadata while the old blob
+                # is still delete-pending on Windows NTFS.
+                storage._replace(b'{"v":2}', meta)
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", superseded_read_bytes)
+
+        assert await storage.retrieve(artifact_path) == b'{"v":2}'
+        assert injected
+
+        # Simulate a concurrent delete() removing metadata while the blob is delete-pending.
+        new_blob_path = next(storage.root_path.glob(f"{artifact_path}.*.data"))
+
+        def deleted_read_bytes(self: Path) -> bytes:
+            if self == new_blob_path:
+                storage._get_metadata_path(artifact_path).unlink()
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", deleted_read_bytes)
+        with pytest.raises(ArtifactNotFoundError, match="metadata not found"):
+            await storage.retrieve(artifact_path)
+
+        # A PermissionError on a still-current blob must still surface as StorageError.
+        monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+        await storage.replace(b'{"v":3}', meta)
+
+        def always_denied(self: Path) -> bytes:
+            raise PermissionError(13, "Permission denied", str(self))
+
+        monkeypatch.setattr(Path, "read_bytes", always_denied)
+        with pytest.raises(StorageError, match="Failed to read artifact"):
+            await storage.retrieve(artifact_path)
+
 
 class TestErrorHandling:
     async def test_retrieve_non_existent_raises(self, storage: FileSystemArtifactStorage) -> None:

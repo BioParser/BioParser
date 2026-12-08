@@ -175,13 +175,20 @@ class FileSystemArtifactStorage:
             raise ArtifactNotFoundError(f"Artifact content not found: {artifact_path}") from exc
         except PermissionError as exc:
             # On Windows, opening a superseded blob marked delete-pending by a concurrent
-            # replace() raises PermissionError instead of FileNotFoundError.
+            # replace() or delete() raises PermissionError instead of FileNotFoundError.
             if _RETRY_ON_PERMISSION_ERROR:
-                with contextlib.suppress(StorageError):
-                    if self._read_file_blob_metadata(artifact_path).blob_id != meta.blob_id:
-                        raise ArtifactNotFoundError(
-                            f"Artifact content not found: {artifact_path}"
-                        ) from exc
+                current_blob_id: str | None = None
+                superseded = False
+                try:
+                    current_blob_id = self._read_file_blob_metadata(artifact_path).blob_id
+                except ArtifactNotFoundError:
+                    superseded = True
+                except StorageError:
+                    pass
+                if superseded or (current_blob_id is not None and current_blob_id != meta.blob_id):
+                    raise ArtifactNotFoundError(
+                        f"Artifact content not found: {artifact_path}"
+                    ) from exc
             raise StorageError(
                 f"Failed to read artifact {artifact_path}: {type(exc).__name__}"
             ) from exc
