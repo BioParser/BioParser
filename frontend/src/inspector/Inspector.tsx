@@ -19,7 +19,6 @@ import { artifactQueryKey } from "../api/keys";
 import { retryArtifact } from "../api/queryClient";
 import { inspectorAccess } from "../job/access";
 import { usePdfDocument } from "../pdf/usePdfDocument";
-import { isDataColumn, targetFieldsForColumn } from "../results/etsMapping";
 import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
@@ -30,11 +29,12 @@ import {
   type ParseToggles,
   type Pick,
 } from "./Overlays";
-import { resolveObservation, type Target } from "./observation";
+import { resolveObservation } from "./observation";
 import { ParseToggleBar } from "./ParseToggleBar";
 import { PdfViewer } from "./PdfViewer";
 import { indexBlocks } from "./parserBlocks";
 import { SplitHandle } from "./SplitHandle";
+import { locateWithSoftFallback } from "./viewLocate";
 
 // The inspector pane: the PDF with its overlays, and the details under it.
 // Parse mode needs only the parser artifact, so it works while the job is still extracting.
@@ -48,17 +48,6 @@ const DETAIL_SPLIT_KEY = "inspector.detail-split";
 const DETAIL_SPLIT_MIN = 0.2;
 const DETAIL_SPLIT_MAX = 0.85;
 const DETAIL_SPLIT_DEFAULT = 0.5;
-
-function locate(resolved: { targets: Target[] } | null, field: string): Target | undefined {
-  if (resolved == null) {
-    return undefined;
-  }
-  const names = isDataColumn(field) ? targetFieldsForColumn(field) : [field];
-  const matches = names.flatMap((name) =>
-    resolved.targets.filter((item: Target) => item.field === name),
-  );
-  return matches.find((item) => item.boxes.length > 0) ?? matches[0];
-}
 
 function loadToggles(): ParseToggles {
   try {
@@ -141,10 +130,7 @@ export function Inspector({
   // The page of the value, unless the reader moved to another page.
   const evidencePage =
     mode === "evidence" && resolved
-      ? (
-          resolved.targets.find((target) => target.field === "verbatimTraitValue") ??
-          resolved.targets[0]
-        )?.pageNumber
+      ? locateWithSoftFallback(resolved, "verbatimTraitValue")?.pageNumber
       : undefined;
   const pageCount = artifact?.pages.length ?? 0;
   // Prefer the URL page, then the observation's page. Keep the last shown page instead of
@@ -177,18 +163,18 @@ export function Inspector({
     const click = focusField != null && seen.tick !== focusField.tick ? focusField : null;
     const rowChanged = seen.row !== observationIndex;
     if (click != null) {
-      const target = locate(resolved, click.field);
+      const target = locateWithSoftFallback(resolved, click.field);
       setSeen({ row: observationIndex, tick: click.tick });
+      setActiveField(click.field);
       if (target !== undefined) {
-        setActiveField(target.field);
-        setScroll({ field: target.field, key: `click-${click.tick}`, page: target.pageNumber });
+        setScroll({ field: click.field, key: `click-${click.tick}`, page: target.pageNumber });
       }
     } else if (rowChanged) {
       const field = activeField ?? "verbatimTraitValue";
-      const target = locate(resolved, field);
+      const target = locateWithSoftFallback(resolved, field);
       setSeen({ row: observationIndex, tick: seen.tick });
       setScroll({
-        field: target?.field ?? field,
+        field,
         key: `open-${jobId}-${observationIndex}:${field}`,
         page: target?.pageNumber,
       });
@@ -205,14 +191,13 @@ export function Inspector({
   // Move the view to a field. `select` presses its pill. A fresh key scrolls even when the
   // field was already the one on screen.
   function showField(field: string, select: boolean) {
-    const target = locate(resolved, field);
-    const placed = target?.field ?? field;
+    const target = locateWithSoftFallback(resolved, field);
     if (select) {
-      setActiveField(placed);
+      setActiveField(field);
     }
     setScroll({
-      field: placed,
-      key: `${jobId}-${observationIndex}:${placed}:${Date.now()}`,
+      field,
+      key: `${jobId}-${observationIndex}:${field}:${Date.now()}`,
       page: target?.pageNumber,
     });
   }
@@ -227,15 +212,15 @@ export function Inspector({
       showField(field, true);
       return;
     }
-    setActiveField(locate(resolved, field)?.field ?? field);
+    setActiveField(field);
   }
 
   const focusTarget =
     mode === "evidence" && resolved && scroll
-      ? resolved.targets.find(
-          (target) =>
-            target.field === scroll.field && target.pageNumber === shown && target.boxes.length > 0,
-        )
+      ? (() => {
+          const placed = locateWithSoftFallback(resolved, scroll.field);
+          return placed !== undefined && placed.pageNumber === shown ? placed : undefined;
+        })()
       : undefined;
   // All the boxes of the target at once, so a citation over several lines is centered as a whole.
   const focus =
