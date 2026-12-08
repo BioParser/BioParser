@@ -168,6 +168,11 @@ export function Inspector({
     row: null,
     tick: null,
   });
+  useEffect(() => {
+    if (observationIndex === null) {
+      setSeen((current) => (current.row === null ? current : { ...current, row: null }));
+    }
+  }, [observationIndex]);
   if (resolved != null && observationIndex != null) {
     const click = focusField != null && seen.tick !== focusField.tick ? focusField : null;
     const rowChanged = seen.row !== observationIndex;

@@ -97,13 +97,20 @@ export function PdfViewer({
 
   useEffect(() => {
     let stopped = false;
-    pdf.getPage(page).then((loaded) => {
-      if (stopped) {
-        return;
-      }
-      const viewport = loaded.getViewport({ scale: 1 });
-      setSize({ w: viewport.width, h: viewport.height, page });
-    });
+    pdf.getPage(page).then(
+      (loaded) => {
+        if (stopped) {
+          return;
+        }
+        const viewport = loaded.getViewport({ scale: 1 });
+        setSize({ w: viewport.width, h: viewport.height, page });
+      },
+      () => {
+        if (!stopped) {
+          setSize(null);
+        }
+      },
+    );
     return () => {
       stopped = true;
     };
@@ -161,7 +168,6 @@ export function PdfViewer({
       if (stopped || isCancelledRender(error)) {
         return;
       }
-      throw error;
     });
     return () => {
       stopped = true;

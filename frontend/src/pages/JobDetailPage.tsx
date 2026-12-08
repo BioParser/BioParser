@@ -209,6 +209,7 @@ export function JobDetailPage() {
 
   const onToggleInspector = useCallback(() => {
     if (open) {
+      setFieldFocus(null);
       update({ inspect: null });
       return;
     }
@@ -218,7 +219,10 @@ export function JobDetailPage() {
     });
   }, [open, pane, evidenceReady, update]);
 
-  const onCollapse = useCallback(() => update({ inspect: null }), [update]);
+  const onCollapse = useCallback(() => {
+    setFieldFocus(null);
+    update({ inspect: null });
+  }, [update]);
 
   const onMode = useCallback(
     (next: Mode) => update(next === "evidence" ? { pane: next, page: null } : { pane: next }),

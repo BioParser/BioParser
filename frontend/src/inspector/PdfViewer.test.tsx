@@ -32,4 +32,40 @@ describe("PdfViewer", () => {
     view.unmount();
     expect(cancel).toHaveBeenCalled();
   });
+
+  it("does not surface an unhandled rejection when a page is missing", async () => {
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+    const rejections: unknown[] = [];
+    const onRejection = (event: PromiseRejectionEvent) => {
+      rejections.push(event.reason);
+    };
+    window.addEventListener("unhandledrejection", onRejection);
+    const cancel = vi.fn();
+    const renderPage = vi.fn(() => ({ promise: Promise.resolve(), cancel }));
+    const pdf = {
+      numPages: 2,
+      getPage: vi.fn(async (pageNumber: number) => {
+        if (pageNumber > 2) {
+          throw new Error("missing page");
+        }
+        return {
+          getViewport: ({ scale }: { scale: number }) => ({
+            width: 100 * scale,
+            height: 200 * scale,
+          }),
+          render: renderPage,
+        };
+      }),
+    } as unknown as PDFDocumentProxy;
+    render(<PdfViewer pdf={pdf} page={3} onPage={() => {}} />);
+    await waitFor(() => expect(pdf.getPage).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    window.removeEventListener("unhandledrejection", onRejection);
+    expect(rejections).toEqual([]);
+  });
 });
