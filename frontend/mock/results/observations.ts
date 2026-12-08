@@ -375,6 +375,41 @@ export function showcase(parser: unknown): Observation[] {
   return found;
 }
 
+// Four rows for manual QA of range soft fallbacks in the inspector. Citations come from page 8
+// of the PLOS fixture table. Row 1 has bounds only. Row 2 adds a single cited value as well.
+export function rangeValueObservations(parser: unknown): Observation[] {
+  const [marmoset, traitCycle, meanCell] = tableCell(parser, 8, "Marmoset", "Cell-cycle");
+  const [, traitNeuro, neuroCell] = tableCell(parser, 8, "Marmoset", "Neurogenic");
+  const [, , baboonNeuro] = tableCell(parser, 8, "Baboon", "Neurogenic");
+  const [gorilla, traitG, gorillaNeuro] = tableCell(parser, 8, "Gorilla", "Neurogenic");
+
+  return [
+    {
+      verbatimScientificName: marmoset,
+      verbatimTraitName: traitCycle,
+      measurementValueMin: meanCell,
+      measurementValueMax: neuroCell,
+    },
+    {
+      verbatimScientificName: marmoset,
+      verbatimTraitName: traitCycle,
+      verbatimTraitValue: meanCell,
+      measurementValueMin: baboonNeuro,
+      measurementValueMax: gorillaNeuro,
+    },
+    {
+      verbatimScientificName: marmoset,
+      verbatimTraitName: traitNeuro,
+      measurementValueMin: neuroCell,
+    },
+    {
+      verbatimScientificName: gorilla,
+      verbatimTraitName: traitG,
+      measurementValueMax: gorillaNeuro,
+    },
+  ];
+}
+
 export function exampleWarnings(index: number): string {
   const example = EXAMPLE_WARNINGS[index];
   if (example !== undefined) return example[0];
@@ -407,12 +442,14 @@ export function etsRows(observations: Observation[], checksum: string): Schemas[
     const row: EtsRow = {
       measurementID: String(index + 1),
       verbatimTraitName: citationText(observation.verbatimTraitName),
-      verbatimTraitValue: citationText(observation.verbatimTraitValue),
       references: checksum,
       warnings: exampleWarnings(index),
     };
     Object.assign(row, exampleFields(index));
 
+    if (observation.verbatimTraitValue != null) {
+      row.verbatimTraitValue = citationText(observation.verbatimTraitValue);
+    }
     if ("verbatimScientificName" in observation) {
       const name = citationText(observation.verbatimScientificName);
       row.verbatimScientificName = name;
@@ -420,6 +457,12 @@ export function etsRows(observations: Observation[], checksum: string): Schemas[
     }
     if ("verbatimTraitUnit" in observation) {
       row.verbatimTraitUnit = citationText(observation.verbatimTraitUnit);
+    }
+    if (observation.measurementValueMin != null) {
+      row.measurementValue_min = citationText(observation.measurementValueMin);
+    }
+    if (observation.measurementValueMax != null) {
+      row.measurementValue_max = citationText(observation.measurementValueMax);
     }
 
     // No traitID / traitName / traitValue: that standardization layer is not supported yet.
@@ -456,6 +499,20 @@ export function buildResults(
     ...tableObservations(parser, 6),
     ...textObservations(parser, 3),
   ];
+  return {
+    extraction: buildExtraction(observations),
+    ets: buildEts(observations, checksum),
+  };
+}
+
+export function buildRangeResults(
+  parser: unknown,
+  checksum: string,
+): {
+  extraction: Schemas["ExtractionArtifact"];
+  ets: Schemas["EtsRowsResponse"];
+} {
+  const observations = rangeValueObservations(parser);
   return {
     extraction: buildExtraction(observations),
     ets: buildEts(observations, checksum),

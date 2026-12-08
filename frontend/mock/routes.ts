@@ -9,6 +9,7 @@ import {
   fullResults,
   parserArtifact,
   pdfBytes,
+  rangeResults,
   showcaseResults,
   tableResults,
   textResults,
@@ -563,6 +564,7 @@ function baseEts(item: MockJob): Schemas["EtsRowsResponse"] {
   if (item.extraction === "empty") return emptyEts;
   if (item.extraction === "showcase") return showcaseResults.ets;
   if (item.extraction === "text") return textResults.ets;
+  if (item.extraction === "ranges") return rangeResults.ets;
   if (item.extraction === "full") return fullResults.ets;
   return tableResults.ets;
 }
@@ -597,6 +599,8 @@ function sendResults(
     body = showcaseResults;
   } else if (item.extraction === "text") {
     body = textResults;
+  } else if (item.extraction === "ranges") {
+    body = rangeResults;
   } else if (item.extraction === "full") {
     body = fullResults;
   }

@@ -18,7 +18,7 @@ export type MockJob = {
   status: "queued" | "parsing" | "parsed" | "extracting" | "done" | "failed" | "cancelled";
   parser: "default" | "mineru";
   parserArtifact: boolean;
-  extraction: "tables" | "text" | "showcase" | "full" | "empty" | "none";
+  extraction: "tables" | "text" | "showcase" | "full" | "ranges" | "empty" | "none";
   documentChecksum?: string;
   createdAt: string;
   failedStage?: "queued" | "parsing" | "parsed" | "extracting";
@@ -124,6 +124,11 @@ export const INITIAL_JOBS: MockJob[] = [
     ...done,
     ...ran("2026-12-04T15:00:00Z", 70, 2, 95),
     extraction: "text",
+  }),
+  job(IDS.doneRanges, "done, range bounds.pdf", "2026-12-04T14:50:00Z", {
+    ...done,
+    ...ran("2026-12-04T14:50:00Z", 80, 3, 110),
+    extraction: "ranges",
   }),
   job(IDS.doneFull, "done, full results.pdf", "2026-12-04T14:40:00Z", {
     ...done,

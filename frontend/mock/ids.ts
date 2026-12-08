@@ -16,6 +16,7 @@ export const IDS = {
   doneTables: "22222222-2222-4222-8222-222222222222",
   doneSecond: "ffffffff-ffff-4fff-8fff-ffffffffffff",
   doneFull: "12121212-1212-4212-8212-121212121212",
+  doneRanges: "abababab-abab-4aba-8aba-abababababab",
   queuedSecond: "66666666-6666-4666-8666-666666666666",
 } as const;
 
