@@ -66,3 +66,11 @@ def test_default_namespace_in_help() -> None:
     proc = _run("--help")
     assert proc.returncode == 0
     assert "biogpt-ohtu-s2026" in proc.stdout
+
+
+def test_vllm_restart_compares_pod_template_not_deployment_configured_line() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "VLLM_TEMPLATE_BEFORE" in text
+    assert "vllm_template_hash" in text
+    assert "deployment/vllm-server also changed in this apply" not in text
+    assert "pod template changed in this apply" in text

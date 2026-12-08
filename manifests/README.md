@@ -4,7 +4,7 @@ This folder includes the OKD/Kubernetes manifests (configs) for running BioParse
 
 ## Apply and diff
 
-Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster. The script defaults to namespace `biogpt-ohtu-s2026`. It runs `oc diff` and `oc apply` on the committed manifests in a fixed order, checks that Secret `bioparser-secret` exists, and restarts Deployment `vllm-server` when the CPU patch ConfigMap changes unless `vllm-deployment.yaml` changed in the same `oc apply`. If apply updates the patch ConfigMap but fails on a later manifest, the script still restarts `vllm-server` so running pods do not keep the old patch code. Set `OKD_NAMESPACE` when you use a different project.
+Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster. The script defaults to namespace `biogpt-ohtu-s2026`. It runs `oc diff` and `oc apply` on the committed manifests in a fixed order, checks that Secret `bioparser-secret` exists, and restarts Deployment `vllm-server` when the CPU patch ConfigMap changes unless the `vllm-server` pod template changed in the same apply (new pods already mount the patch). If apply updates the patch ConfigMap but fails on a later manifest, the script still restarts `vllm-server` when needed so running pods do not keep the old patch code. Set `OKD_NAMESPACE` when you use a different project.
 
 ```sh
 ./manifests/okd-apply.sh validate
@@ -35,6 +35,8 @@ vLLM on CPU requires the patch ConfigMap and startup verification. See [vllm/REA
 ```sh
 ./manifests/okd-apply.sh apply --only config
 ```
+
+Changing `bioparser-config` updates the API object in the cluster but does not restart pods. Deployments that use `envFrom` only read those values at container start. After `apply --only config`, restart `bioparser-api-dep`, `parser-worker`, `extractor-worker`, and `mineru` when keys they consume changed (for example vLLM timeouts or queue limits). vLLM itself does not use this ConfigMap.
 
 Other manifests have no namespace in yaml: pass `-n <project>` to [okd-apply.sh](okd-apply.sh) or `oc apply -n <project> -f …` when you fork the course setup.
 
@@ -76,7 +78,7 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
    OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
    BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
    ```
-2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The OKD vLLM manifest serves `bioparser/bioparser-qwen3.5-0.8b-b08v7`, a private Hugging Face repository that requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
+2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The OKD vLLM manifest serves `bioparser/bioparser-qwen3.5-4b-b4v6`, a private Hugging Face repository that requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
 3. Make the Secret. The command line holds the file names, not the values.
    ```sh
    oc create secret generic bioparser-secret \

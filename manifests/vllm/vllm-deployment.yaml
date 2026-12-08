@@ -26,7 +26,7 @@ spec:
               test -f "$patch_dir/sitecustomize.py"
               test -f "$patch_dir/verify-cpu-logprob-patch.py"
               python3 "$patch_dir/verify-cpu-logprob-patch.py"
-              exec vllm serve bioparser/bioparser-qwen3.5-0.8b-b08v7 \
+              exec vllm serve bioparser/bioparser-qwen3.5-4b-b4v6 \
                 --dtype bfloat16 \
                 --max-model-len 20000 \
                 --kv-cache-memory-bytes 2147483648 \
@@ -89,10 +89,10 @@ spec:
               readOnly: true
           resources:
             requests:
-              cpu: "12"
+              cpu: "14"
               memory: "32Gi"
             limits:
-              cpu: "16"
+              cpu: "14"
               memory: "40Gi"
       volumes:
         - name: qwen-storage

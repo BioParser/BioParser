@@ -300,19 +300,53 @@ cmd_apply_wait() {
   done < <(deployments_in_files "${files[@]}" | LC_ALL=C sort -u)
 }
 
+vllm_template_hash() {
+  local ns="$1"
+  oc get deployment vllm-server -n "$ns" -o jsonpath='{.spec.template}' 2>/dev/null \
+    | sha256sum \
+    | awk '{print $1}'
+}
+
+files_include_vllm_deployment() {
+  local file
+  for file in "$@"; do
+    [[ "$(basename "$file")" == "vllm-deployment.yaml" ]] && return 0
+  done
+  return 1
+}
+
+capture_vllm_template_before_apply() {
+  local ns="$1"
+  VLLM_TEMPLATE_BEFORE=""
+  if ! oc get deployment vllm-server -n "$ns" >/dev/null 2>&1; then
+    return
+  fi
+  VLLM_TEMPLATE_BEFORE="$(vllm_template_hash "$ns")"
+}
+
 maybe_restart_vllm_for_patch_configmap() {
   local ns="$1"
   local output="$2"
+  shift 2
+  local -a files=("$@")
   if ! grep -qE 'configmap/vllm-cpu-patch (configured|created)' <<<"$output"; then
-    return
-  fi
-  if grep -qE 'deployment\.apps/vllm-server (configured|created)' <<<"$output"; then
-    echo "skip vllm restart: deployment/vllm-server also changed in this apply"
     return
   fi
   if ! oc get deployment vllm-server -n "$ns" >/dev/null 2>&1; then
     echo "skip vllm restart: deployment/vllm-server not present yet"
     return
+  fi
+  if files_include_vllm_deployment "${files[@]}"; then
+    local after
+    after="$(vllm_template_hash "$ns")"
+    if [[ -z "$VLLM_TEMPLATE_BEFORE" ]]; then
+      echo "skip vllm restart: vllm-server deployment created in this apply"
+      return
+    fi
+    if [[ "$VLLM_TEMPLATE_BEFORE" != "$after" ]]; then
+      echo "skip vllm restart: vllm-server pod template changed in this apply"
+      return
+    fi
   fi
   echo "restarting deployment/vllm-server (patch ConfigMap changed; running pods keep old code)"
   oc rollout restart -n "$ns" deployment/vllm-server
@@ -327,6 +361,7 @@ OPT_ONLY=""
 OPT_WAIT=0
 FILES=()
 APPLY_OUTPUT=""
+VLLM_TEMPLATE_BEFORE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -395,9 +430,10 @@ if [[ "$COMMAND" == diff ]]; then
 fi
 
 echo "apply namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files)"
+capture_vllm_template_before_apply "$NS"
 apply_rc=0
 run_oc apply "$NS" "${FILES[@]}" || apply_rc=$?
-maybe_restart_vllm_for_patch_configmap "$NS" "$APPLY_OUTPUT"
+maybe_restart_vllm_for_patch_configmap "$NS" "$APPLY_OUTPUT" "${FILES[@]}"
 if [[ "$OPT_WAIT" -eq 1 && "$apply_rc" -eq 0 ]]; then
   cmd_apply_wait "$NS" "${FILES[@]}"
 fi
