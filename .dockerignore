@@ -256,7 +256,6 @@ tempCodeRunnerFile.py
 .pre-commit-config.yaml
 .venv
 tests
-!tests/fixtures/ets_edit_vocab.json
 docs
 frontend/node_modules
 frontend/dist

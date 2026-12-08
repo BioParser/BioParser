@@ -52,8 +52,6 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --no-audit --no-fund
 
 COPY frontend/ ./
-# editVocab.test.ts typechecks against the shared vocab fixture at repo tests/fixtures/.
-COPY tests/fixtures/ets_edit_vocab.json /tests/fixtures/ets_edit_vocab.json
 ARG VITE_GRAFANA_URL
 RUN npm run build
 
