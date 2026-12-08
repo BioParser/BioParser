@@ -2,7 +2,15 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 from bioparser.ets.edits import EditableEtsColumn
 from bioparser.ets.models import EtsRow
@@ -12,9 +20,18 @@ from bioparser.jobs import SafeError
 from bioparser.jobs.state import CancelledStage, FailedStage, WaitingService
 from bioparser.parser_names import DEFAULT_PARSER_NAME, ParserName
 
+from .errors import TITLE_TOO_LONG, http_error
+from .uploads import MAX_RAW_TITLE_LENGTH
+
 
 class JobRecord(BaseModel):
-    """Fields a `detail=full` body adds."""
+    """Fields a `detail=full` body adds.
+
+    The stage times are null until the stage reaches them, and on jobs created before
+    they were recorded. A retried stage keeps the start of its latest attempt, so the
+    parse time and the extraction time count only the attempt that succeeded. The
+    total time is ``finished_at - created_at``.
+    """
 
     created_at: AwareDatetime
     display_name: str | None
@@ -22,6 +39,16 @@ class JobRecord(BaseModel):
     parser: str
     extractor: str
     document_checksum: str
+    parsing_started_at: AwareDatetime | None = Field(
+        description="When the latest parse attempt started"
+    )
+    parsed_at: AwareDatetime | None = Field(description="When the parse finished")
+    extracting_started_at: AwareDatetime | None = Field(
+        description="When the latest extraction attempt started"
+    )
+    finished_at: AwareDatetime | None = Field(
+        description="When the job became done, failed or cancelled"
+    )
 
 
 class HealthResponse(BaseModel):
@@ -188,9 +215,24 @@ class DocumentMetadataResponse(BaseModel):
 class UpdateDocumentRequest(BaseModel):
     """Set or clear the title shared by all jobs of a document."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    title: str | None = Field(description="Document title; null or blank clears it")
+    title: str | None = Field(
+        description="Document title; null or blank clears it",
+        json_schema_extra={"maxLength": MAX_RAW_TITLE_LENGTH},
+    )
+
+    @field_validator("title")
+    @classmethod
+    def _bound_raw_title_length(cls, value: str | None) -> str | None:
+        # Checked in Python rather than pydantic-core max_length so lone surrogates
+        # (which sanitize_title strips) do not crash Starlette's JSON error renderer.
+        # Raising http_error directly returns our standard 422 ErrorResponse instead
+        # of FastAPI's HTTPValidationError (which ignores hide_input_in_errors and
+        # would echo large inputs or crash on lone surrogates > MAX_RAW_TITLE_LENGTH).
+        if value is not None and len(value) > MAX_RAW_TITLE_LENGTH:
+            raise http_error(422, TITLE_TOO_LONG)
+        return value
 
 
 class CreateJobRequest(BaseModel):

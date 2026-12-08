@@ -26,8 +26,7 @@ export type JobStatusFullResponse =
   | Schemas["JobFullResponse"]
   | Schemas["FailedJobFullResponse"]
   | Schemas["CancelledJobFullResponse"];
-// The body of a cancel: the id, the status and the stage the job was cancelled at.
-export type CancelledJobResponse = Schemas["CancelledJobResponse"];
+// The body of a cancel: the job with the stage it was cancelled at, and the stored record.
 export type CancelledJobFullResponse = Schemas["CancelledJobFullResponse"];
 // The dashboard reads the stored record, which the list returns for detail=full.
 export type JobList = JobStatusFullResponse[];
@@ -179,11 +178,14 @@ export async function deleteJob(jobId: string, signal?: AbortSignal): Promise<vo
   await apiRequest(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE", signal });
 }
 
-// Cancels a job that has not finished and returns the short job, as getJob without detail=full
-// does. The stored record does not change, so the caller applies the body to the job it has (see
-// cancelledJob). 409 job_already_finished when the job is already done, failed or cancelled.
-export function cancelJob(jobId: string, signal?: AbortSignal): Promise<CancelledJobResponse> {
-  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", signal });
+// Cancels a job that has not finished and returns the job as it is now, with the stored record,
+// as getJob with detail=full does, so the body has the time the job ended. 409
+// job_already_finished when the job is already done, failed or cancelled.
+export function cancelJob(jobId: string, signal?: AbortSignal): Promise<CancelledJobFullResponse> {
+  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel?detail=full`, {
+    method: "POST",
+    signal,
+  });
 }
 
 // The ETS rows of a done job. 409 until the job is done; 500 artifact_invalid when the stored

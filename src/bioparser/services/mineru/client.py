@@ -342,14 +342,19 @@ class MinerUClient:
                 async with asyncio.timeout(_DOWNLOAD_TIMEOUT_S):
                     return await self._download(attempt, result_url)
             except (TimeoutError, httpx2.HTTPError) as exc:
+                deadline_reached = asyncio.get_running_loop().time() >= deadline
                 await self._cancel(attempt)
-                # The wait and an HTTP timeout after the task exists are one outcome.
-                # A timeout with no task is a transport failure. Time queued counts.
-                # A file that never started was not judged, so it is retried. One that
-                # ran out of time would run out again. A finished parse whose download
-                # was slow can succeed on a retry.
+                # The wait and an HTTP timeout at the parse deadline are one outcome.
+                # A per-request ConnectTimeout/ReadTimeout while time remains on the
+                # wait (for example when mineru-api restarts or drops a connection) is
+                # a retryable transport failure, not a parse timeout. A file that never
+                # started was not judged, so it is retried. One that ran out of time
+                # would run out again. A finished parse whose download was slow can
+                # succeed on a retry.
                 if isinstance(exc, TimeoutError) or (
-                    isinstance(exc, httpx2.TimeoutException) and attempt.task_id is not None
+                    isinstance(exc, httpx2.TimeoutException)
+                    and attempt.task_id is not None
+                    and (attempt.file_status == "completed" or deadline_reached)
                 ):
                     if attempt.file_status in _NOT_STARTED:
                         raise MinerUError(

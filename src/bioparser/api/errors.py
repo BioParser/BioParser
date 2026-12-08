@@ -24,6 +24,7 @@ ErrorCode = Literal[
     "document_not_found",
     "invalid_checksum",
     "invalid_ets_edit",
+    "title_too_long",
 ]
 
 
@@ -82,6 +83,10 @@ INVALID_CHECKSUM = ErrorDetail(
 INVALID_ETS_EDIT = ErrorDetail(
     code="invalid_ets_edit",
     message="Invalid ETS field edit",
+)
+TITLE_TOO_LONG = ErrorDetail(
+    code="title_too_long",
+    message="Title must be at most 500 characters",
 )
 
 STORAGE_UNAVAILABLE = ErrorDetail(

@@ -20,16 +20,17 @@ import asyncio
 import concurrent.futures
 import logging
 import re
-from collections.abc import Coroutine, Iterator, Mapping
+import time
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
-from threading import Event, Lock
+from threading import Event, Lock, Timer
 from typing import Any
 
 import dramatiq
 import redis
 from dramatiq import Actor, Broker, Worker
 from dramatiq.asyncio import EventLoopThread
-from dramatiq.brokers.redis import RedisBroker
+from dramatiq.brokers.redis import MAINTENANCE_SCALE, RedisBroker
 from dramatiq.common import compute_backoff, current_millis
 from dramatiq.middleware import CurrentMessage
 from dramatiq.middleware.time_limit import TimeLimitExceeded
@@ -44,7 +45,8 @@ from ..errors import (
     MalformedJob,
 )
 from ..protocol import JobConsumer, JobHandler, JobSubmitter
-from .watchdog import DeliveryGuard, start_time_limit, use_blocking_executor
+from ..shutdown import SHUTDOWN_CANCEL
+from .watchdog import DeliveryGuard, ShutdownWaitExpired, start_time_limit, use_blocking_executor
 
 LOGGER = logging.getLogger(__name__)
 
@@ -55,10 +57,33 @@ _BACKSTOP_GRACE_S = 60.0
 _DEFAULT_MAX_RETRIES = 3
 _DEFAULT_MIN_BACKOFF_MS = 15_000
 
-# Redis key prefix, empty-queue poll, and socket timeout.
+# Redis key prefix, empty-queue poll, socket timeout, and dead-worker recovery.
+# Dramatiq's default maintenance_chance is 1000 / 1_000_000 (0.1%), which leaves a dead
+# worker's unacked messages stranded for ~17-50 minutes on a single-threaded worker that
+# polls once a second. Running maintenance on 25% of consumer polls recovers dead workers
+# within a few seconds after heartbeat_timeout elapses while bounding Redis KEYS scans when
+# another queue's worker dies. Submitters disable maintenance entirely (chance = 0).
 _DEFAULT_BROKER_NAMESPACE = "bioparser"
 _DEFAULT_WORKER_TIMEOUT_MS = 1000
 _DEFAULT_REDIS_TIMEOUT_S = 5.0
+_DEFAULT_HEARTBEAT_TIMEOUT_MS = 30_000
+_DEFAULT_MAINTENANCE_CHANCE = MAINTENANCE_SCALE // 4
+
+# Shutdown bounds. On SIGTERM/SIGINT, consumers stop fetching first (<= worker_timeout_ms),
+# then an in-flight job gets a short grace to finish naturally before being cancelled and
+# immediately requeued. Combined with cleanup (including MinerU task cancellation, which
+# uses a 5 s quick-call timeout), shutdown completes within Kubernetes' 30 s termination
+# grace period instead of hitting SIGKILL.
+_DEFAULT_SHUTDOWN_GRACE_S = 2.0
+_SHUTDOWN_CLEANUP_S = 6.0
+_SHUTDOWN_REQUEUE_ATTEMPTS = 2
+_SHUTDOWN_REQUEUE_RETRY_DELAY_S = 0.25
+
+# Options owned by Dramatiq's transport/retry machinery that must not be copied onto a
+# freshly requeued message during graceful shutdown.
+_TRANSIENT_MESSAGE_OPTIONS = frozenset(
+    {"redis_message_id", "eta", "requeue_timestamp", "traceback"}
+)
 
 # Delay while a dependency is down. It doubles from the minimum up to the cap,
 # and sending stops at the deadline.
@@ -78,6 +103,10 @@ class _DeliveryStuck(Exception):
     """The handler was still running when the backstop passed."""
 
 
+class _DeliveryInterrupted(Exception):
+    """The handler was cancelled because the worker is shutting down."""
+
+
 class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
     """Consumes one named Redis queue bound to one pydantic message model."""
 
@@ -91,6 +120,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         max_retries: int = _DEFAULT_MAX_RETRIES,
         min_backoff_ms: int = _DEFAULT_MIN_BACKOFF_MS,
         worker_timeout_ms: int = _DEFAULT_WORKER_TIMEOUT_MS,
+        shutdown_grace_s: float = _DEFAULT_SHUTDOWN_GRACE_S,
     ) -> None:
         _require_queue_name(name)
         if max_retries < 0:
@@ -101,6 +131,8 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
             raise JobQueueConfigError("min_backoff_ms must be > 0")
         if worker_timeout_ms <= 0:
             raise JobQueueConfigError("worker_timeout_ms must be > 0")
+        if shutdown_grace_s < 0:
+            raise JobQueueConfigError("shutdown_grace_s must be >= 0")
         if name in broker.actors:
             raise JobQueueConfigError(f"queue {name!r} is already registered on this broker")
         self._name = name
@@ -109,11 +141,16 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         self._max_retries = max_retries
         self._time_limit_ms = time_limit_ms
         self._worker_timeout_ms = worker_timeout_ms
+        self._shutdown_grace_s = shutdown_grace_s
         self._handler: JobHandler[T] | None = None
         self._loop_thread: EventLoopThread | None = None
         self._blocking: concurrent.futures.ThreadPoolExecutor | None = None
         self._abandoned: list[concurrent.futures.ThreadPoolExecutor] = []
         self._consuming = Lock()
+        self._inflight_lock = Lock()
+        self._inflight_cancel: Callable[[], None] | None = None
+        self._skip_ack_message_ids: set[str] = set()
+        self._shutting_down = Event()
         self._guard = DeliveryGuard(name)
         try:
             _ensure_current_message(broker)
@@ -141,6 +178,9 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         max_retries: int = _DEFAULT_MAX_RETRIES,
         min_backoff_ms: int = _DEFAULT_MIN_BACKOFF_MS,
         worker_timeout_ms: int = _DEFAULT_WORKER_TIMEOUT_MS,
+        shutdown_grace_s: float = _DEFAULT_SHUTDOWN_GRACE_S,
+        heartbeat_timeout_ms: int = _DEFAULT_HEARTBEAT_TIMEOUT_MS,
+        maintenance_chance: int = _DEFAULT_MAINTENANCE_CHANCE,
     ) -> "DramatiqJobConsumer[T]":
         """A queue backed by Redis. The broker stays inside this backend.
 
@@ -150,12 +190,18 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
             name=name,
             model=model,
             broker=_create_redis_broker(
-                url, password=password, timeout_s=timeout_s, namespace=namespace
+                url,
+                password=password,
+                timeout_s=timeout_s,
+                namespace=namespace,
+                heartbeat_timeout_ms=heartbeat_timeout_ms,
+                maintenance_chance=maintenance_chance,
             ),
             time_limit_ms=time_limit_ms,
             max_retries=max_retries,
             min_backoff_ms=min_backoff_ms,
             worker_timeout_ms=worker_timeout_ms,
+            shutdown_grace_s=shutdown_grace_s,
         )
 
     def consume(
@@ -165,6 +211,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         until_empty: bool = False,
         stop: Event | None = None,
     ) -> None:
+        self._shutting_down.clear()
         with self._bind(handler), self._event_loop(handler):
             worker = Worker(
                 self._broker,
@@ -172,7 +219,12 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
                 worker_timeout=self._worker_timeout_ms,
                 worker_threads=1,
             )
+            # Fetch only the one job this single worker thread can run. Dramatiq defaults
+            # to worker_threads * 2 (2), which hoards a waiting job in RAM and strands both
+            # messages if the worker dies or restarts.
+            worker.queue_prefetch = 1
             worker.start()
+            shutdown_timer: Timer | None = None
             try:
                 if until_empty:
                     try:
@@ -182,7 +234,52 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
                 else:
                     (stop if stop is not None else Event()).wait()
             finally:
-                worker.stop()
+                try:
+                    # Stop fetching before any shutdown requeue so this dying worker cannot
+                    # pull its own requeued message back off the broker. Stopping worker
+                    # threads first also prevents starting another buffered message.
+                    for thread in worker.workers:
+                        thread.stop()
+                    for consumer in worker.consumers.values():
+                        self._wrap_skip_ack(consumer)
+                        consumer.stop()
+                    consumer_wait_s = max(self._worker_timeout_ms / 1000 + 1.0, 5.0)
+                    for consumer in worker.consumers.values():
+                        consumer.join(timeout=consumer_wait_s)
+                    shutdown_timer = Timer(self._shutdown_grace_s, self._interrupt_inflight)
+                    shutdown_timer.name = f"{self._name}-shutdown"
+                    shutdown_timer.daemon = True
+                    shutdown_timer.start()
+                    worker.stop()
+                finally:
+                    if shutdown_timer is not None:
+                        shutdown_timer.cancel()
+                        shutdown_timer.join()
+                    with self._inflight_lock:
+                        self._skip_ack_message_ids.clear()
+                    self._shutting_down.clear()
+
+    def _wrap_skip_ack(self, consumer: Any) -> None:
+        """Skip ack/nack for an interrupted message whose shutdown requeue failed."""
+        original = consumer.post_process_message
+
+        def post_process(message: Any) -> None:
+            with self._inflight_lock:
+                skip = message.message_id in self._skip_ack_message_ids
+                if skip:
+                    self._skip_ack_message_ids.discard(message.message_id)
+            if skip:
+                return
+            original(message)
+
+        consumer.post_process_message = post_process
+
+    def _interrupt_inflight(self) -> None:
+        with self._inflight_lock:
+            self._shutting_down.set()
+            cancel = self._inflight_cancel
+            if cancel is not None:
+                cancel()
 
     @contextmanager
     def _event_loop(self, handler: JobHandler[T]) -> Iterator[None]:
@@ -202,14 +299,18 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         finally:
             try:
                 self._on_loop(
-                    handler.aclose(), bound_s=self._time_limit_ms / 1000, count_attempt=False
+                    handler.aclose(),
+                    bound_s=min(self._time_limit_ms / 1000, _SHUTDOWN_CLEANUP_S),
+                    count_attempt=False,
                 )
             except Exception:
                 LOGGER.exception("handler aclose failed on queue %s", self._name)
             finally:
-                self._close_blocking()
-                loop_thread.stop()  # type: ignore[no-untyped-call]
-                self._loop_thread = None
+                try:
+                    self._close_blocking()
+                finally:
+                    loop_thread.stop()  # type: ignore[no-untyped-call]
+                    self._loop_thread = None
 
     def _close_blocking(self) -> None:
         """Stop the blocking pools. A thread that is still inside a call is not waited on."""
@@ -241,6 +342,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         *,
         bound_s: float,
         count_attempt: bool,
+        interrupt_on_shutdown: bool = False,
     ) -> R:
         """Run `coroutine` on the consumer loop. Return when this worker can take another message.
 
@@ -261,6 +363,8 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         completed: list[R] = []
         failed: list[BaseException] = []
         task: asyncio.Task[R] | None = None
+        shutdown_event = Event()
+        shutdown_at: list[float] = []
 
         def finished(done: asyncio.Task[R]) -> None:
             if not done.cancelled():
@@ -273,53 +377,159 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
 
         def start() -> None:
             nonlocal task
-            task = loop_thread.loop.create_task(coroutine)
+            token = SHUTDOWN_CANCEL.set(shutdown_event) if interrupt_on_shutdown else None
+            try:
+                task = loop_thread.loop.create_task(coroutine)
+            finally:
+                if token is not None:
+                    SHUTDOWN_CANCEL.reset(token)
             task.add_done_callback(finished)
+            if interrupt_on_shutdown and shutdown_event.is_set():
+                task.cancel()
 
         def cancel() -> None:
             if task is not None:
                 task.cancel()
 
+        def interrupt_for_shutdown() -> None:
+            # Called while holding self._inflight_lock.
+            if not shutdown_at:
+                shutdown_at.append(time.monotonic())
+            shutdown_event.set()
+            try:
+                loop_thread.loop.call_soon_threadsafe(cancel)
+            except RuntimeError:
+                pass
+
+        def remaining_cleanup_s() -> float:
+            with self._inflight_lock:
+                started = shutdown_at[0] if shutdown_at else None
+            if started is None:
+                return _SHUTDOWN_CLEANUP_S
+            return max(0.0, _SHUTDOWN_CLEANUP_S - (time.monotonic() - started))
+
+        def finish_shutdown_unwind(watch: Any) -> R:
+            if completed:
+                return completed[0]
+            try:
+                watch.join_blocking(
+                    loop_thread.loop,
+                    stop_event=shutdown_event,
+                    stop_grace_s=remaining_cleanup_s(),
+                )
+            except (ShutdownWaitExpired, JobTimeLimitExceeded):
+                self._replace_blocking_executor()
+            if failed:
+                LOGGER.warning(
+                    "handler on queue %s raised while unwinding for shutdown; requeuing",
+                    self._name,
+                    exc_info=failed[0],
+                )
+            raise _DeliveryInterrupted() from None
+
+        if interrupt_on_shutdown:
+            with self._inflight_lock:
+                self._inflight_cancel = interrupt_for_shutdown
+                if self._shutting_down.is_set():
+                    shutdown_at.append(time.monotonic())
+                    shutdown_event.set()
+
         # Used instead of EventLoopThread.run_coroutine, which returns one second after
         # the time limit and would let this worker take the next message while a blocking
         # call was still running.
-        with self._guard.watch(
-            bound_s, count_attempt=count_attempt, message_id=message_id
-        ) as watch:
-            loop_thread.loop.call_soon_threadsafe(start)
-            try:
-                watch.wait(unwound)
-            except TimeLimitExceeded:
-                # Dramatiq injects this once per delivery. This except is that injection.
-                loop_thread.loop.call_soon_threadsafe(cancel)
+        try:
+            with self._guard.watch(
+                bound_s, count_attempt=count_attempt, message_id=message_id
+            ) as watch:
+                loop_thread.loop.call_soon_threadsafe(start)
                 try:
-                    watch.wait(unwound, ignore_injected_limit=True)
-                    watch.join_blocking(loop_thread.loop)
-                except JobTimeLimitExceeded:
-                    # The blocking thread is still inside the handler, or cleanup is queued
-                    # behind it so this task never finishes. Free the pool for the hook.
+                    watch.wait(
+                        unwound,
+                        stop_event=shutdown_event if interrupt_on_shutdown else None,
+                        stop_grace_s=_SHUTDOWN_CLEANUP_S,
+                    )
+                except ShutdownWaitExpired:
                     if not completed:
                         self._replace_blocking_executor()
-                        if failed:
-                            LOGGER.error(
-                                "handler on queue %s raised after cancel during backstop wait",
-                                self._name,
-                                exc_info=failed[0],
-                            )
+                        LOGGER.warning(
+                            "handler on queue %s did not unwind within %.0f s of shutdown; "
+                            "requeuing",
+                            self._name,
+                            _SHUTDOWN_CLEANUP_S,
+                        )
+                        raise _DeliveryInterrupted() from None
+                except JobTimeLimitExceeded:
+                    if not completed:
+                        self._replace_blocking_executor()
+                        if interrupt_on_shutdown and shutdown_event.is_set():
+                            raise _DeliveryInterrupted() from None
                         raise _DeliveryStuck() from None
+                except TimeLimitExceeded:
+                    if interrupt_on_shutdown and shutdown_event.is_set():
+                        try:
+                            watch.wait(
+                                unwound,
+                                ignore_injected_limit=True,
+                                stop_event=shutdown_event,
+                                stop_grace_s=remaining_cleanup_s(),
+                            )
+                        except (ShutdownWaitExpired, JobTimeLimitExceeded):
+                            if not completed:
+                                self._replace_blocking_executor()
+                                raise _DeliveryInterrupted() from None
+                        return finish_shutdown_unwind(watch)
+                    # Dramatiq injects this once per delivery. This except is that injection.
+                    loop_thread.loop.call_soon_threadsafe(cancel)
+                    try:
+                        watch.wait(
+                            unwound,
+                            ignore_injected_limit=True,
+                            stop_event=shutdown_event if interrupt_on_shutdown else None,
+                            stop_grace_s=_SHUTDOWN_CLEANUP_S,
+                        )
+                        watch.join_blocking(
+                            loop_thread.loop,
+                            stop_event=shutdown_event if interrupt_on_shutdown else None,
+                            stop_grace_s=remaining_cleanup_s(),
+                        )
+                    except ShutdownWaitExpired:
+                        if not completed:
+                            self._replace_blocking_executor()
+                            raise _DeliveryInterrupted() from None
+                    except JobTimeLimitExceeded:
+                        # The blocking thread is still inside the handler, or cleanup is queued
+                        # behind it so this task never finishes. Free the pool for the hook.
+                        if not completed:
+                            self._replace_blocking_executor()
+                            if failed:
+                                LOGGER.error(
+                                    "handler on queue %s raised after cancel during backstop wait",
+                                    self._name,
+                                    exc_info=failed[0],
+                                )
+                            raise _DeliveryStuck() from None
+                    if completed:
+                        # The handler took the cancellation and returned, for example after
+                        # recording a permanent failure. The delivery is handled: no retry.
+                        LOGGER.warning(
+                            "handler on queue %s returned after the time limit", self._name
+                        )
+                        return completed[0]
+                    if failed:
+                        raise failed[0] from None
+                    raise
                 if completed:
-                    # The handler took the cancellation and returned, for example after
-                    # recording a permanent failure. The delivery is handled: no retry.
-                    LOGGER.warning("handler on queue %s returned after the time limit", self._name)
                     return completed[0]
+                if interrupt_on_shutdown and shutdown_event.is_set():
+                    return finish_shutdown_unwind(watch)
                 if failed:
-                    raise failed[0] from None
-                raise
-            if failed:
-                raise failed[0]
-            if not completed:
+                    raise failed[0]
                 raise concurrent.futures.CancelledError
-            return completed[0]
+        finally:
+            if interrupt_on_shutdown:
+                with self._inflight_lock:
+                    if self._inflight_cancel is interrupt_for_shutdown:
+                        self._inflight_cancel = None
 
     @contextmanager
     def _bind(self, handler: JobHandler[T]) -> Iterator[None]:
@@ -350,6 +560,12 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         def dispatch(payload: object) -> None:
             try:
                 queue._dispatch(payload)
+            except _DeliveryInterrupted:
+                LOGGER.info(
+                    "delivery on queue %s interrupted by shutdown; requeuing message",
+                    queue._name,
+                )
+                queue._requeue_for_shutdown(payload)
             except JobDeferred:
                 # A new message, so the wait uses none of this delivery's retries.
                 queue._defer(payload)
@@ -411,6 +627,48 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         except redis.RedisError as exc:
             raise JobQueueError(f"could not defer a message on queue {self._name!r}") from exc
 
+    def _requeue_for_shutdown(self, payload: object) -> None:
+        """Put an interrupted delivery back on the queue immediately without using a retry.
+
+        If Redis is temporarily unreachable during shutdown, leave the original message
+        unacknowledged instead of raising into Dramatiq's retry middleware (which could
+        ack/drop or dead-letter the message without running on_failed). Dead-worker
+        maintenance reclaims the unacked message once heartbeat_timeout elapses.
+        """
+        current = CurrentMessage.get_current_message()
+        preserved = (
+            {
+                key: value
+                for key, value in current.options.items()
+                if key not in _TRANSIENT_MESSAGE_OPTIONS
+            }
+            if current is not None
+            else {}
+        )
+        envelope: dramatiq.Message[None] = dramatiq.Message(
+            queue_name=self._name,
+            actor_name=self._name,
+            args=(payload,),
+            kwargs={},
+            options=preserved,
+        )
+        for attempt in range(_SHUTDOWN_REQUEUE_ATTEMPTS):
+            try:
+                self._broker.enqueue(envelope)
+                return
+            except redis.RedisError:
+                if attempt + 1 < _SHUTDOWN_REQUEUE_ATTEMPTS:
+                    time.sleep(_SHUTDOWN_REQUEUE_RETRY_DELAY_S)
+                    continue
+                if current is not None:
+                    with self._inflight_lock:
+                        self._skip_ack_message_ids.add(current.message_id)
+                LOGGER.exception(
+                    "could not requeue interrupted message on queue %s; leaving message "
+                    "unacknowledged for dead-worker recovery",
+                    self._name,
+                )
+
     def _dispatch(self, payload: object) -> None:
         if not isinstance(payload, dict):
             raise MalformedJob(f"payload on queue {self._name} is not an object")
@@ -429,6 +687,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
                 handler.handle(message),
                 bound_s=self._delivery_bound_s(),
                 count_attempt=True,
+                interrupt_on_shutdown=True,
             )
         except _DeliveryStuck:
             LOGGER.error("handler on queue %s was still running at the backstop", self._name)
@@ -508,7 +767,11 @@ class DramatiqJobSubmitter(JobSubmitter[BaseModel]):
         return cls(
             name=name,
             broker=_create_redis_broker(
-                url, password=password, timeout_s=timeout_s, namespace=namespace
+                url,
+                password=password,
+                timeout_s=timeout_s,
+                namespace=namespace,
+                maintenance_chance=0,
             ),
         )
 
@@ -545,6 +808,8 @@ def _create_redis_broker(
     password: SecretStr | None = None,
     timeout_s: float = _DEFAULT_REDIS_TIMEOUT_S,
     namespace: str = _DEFAULT_BROKER_NAMESPACE,
+    heartbeat_timeout_ms: int = _DEFAULT_HEARTBEAT_TIMEOUT_MS,
+    maintenance_chance: int = _DEFAULT_MAINTENANCE_CHANCE,
 ) -> RedisBroker:
     """The Redis broker for one queue. `from_redis` builds a new one on each call.
 
@@ -552,6 +817,10 @@ def _create_redis_broker(
     """
     if timeout_s <= 0:
         raise JobQueueConfigError("timeout_s must be > 0")
+    if heartbeat_timeout_ms <= 0:
+        raise JobQueueConfigError("heartbeat_timeout_ms must be > 0")
+    if not 0 <= maintenance_chance <= MAINTENANCE_SCALE:
+        raise JobQueueConfigError(f"maintenance_chance must be between 0 and {MAINTENANCE_SCALE}")
     try:
         client = redis.Redis.from_url(
             url,
@@ -563,7 +832,12 @@ def _create_redis_broker(
         # The ValueError text can hold part of the URL: a password with an
         # unescaped "/", "#" or "?" ends up in redis-py's port error.
         raise JobQueueConfigError("invalid Redis URL") from exc
-    return RedisBroker(client=client, namespace=namespace)  # type: ignore[no-untyped-call]
+    return RedisBroker(  # type: ignore[no-untyped-call]
+        client=client,
+        namespace=namespace,
+        heartbeat_timeout=heartbeat_timeout_ms,
+        maintenance_chance=maintenance_chance,
+    )
 
 
 def _ensure_current_message(broker: Broker) -> None:

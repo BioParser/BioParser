@@ -5,7 +5,8 @@ module layout that implements it. The system context for these endpoints is in
 [architecture.md](architecture.md).
 
 Status: **draft** — document and job management routes (`POST /api/documents`,
-`GET /api/documents`, `GET /api/documents/{checksum}`, `GET /api/documents/{checksum}/file`,
+`GET /api/documents`, `GET /api/documents/{checksum}`, `PATCH /api/documents/{checksum}`,
+`GET /api/documents/{checksum}/file`,
 `POST /api/extractions`, `POST /api/documents/{checksum}/jobs`, `GET /api/documents/{checksum}/jobs`, `GET /api/jobs`,
 `GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
 `PATCH /api/jobs/{job_id}/ets`,
@@ -82,8 +83,9 @@ Submit a PDF.
 
 - **Request:** `multipart/form-data` with a single `file` part and an optional `title` field.
 - **Title:** leading and trailing whitespace is trimmed, control characters are removed,
-  and quotes are preserved. A title longer than 500 characters after cleaning returns
-  `422` with `{"detail": "Title must be at most 500 characters."}`. A non-empty title
+  and quotes are preserved. A title longer than 500 UTF-16 code units after cleaning (or
+  longer than 2000 raw characters) returns `422` with `title_too_long` (multipart `title`
+  parts over Starlette's 1 MiB form-field cap are rejected earlier with `400`). A non-empty title
   replaces the stored title when uploading an existing PDF; an omitted or blank title
   keeps it. The title belongs to the document and is shared by every job of that PDF.
 - **Accepted content type:** `application/pdf` only, checked against the `file`
@@ -95,7 +97,8 @@ Submit a PDF.
 - Submitting the same file twice creates two separate jobs. The PDF artifact is
   content-addressed by SHA-256 and reused by both jobs. The document row and the
   job row are inserted in one transaction. A checksum that already has a document
-  keeps that row, including its display name. A new document stores the sanitized
+  keeps that row, including its display name, except that a non-empty title replaces
+  the stored title. A new document stores the sanitized
   upload filename and the upload size.
 
 Title validation runs before the upload checks below.
@@ -127,7 +130,7 @@ with it.
 | 400 | the Content-Length header is not a valid non-negative integer |
 | 413 | the file exceeds BIOPARSER_MAX_UPLOAD_BYTES (default 20 MiB) |
 | 415 | content type is not `application/pdf` |
-| 422 | title exceeds 500 characters after cleaning |
+| 422 | title exceeds 500 UTF-16 code units after cleaning (`title_too_long`) |
 | 503 | artifact storage, the database, or the parse queue is unavailable |
 
 
@@ -135,8 +138,7 @@ with it.
 
 - Size-limit failures (`413`) use Starlette's plain-text body `Content Too Large`
   (same as `RequestBodyLimitMiddleware`).
-- Title length validation uses the string `detail` shown above. Other upload validation
-  failures respond with FastAPI's `detail` wrapper:
+- Upload and title validation failures respond with FastAPI's `detail` wrapper:
 
 ```json
 {
@@ -155,6 +157,7 @@ with it.
 | `invalid_pdf` | 400 | the body does not start with the `%PDF-` magic bytes |
 | `invalid_content_length`| 400 | Content-Length header is not a valid non-negative integer |
 | `unsupported_content_type` | 415 | content type is not `application/pdf` |
+| `title_too_long` | 422 | title exceeds 500 UTF-16 code units after cleaning |
 
 
 ### `POST /api/documents`
@@ -162,7 +165,7 @@ with it.
 Upload and store a PDF document without queueing a job.
 
 - **Request:** `multipart/form-data` with a single `file` part and an optional `title` field.
-- **Title:** the same cleaning, 500-character limit and re-upload rules as
+- **Title:** the same cleaning, 500 UTF-16 code-unit limit and re-upload rules as
   `POST /api/extractions` above. A non-empty title replaces the stored title;
   omitting it or sending a blank title keeps the existing title.
 - **Accepted content type:** `application/pdf` only.
@@ -181,7 +184,7 @@ Upload and store a PDF document without queueing a job.
 }
 ```
 
-**Failure:** `400` (`missing_file`, `empty_file`, `invalid_pdf`, `invalid_content_length`), `413` (`content_too_large`), `415` (`unsupported_content_type`), `422` (title exceeds 500 characters), `503` (`storage_unavailable`, `database_unavailable`).
+**Failure:** `400` (`missing_file`, `empty_file`, `invalid_pdf`, `invalid_content_length`), `413` (`content_too_large`), `415` (`unsupported_content_type`), `422` (`title_too_long`), `503` (`storage_unavailable`, `database_unavailable`).
 
 
 ### `GET /api/documents`
@@ -244,7 +247,7 @@ Set or clear the title shared by every job of a stored PDF. The filename is kept
 ```
 
 `title` is required. Set it to `null` or a blank string to clear it. Titles use the
-same cleaning and 500-character limit as uploads. Extra fields are rejected.
+same cleaning and 500 UTF-16 code-unit limit as uploads. Extra fields are rejected.
 
 **Success — `200 OK`:** the updated document metadata, with the same fields as
 `GET /api/documents/{checksum}`. `title` is `null` when cleared or never set.
@@ -256,7 +259,7 @@ Subsequent document reads and full job reads return the current title.
 |--------|------|
 | 401 | Missing or invalid API key (`unauthorized`) |
 | 404 | No document with that checksum (`document_not_found`) |
-| 422 | Invalid checksum, missing or invalid `title`, extra fields, or title exceeds 500 characters |
+| 422 | Invalid checksum (`invalid_checksum`), title exceeds 500 UTF-16 code units (`title_too_long`), or missing/invalid `title` or extra fields |
 | 503 | Database is unavailable (`database_unavailable`) |
 
 
@@ -308,7 +311,7 @@ If omitted or `{}` is sent, parameters default to `parser: "mineru"` and `extrac
 
 ### `GET /api/documents/{checksum}/jobs`
 
-List all jobs for `{checksum}`. The default row is the body of [`GET /api/jobs/{job_id}`](#get-apijobsjob_id). `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and `document_checksum`. `display_name` is null when the document has no name. `title` is null when no title is set. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
+List all jobs for `{checksum}`. The default row is the body of [`GET /api/jobs/{job_id}`](#get-apijobsjob_id). `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, `document_checksum`, and the [stage times](#stage-times). `display_name` is null when the document has no name. `title` is null when no title is set. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
 
 **Success — `200 OK`:**
 
@@ -394,8 +397,9 @@ Poll a job.
   `document_checksum` until bibliographic metadata is available) and `author` (defaulting
   to `BioParser`). Each row's `references` is the source the paper cites for that value,
   or `null` when the paper produced the measurement itself.
-- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and
-  `document_checksum`. That read is one query, the job joined to its document.
+- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`,
+  `document_checksum`, and the [stage times](#stage-times). That read is one query, the
+  job joined to its document.
   `display_name` is null when the document has no name. `title` is the document's current title, or null when no title is set. The full body has no rows.
 - `error.code` is `invalid_pdf`, `parse_failed`, `extraction_failed`, `timeout`,
   `deferral_expired`, `retries_exhausted`, or `internal_error`. `deferral_expired`
@@ -404,6 +408,39 @@ Poll a job.
   its attempt limit.
 - The response holds no storage paths. The UI reads the internal artifacts from the
   [job artifact routes](#get-apijobsjob_idartifactsparser-and-artifactsextraction).
+
+#### Stage times
+
+A `?detail=full` body has four timestamps. Each is set by the database in the same
+statement as the status change it belongs to, and is null until then:
+
+| Field | Set when |
+|---|---|
+| `parsing_started_at` | a parse attempt claims the job. A retry overwrites it. |
+| `parsed_at` | the job becomes `parsed` |
+| `extracting_started_at` | an extraction attempt claims the job. A retry overwrites it. |
+| `finished_at` | the job becomes `done`, `failed`, or `cancelled` |
+
+- **Parse time** is `parsed_at - parsing_started_at`, and **extraction time** is
+  `finished_at - extracting_started_at` on a `done` job. A retried stage keeps the start
+  of its latest attempt, so these count only the attempt that succeeded.
+- **Total time** is `finished_at - created_at` on a `done` job: from the upload to the
+  result. It includes the queue, any wait for MinerU or vLLM, and failed attempts.
+  `created_at` is when the job was created, so a job started from a PDF already in
+  BioParser counts from then, not from the PDF's first upload.
+- Jobs created before these fields were added have all four null.
+
+Example, a done job:
+
+```json
+{
+  "created_at": "2026-12-07T09:58:12Z",
+  "parsing_started_at": "2026-12-07T09:58:13Z",
+  "parsed_at": "2026-12-07T10:00:27Z",
+  "extracting_started_at": "2026-12-07T10:00:28Z",
+  "finished_at": "2026-12-07T10:05:51Z"
+}
+```
 
 **Failure:**
 
@@ -432,11 +469,12 @@ becomes `cancelled`. Nothing can follow `cancelled`, and the job can be deleted 
 }
 ```
 
-- `cancelled_stage` is the status the job had when it was cancelled. The stored record
-  does not change on a cancel, so a client that has already read the job can apply
-  `status` and `cancelled_stage` to it.
-- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and
-  `document_checksum`, as on `GET /api/jobs/{job_id}?detail=full`.
+- `cancelled_stage` is the status the job had when it was cancelled. Apart from
+  `finished_at`, the stored record does not change on a cancel, so a client that has
+  already read the job can apply `status` and `cancelled_stage` to it.
+- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`,
+  `document_checksum`, and the [stage times](#stage-times), as on
+  `GET /api/jobs/{job_id}?detail=full`.
 - The status check and the write are one statement. A worker that records a result at
   the same moment either lands first, and a `done` or `failed` job then gets `409`, or
   finds the job cancelled and does not record its result.
@@ -719,7 +757,8 @@ Migrations stay on the sync psycopg driver.
   in order: `validate_content_length`, `require_file`, `validate_content_type`,
   `read_upload`, `validate_pdf_content`), persists the content-addressed PDF, then
   inserts the document row and the job in one Postgres transaction. A checksum that
-  already has a document keeps that row. The 202 body is `AcceptedJobResponse`
+  already has a document keeps that row, except that a non-empty title replaces the
+  stored title. The 202 body is `AcceptedJobResponse`
   (`job_id` and `status`). `POST /api/documents/{checksum}/jobs` returns the same
   body. The enqueue of a `ParseJobMessage` is outside that transaction. A failed
   enqueue marks that job `failed` in a later transaction.

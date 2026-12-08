@@ -18,7 +18,8 @@ export interface paths {
          * @description Store the PDF and queue a job.
          *
          *     The document row and the job row are inserted in one transaction. A checksum
-         *     that already has a document keeps that row. The request does not parse or extract.
+         *     that already has a document keeps that row, except that a non-empty title
+         *     replaces the stored title. The request does not parse or extract.
          */
         post: operations["upload_document_and_submit_job_api_extractions_post"];
         delete?: never;
@@ -156,7 +157,8 @@ export interface paths {
          *     artifact.
          *
          *     `?detail=full` adds the stored record: `created_at`, `display_name`, `title`, `parser`,
-         *     `extractor`, and `document_checksum`.
+         *     `extractor`, `document_checksum`, and the stage times `parsing_started_at`,
+         *     `parsed_at`, `extracting_started_at`, and `finished_at`.
          */
         get: operations["job_status_api_jobs__job_id__get"];
         put?: never;
@@ -191,9 +193,9 @@ export interface paths {
          *
          *     The job becomes `cancelled`, a final status. The body is the job as
          *     `GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the
-         *     status the job had when it was cancelled. The stored record does not change, so a
-         *     client can apply these fields to the job it already has. `?detail=full` adds the
-         *     stored record, as on the reads. The check and the write are one statement, so a job
+         *     status the job had when it was cancelled. The stored record does not change apart
+         *     from `finished_at`, so a client can apply these fields to the job it already has.
+         *     `?detail=full` adds the stored record, as on the reads. The check and the write are one statement, so a job
          *     that finishes at the same moment keeps its result and the cancel is `409`. Work
          *     that is already running is not stopped: its result is not recorded. A parser
          *     artifact stored before or after the cancel stays and can be reused.
@@ -384,6 +386,26 @@ export interface components {
             /** Document Checksum */
             document_checksum: string;
             /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
+            /**
              * Job Id
              * Format: uuid
              */
@@ -521,7 +543,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "missing_file" | "empty_file" | "invalid_pdf" | "unsupported_content_type" | "invalid_content_length" | "job_not_found" | "job_not_finished" | "job_already_finished" | "invalid_job_id" | "content_too_large" | "storage_unavailable" | "artifact_invalid" | "job_state_unreadable" | "database_unavailable" | "queue_unavailable" | "artifact_not_available" | "unauthorized" | "document_not_found" | "invalid_checksum" | "invalid_ets_edit";
+            code: "missing_file" | "empty_file" | "invalid_pdf" | "unsupported_content_type" | "invalid_content_length" | "job_not_found" | "job_not_finished" | "job_already_finished" | "invalid_job_id" | "content_too_large" | "storage_unavailable" | "artifact_invalid" | "job_state_unreadable" | "database_unavailable" | "queue_unavailable" | "artifact_not_available" | "unauthorized" | "document_not_found" | "invalid_checksum" | "invalid_ets_edit" | "title_too_long";
             /** Message */
             message: string;
         };
@@ -719,6 +741,26 @@ export interface components {
             /** Document Checksum */
             document_checksum: string;
             /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
+            /**
              * Job Id
              * Format: uuid
              */
@@ -809,6 +851,26 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
@@ -1285,13 +1347,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Internal Server Error */
@@ -1419,13 +1481,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Service Unavailable */

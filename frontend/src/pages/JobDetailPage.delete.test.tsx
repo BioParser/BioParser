@@ -14,6 +14,10 @@ const metadata = {
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
 };
 
 function job(status: JobStatus, jobId = "abc"): JobList[number] {
@@ -158,6 +162,18 @@ describe("Deleting a job", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect(await screen.findByText("Deleted the job for abc.pdf.")).toBeDefined();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("shows the document title in the dashboard message when the job has a title", async () => {
+    const titled = { ...job("done"), title: "Darwin's finches" };
+    stubApi(titled, () => new Response(null, { status: 204 }));
+    const { router } = renderPage(titled, [titled]);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
+
+    expect(await screen.findByText("Deleted the job for Darwin's finches.")).toBeDefined();
     expect(router.state.location.pathname).toBe("/");
   });
 

@@ -567,7 +567,7 @@ describe("StartJobPage", () => {
     expect(screen.getByRole("status").textContent).toBe("2 of 2 files started a job.");
   });
 
-  it("adds a file again whose upload failed, to try once more", async () => {
+  it("adds a file again whose upload failed, copying its title to the new row", async () => {
     let reachable = false;
     const fetchMock = stubApi({
       upload: () =>
@@ -576,12 +576,60 @@ describe("StartJobPage", () => {
     renderPage();
     const a = pdf("a.pdf");
     chooseFiles(a);
+    fireEvent.change(screen.getByRole("textbox", { name: "Title for a.pdf" }), {
+      target: { value: "Darwin's paper" },
+    });
     await startJobs();
     reachable = true;
     chooseFiles(a);
+    const titleInputs = screen.getAllByRole("textbox", {
+      name: "Title for a.pdf",
+    }) as HTMLInputElement[];
+    expect(titleInputs).toHaveLength(2);
+    expect(titleInputs[1]?.value).toBe("Darwin's paper");
     await startJobs();
     expect(uploadedNames(fetchMock)).toEqual(["a.pdf", "a.pdf"]);
+    const uploadTitles = fetchMock.mock.calls
+      .filter(isUpload)
+      .map(([, init]) => (init?.body instanceof FormData ? init.body.get("title") : null));
+    expect(uploadTitles).toEqual(["Darwin's paper", "Darwin's paper"]);
     expect(screen.getByRole("status").textContent).toBe("1 of 2 files started a job.");
+  });
+
+  it("explains title scope on the start page and links it with aria-describedby", () => {
+    stubApi();
+    renderPage();
+    chooseFiles(pdf("a.pdf"));
+    const help = screen.getByText(
+      "The title applies to every job of a PDF. Leave it blank to keep a stored PDF’s title or use the filename.",
+    );
+    expect(help.id).toBe("start-title-help");
+    const title = screen.getByRole("textbox", { name: "Title for a.pdf" });
+    expect(title.getAttribute("aria-describedby")).toBe("start-title-help");
+  });
+
+  it("blocks file drops on window without preventing non-file drags such as text", () => {
+    stubApi();
+    renderPage();
+    const fileDrag = new Event("dragover", { cancelable: true });
+    Object.defineProperty(fileDrag, "dataTransfer", { value: { types: ["Files"] } });
+    window.dispatchEvent(fileDrag);
+    expect(fileDrag.defaultPrevented).toBe(true);
+
+    const fileDrop = new Event("drop", { cancelable: true });
+    Object.defineProperty(fileDrop, "dataTransfer", { value: { types: ["Files"] } });
+    window.dispatchEvent(fileDrop);
+    expect(fileDrop.defaultPrevented).toBe(true);
+
+    const textDrag = new Event("dragover", { cancelable: true });
+    Object.defineProperty(textDrag, "dataTransfer", { value: { types: ["text/plain"] } });
+    window.dispatchEvent(textDrag);
+    expect(textDrag.defaultPrevented).toBe(false);
+
+    const textDrop = new Event("drop", { cancelable: true });
+    Object.defineProperty(textDrop, "dataTransfer", { value: { types: ["text/plain"] } });
+    window.dispatchEvent(textDrop);
+    expect(textDrop.defaultPrevented).toBe(false);
   });
 
   it("does not change the list while a batch is running", async () => {
@@ -655,7 +703,7 @@ describe("StartJobPage", () => {
         name: "Title for renamed-copy.pdf",
       }) as HTMLInputElement;
       expect(title.placeholder).toBe("Body sizes of voles");
-      expect(title.getAttribute("aria-describedby")).toBe(note.id);
+      expect(title.getAttribute("aria-describedby")).toBe(`${note.id} start-title-help`);
     });
 
     it("uses the filename when the stored PDF has no title", async () => {
@@ -870,6 +918,31 @@ describe("StartJobPage", () => {
       await startJobs();
       expect(uploadedNames(fetchMock)).toEqual(["a.pdf", "a-again.pdf"]);
       expect(fileNames()).toEqual(["a.pdf", "a-again.pdf"]);
+    });
+
+    it("copies the title when re-adding a stored PDF whose previous row failed", async () => {
+      const document = await storedPdf();
+      let fail = true;
+      stubApi({
+        documents: [document],
+        start: () => (fail ? errorBody(503, "queue_unavailable", "Queue is down") : undefined),
+      });
+      renderPage();
+      const picker = await screen.findByLabelText("Or add a PDF already in BioParser");
+      fireEvent.change(picker, { target: { value: document.checksum } });
+      fireEvent.click(screen.getByRole("button", { name: "Add to list" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Title for Body sizes of voles" }), {
+        target: { value: "Retry stored title" },
+      });
+      await startJobs();
+
+      fail = false;
+      fireEvent.change(picker, { target: { value: document.checksum } });
+      fireEvent.click(screen.getByRole("button", { name: "Add to list" }));
+      const retried = screen.getByRole("textbox", {
+        name: "Title for Retry stored title",
+      }) as HTMLInputElement;
+      expect(retried.value).toBe("Retry stored title");
     });
 
     it("hides the picker when the API has no PDFs", async () => {

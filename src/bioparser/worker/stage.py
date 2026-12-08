@@ -26,7 +26,12 @@ from bioparser.jobs import (
     JobStatus,
     SafeErrorCode,
 )
-from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
+from bioparser.jobs.queue import (
+    JobDeferralExpired,
+    JobDeferred,
+    JobTimeLimitExceeded,
+    is_shutdown_cancellation,
+)
 from bioparser.jobs.state import WAITING_STATUSES, WaitingService
 from bioparser.logging_config import log_context
 
@@ -139,6 +144,9 @@ class StageJobHandler[T: JobMessage]:
             try:
                 await self._load_claim_and_run(job_id)
             except asyncio.CancelledError as exc:
+                if is_shutdown_cancellation():
+                    LOGGER.info("stage interrupted by worker shutdown; message will be requeued")
+                    raise
                 # The queue's time limit cancelled this attempt. The same attempt
                 # would run out of time again, so it is not retried. Clear the
                 # request so a later await on this task is not still cancelled.
@@ -184,7 +192,12 @@ class StageJobHandler[T: JobMessage]:
                 raise
         if not await self._mark_running(state):
             return
-        await self.run(state)
+        try:
+            await self.run(state)
+        except asyncio.CancelledError:
+            if is_shutdown_cancellation():
+                await self._release_claim(state.job_id)
+            raise
 
     async def _mark_running(self, state: JobState) -> bool:
         claim = self._claim_status
@@ -213,6 +226,26 @@ class StageJobHandler[T: JobMessage]:
             return False
         LOGGER.info(f"job moved on before this delivery could start {claim}. Skipping")
         return False
+
+    async def _release_claim(self, job_id: UUID) -> None:
+        """Best-effort claim release on graceful shutdown so restarts do not burn retries."""
+        task = asyncio.current_task()
+        if task is not None:
+            task.uncancel()
+        try:
+            async with asyncio.timeout(2.0):
+                async with database.transaction() as connection:
+                    released = await job_queries.release_claim(
+                        connection, job_id, status=self._claim_status
+                    )
+            if released:
+                LOGGER.info("released %s claim during worker shutdown", self._claim_status)
+        except Exception as exc:  # noqa: BLE001 - shutdown requeue must still proceed
+            LOGGER.warning(
+                "could not release %s claim during worker shutdown (%s)",
+                self._claim_status,
+                type(exc).__name__,
+            )
 
     async def _record_waiting(self, job_id: UUID) -> None:
         """Record the wait. The deferral goes ahead even if the write cannot be made."""

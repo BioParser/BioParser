@@ -372,3 +372,61 @@ async def test_a_failed_job_insert_rolls_back_the_new_document(
     async with database.transaction() as connection:
         assert await document_queries.get(connection, checksum) is None
         assert await job_queries.list_jobs(connection) == []
+
+
+async def test_dead_worker_unacked_message_is_reclaimed_promptly() -> None:
+    """A surviving worker reclaims a crashed worker's unacked message right after heartbeat_timeout."""
+    probe = Redis.from_url(TEST_REDIS_URL)
+    try:
+        await probe.ping()
+    except Exception as exc:  # noqa: BLE001 - any connection failure means "skip"
+        await probe.aclose()
+        pytest.skip(f"no Redis available at {TEST_REDIS_URL}: {exc}")
+    await probe.aclose()
+
+    unique_id = uuid.uuid4().hex
+    namespace = f"bioparser-test-recovery-{unique_id}"
+    queue_name = f"parse_{unique_id}"
+    dead_broker = _create_redis_broker(
+        TEST_REDIS_URL,
+        namespace=namespace,
+        heartbeat_timeout_ms=200,
+    )
+    live_broker = _create_redis_broker(
+        TEST_REDIS_URL,
+        namespace=namespace,
+        heartbeat_timeout_ms=200,
+    )
+    try:
+        submitter = DramatiqJobSubmitter(name=queue_name, broker=dead_broker)
+        expected = ParseJobMessage(job_id=uuid.uuid4())
+        await submitter.submit(expected)
+
+        # Simulate a worker crashing after fetching the message into its private __acks__ set.
+        fetched = await asyncio.to_thread(dead_broker.do_fetch, queue_name, 1)
+        assert len(fetched) == 1
+        assert (
+            dead_broker.client.scard(f"{namespace}:__acks__.{dead_broker.broker_id}.{queue_name}")
+            == 1
+        )
+
+        # Wait for the dead worker's heartbeat to expire, then start a replacement consumer.
+        await asyncio.sleep(0.3)
+        consumer = DramatiqJobConsumer(
+            name=queue_name,
+            model=ParseJobMessage,
+            broker=live_broker,
+            worker_timeout_ms=50,
+        )
+        recorder = _Recorder()
+        await asyncio.to_thread(consumer.consume, recorder, until_empty=True)
+        assert recorder.received == [expected]
+    finally:
+        live_broker.flush_all()
+        live_broker.client.delete(
+            f"{namespace}:__heartbeats__",
+            f"{namespace}:__acks__.{dead_broker.broker_id}.{queue_name}",
+            f"{namespace}:__acks__.{live_broker.broker_id}.{queue_name}",
+        )
+        dead_broker.close()
+        live_broker.close()

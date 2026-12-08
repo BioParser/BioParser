@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
 import type { components } from "../src/api/schema.ts";
 import {
+  checksum as defaultChecksum,
   emptyEts,
   emptyExtraction,
   fullResults,
@@ -393,13 +394,11 @@ const ROUTES: Route[] = [
         ...item,
         status: "cancelled" as const,
         cancelledStage: item.status,
+        finishedAt: new Date().toISOString(),
       };
       jobs[index] = cancelled;
-      send(response, 200, {
-        job_id: item.id,
-        status: "cancelled",
-        cancelled_stage: item.status,
-      });
+      // The UI cancels with detail=full; the mock answers every job read with the full body.
+      send(response, 200, jobJson(cancelled));
     },
     "POST",
   ),
@@ -417,7 +416,9 @@ const ROUTES: Route[] = [
         }
         const title = parsed.title?.trim() || null;
         for (const item of jobs) {
-          item.title = title;
+          if ((item.documentChecksum ?? defaultChecksum) === match[1]) {
+            item.title = title;
+          }
         }
         const document = documents.find((item) => item.checksum === match[1]);
         if (document !== undefined) {
