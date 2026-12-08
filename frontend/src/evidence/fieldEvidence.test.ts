@@ -42,7 +42,20 @@ describe("field evidence", () => {
   it("accepts only source field names from the URL", () => {
     expect(parseEvidenceField("sex")).toBe("sex");
     expect(parseEvidenceField("measurementValue_min")).toBe("measurementValue_min");
-    for (const value of [null, "", "unknown", "measurementValueMin", "constructor", "warnings"]) {
+    for (const value of [
+      null,
+      "",
+      "unknown",
+      "measurementValueMin",
+      "constructor",
+      "traitID",
+      "traitName",
+      "taxonID",
+      "taxonRank",
+      "measurementID",
+      "warnings",
+      "references",
+    ]) {
       expect(parseEvidenceField(value)).toBeNull();
     }
   });

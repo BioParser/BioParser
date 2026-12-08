@@ -4,13 +4,17 @@ import type { Observation } from "./quotation";
 
 // ETS aliases differ from the stored observation. Derived columns have no source field.
 const FIELD_KEYS = {
+  traitID: null,
+  traitName: null,
   verbatimTraitName: "verbatimTraitName",
   scientificName: "scientificName",
   verbatimScientificName: "verbatimScientificName",
+  taxonID: null,
   traitValue: "traitValue",
   verbatimTraitValue: "verbatimTraitValue",
   traitUnit: "traitUnit",
   verbatimTraitUnit: "verbatimTraitUnit",
+  taxonRank: null,
   kingdom: "kingdom",
   phylum: "phylum",
   class: "taxonClass",
@@ -35,7 +39,10 @@ const FIELD_KEYS = {
   measurementValue_min: "measurementValueMin",
   measurementValue_max: "measurementValueMax",
   measurementAccuracy: "measurementAccuracy",
+  measurementID: null,
   occurrenceID: "occurrenceID",
+  warnings: null,
+  references: null,
   eventID: "eventID",
   preparations: "preparations",
   samplingProtocol: "samplingProtocol",
@@ -53,14 +60,20 @@ const FIELD_KEYS = {
   country: "country",
   countryCode: "countryCode",
   occurrenceRemarks: "occurrenceRemarks",
-} as const satisfies Partial<Record<EtsColumn, keyof Observation>>;
+} as const satisfies Record<EtsColumn, keyof Observation | null>;
 
-export type EvidenceField = keyof typeof FIELD_KEYS;
+export type EvidenceField = {
+  [Column in EtsColumn]: (typeof FIELD_KEYS)[Column] extends null ? never : Column;
+}[EtsColumn];
 type Schemas = components["schemas"];
 export type FieldEvidence = Schemas["Citation"] | Schemas["Interpretation"] | Schemas["Correction"];
 
 export function parseEvidenceField(field: string | null): EvidenceField | null {
-  return field !== null && Object.hasOwn(FIELD_KEYS, field) ? (field as EvidenceField) : null;
+  return field !== null &&
+    Object.hasOwn(FIELD_KEYS, field) &&
+    FIELD_KEYS[field as EtsColumn] !== null
+    ? (field as EvidenceField)
+    : null;
 }
 
 export function fieldEvidence(observation: Observation, column: string): FieldEvidence | null {
