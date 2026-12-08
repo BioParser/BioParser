@@ -1,196 +1,285 @@
-"""Persisted curator edits for a job's ETS rows.
-
-Curator edits live in a separate mutable artifact (``jobs/<job_id>/ets-edits``)
-keyed by 1-based ``measurementID`` so the original immutable extraction artifact
-and its PDF evidence spans stay untouched.
-"""
+"""Apply curator cell overrides on adapter ETS rows."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
-from typing import Final, Literal, get_args
+from dataclasses import dataclass
+from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ValidationError
 
-from bioparser.ets.adapter import EtsResult
 from bioparser.ets.models import EtsRow
+from bioparser.ets.vocab import match_aggregate, match_basis, match_sex
 
-ETS_EDITS_SCHEMA_VERSION: Final = "1"
-# Matched to HTML input/textarea maxLength (UTF-16 code units) so client and server agree
-# on non-BMP characters (same convention as MAX_TITLE_UTF16_UNITS in uploads.py).
 MAX_EDIT_VALUE_LENGTH: Final = 4000
+
+_ZERO_WIDTH = re.compile(
+    "[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u061c\u180e\u17b4\u17b5]"
+)
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_LINE_BREAK = re.compile(r"[\r\n\u2028\u2029]")
+_INLINE_WS = re.compile(r"\s+")
+_LIST_SEPARATOR = " | "
+
+# API and JSON use the EtsRow alias for taxonClass.
+_COLUMN_ALIASES: dict[str, str] = {"class": "taxonClass"}
+
+_EDITABLE = frozenset(
+    name
+    for name in EtsRow.model_fields
+    if name not in ("measurementID", "warnings")
+)
+
+
+def editable_column(name: str) -> str | None:
+    """Return the EtsRow field name when ``name`` is editable, else None."""
+    field = _COLUMN_ALIASES.get(name, name)
+    if field not in _EDITABLE:
+        return None
+    return field
 
 
 def _utf16_len(value: str) -> int:
-    return len(value.encode("utf-16-le", "surrogatepass")) // 2
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in value)
 
 
-# The 19 row-level curator/measurement columns from docs/annotation.md.
-# Must stay in sync with ANNOTATION_COLUMNS in frontend/src/results/fields.ts.
-EditableEtsColumn = Literal[
-    "verbatimTraitName",
-    "scientificName",
-    "verbatimScientificName",
-    "verbatimTraitValue",
-    "verbatimTraitUnit",
-    "taxonRank",
-    "sex",
-    "lifeStage",
-    "measurementMethod",
-    "measurementRemarks",
-    "measurementDeterminedBy",
-    "statisticalMethod",
-    "individualCount",
-    "dispersion",
-    "measurementValue_min",
-    "measurementValue_max",
-    "measurementAccuracy",
-    "references",
-    "verbatimLocality",
-]
-
-EDITABLE_ETS_COLUMNS: Final[tuple[EditableEtsColumn, ...]] = get_args(EditableEtsColumn)
-_REQUIRED_COLUMNS: Final[frozenset[EditableEtsColumn]] = frozenset({"verbatimTraitName"})
-_MEASUREMENT_ID_RE = re.compile(r"^[1-9]\d*$")
+def _edit_column_label(column: str) -> str:
+    field = editable_column(column)
+    if field is None:
+        return column
+    return _serialize_column(field)
 
 
-class EtsEditError(ValueError):
-    """A curator edit violates the ETS row bounds or field rules."""
-
-
-class EtsEditsArtifact(BaseModel):
-    """Stored overlay of curator-edited ETS field values for one job."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-    schema_version: Literal["1"] = ETS_EDITS_SCHEMA_VERSION
-    # Keyed by 1-based measurementID ("1", "2", ...), matching EtsRow.measurementID.
-    rows: dict[str, dict[EditableEtsColumn, str | None]] = Field(default_factory=dict)
-
-    @field_validator("rows")
-    @classmethod
-    def _validate_row_keys(
-        cls,
-        value: dict[str, dict[EditableEtsColumn, str | None]],
-    ) -> dict[str, dict[EditableEtsColumn, str | None]]:
-        for measurement_id, fields in value.items():
-            if _MEASUREMENT_ID_RE.fullmatch(measurement_id) is None:
-                raise ValueError("row key must be a 1-based decimal measurementID")
-            for column, cell in fields.items():
-                if cell is not None and (
-                    len(cell) > MAX_EDIT_VALUE_LENGTH or _utf16_len(cell) > MAX_EDIT_VALUE_LENGTH
-                ):
-                    raise ValueError(f"{column} exceeds maximum edit length")
-                if column in _REQUIRED_COLUMNS and (cell is None or not cell.strip()):
-                    raise ValueError(f"{column} cannot be empty")
-        return value
-
-
-def normalize_edit_value(column: EditableEtsColumn, value: str | None) -> str | None:
-    """Validate and clean one edited ETS field value.
-
-    - Rejects raw strings longer than ``MAX_EDIT_VALUE_LENGTH`` before character scanning.
-    - Normalizes line endings (CRLF/CR -> LF) and drops control characters other than
-      newlines and tabs (``measurementRemarks`` supports multiline notes).
-    - Converts blank/whitespace-only strings to ``None`` for optional columns, and rejects
-      ``None`` or blank strings for required columns (``verbatimTraitName``).
-    - Preserves non-blank text as typed so auto-save does not trim spaces mid-phrase.
-    """
-    if value is None:
-        if column in _REQUIRED_COLUMNS:
-            raise EtsEditError(f"{column} cannot be empty")
-        return None
-
+def normalize_edit_value(column: str, value: str) -> str:
+    """Return NFC single-line text without control chars, within length limits."""
+    label = _edit_column_label(column)
     if len(value) > MAX_EDIT_VALUE_LENGTH:
-        raise EtsEditError(f"{column} must be at most {MAX_EDIT_VALUE_LENGTH} characters")
-
-    normalized_newlines = value.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = "".join(
-        char
-        for char in normalized_newlines
-        if char in ("\n", "\t") or not unicodedata.category(char).startswith("C")
+        raise ValueError(f"{label} must be at most {MAX_EDIT_VALUE_LENGTH} characters")
+    cleaned = _ZERO_WIDTH.sub(
+        "",
+        _CONTROL.sub("", unicodedata.normalize("NFC", value)),
     )
-
-    if not cleaned.strip():
-        if column in _REQUIRED_COLUMNS:
-            raise EtsEditError(f"{column} cannot be empty")
-        return None
-
-    if _utf16_len(cleaned) > MAX_EDIT_VALUE_LENGTH:
-        raise EtsEditError(f"{column} must be at most {MAX_EDIT_VALUE_LENGTH} characters")
-
+    cleaned = _INLINE_WS.sub(
+        lambda match: _LIST_SEPARATOR if _LINE_BREAK.search(match.group()) else " ",
+        cleaned,
+    ).strip()
+    if len(cleaned) > MAX_EDIT_VALUE_LENGTH or _utf16_len(cleaned) > MAX_EDIT_VALUE_LENGTH:
+        raise ValueError(f"{label} must be at most {MAX_EDIT_VALUE_LENGTH} characters")
     return cleaned
 
 
-def validate_patch_values(
-    patches: Sequence[tuple[int, Mapping[EditableEtsColumn, str | None]]],
-) -> None:
-    """Validate field values in a patch batch before acquiring locks or reading storage."""
-    for _, fields in patches:
-        for column, raw_value in fields.items():
-            normalize_edit_value(column, raw_value)
+@dataclass(frozen=True, slots=True)
+class CellEdit:
+    observation_index: int
+    column: str
+    action: Literal["set", "clear", "revert"]
+    value: str | None = None
 
 
-def merge_ets_edits(
-    base: EtsResult,
-    existing: EtsEditsArtifact,
-    patches: Sequence[tuple[int, Mapping[EditableEtsColumn, str | None]]],
-) -> EtsEditsArtifact:
-    """Merge a sequence of ``(row_index, fields)`` patches into ``existing``.
-
-    Values matching the underlying extracted row are pruned so reverting a cell leaves
-    no redundant override behind.
-    """
-    row_count = len(base.rows)
-    merged: dict[str, dict[EditableEtsColumn, str | None]] = {
-        mid: dict(cols) for mid, cols in existing.rows.items()
-    }
-
-    for row_index, fields in patches:
-        if row_index < 0 or row_index >= row_count:
-            raise EtsEditError(f"row_index {row_index} is out of range for {row_count} rows")
-        base_row = base.rows[row_index]
-        mid = base_row.measurementID
-        row_overrides = merged.get(mid, {})
-        for column, raw_value in fields.items():
-            cleaned = normalize_edit_value(column, raw_value)
-            base_value = getattr(base_row, column)
-            if cleaned == base_value:
-                row_overrides.pop(column, None)
-            else:
-                row_overrides[column] = cleaned
-        if row_overrides:
-            merged[mid] = row_overrides
-        else:
-            merged.pop(mid, None)
-
-    return EtsEditsArtifact(rows=merged)
-
-
-def apply_ets_edits(base: EtsResult, edits: EtsEditsArtifact) -> EtsResult:
-    """Apply persisted curator edits on top of the base ETS rows."""
-    if not edits.rows:
-        return base
-
-    updated_rows: list[EtsRow] = []
-    for row in base.rows:
-        overrides = edits.rows.get(row.measurementID)
-        if not overrides:
-            updated_rows.append(row)
-            continue
-        data = row.model_dump(by_alias=True)
-        for column, value in overrides.items():
-            data[column] = value
-        # Editing scientificName invalidates any previously linked taxonID (both when
-        # clearing scientificName and when changing it to a different taxon).
-        if "scientificName" in overrides and data.get("taxonID") is not None:
-            data["taxonID"] = None
-        updated_rows.append(EtsRow.model_validate(data))
-
-    return EtsResult(
-        bibliographicCitation=base.bibliographicCitation,
-        author=base.author,
-        rows=updated_rows,
+def sanitize_cell_edit(edit: CellEdit) -> CellEdit:
+    """Normalize ``set`` values; other actions pass through unchanged."""
+    if edit.action != "set" or edit.value is None:
+        return edit
+    return CellEdit(
+        edit.observation_index,
+        edit.column,
+        edit.action,
+        normalize_edit_value(edit.column, edit.value),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class StoredEdit:
+    observation_index: int
+    column: str
+    value: str
+
+
+def _named_columns_in_warning(code: str) -> frozenset[str]:
+    separator = code.find(":")
+    if separator < 0:
+        return frozenset()
+    return frozenset(
+        part.strip()
+        for part in code[separator + 1 :].split(",")
+        if part.strip() != ""
+    )
+
+
+def _warning_names_column(code: str, column: str) -> bool:
+    """True when ``code`` names ``column`` (ETS JSON name, e.g. ``class``)."""
+    field = editable_column(column)
+    if field is None:
+        return False
+    named = _named_columns_in_warning(code)
+    return column in named or field in named
+
+
+def _strip_warnings_for_column(warnings: str, column: str) -> str:
+    if warnings == "":
+        return ""
+    kept = [
+        part
+        for part in (piece.strip() for piece in warnings.split("|"))
+        if part != "" and not _warning_names_column(part, column)
+    ]
+    return " | ".join(kept)
+
+
+def _hand_edited_code(json_column: str) -> str:
+    return f"hand_edited:{json_column}"
+
+
+def _append_hand_edited(warnings: str, field: str) -> str:
+    code = _hand_edited_code(_serialize_column(field))
+    parts = [piece.strip() for piece in warnings.split("|") if piece.strip() != ""]
+    if code in parts:
+        return " | ".join(parts)
+    parts.append(code)
+    return " | ".join(parts)
+
+
+def _cell_text(row: EtsRow, field: str) -> str:
+    value = getattr(row, field)
+    if value is None:
+        return ""
+    if field == "aggregateMeasure":
+        return "TRUE" if value else "FALSE"
+    return str(value)
+
+
+def _serialize_column(field: str) -> str:
+    if field == "taxonClass":
+        return "class"
+    return field
+
+
+def storage_column_name(column: str) -> str:
+    """Column name as stored in ``job_ets_edits``."""
+    field = editable_column(column)
+    if field is None:
+        return column
+    return _serialize_column(field)
+
+
+def _parse_cell(field: str, raw: str) -> object:
+    if field == "aggregateMeasure":
+        parsed = match_aggregate(raw.strip())
+        if parsed is None:
+            raise ValueError("aggregateMeasure must be TRUE or FALSE")
+        return parsed
+    if field == "basisOfRecord":
+        parsed = match_basis(raw.strip())
+        if parsed is None:
+            raise ValueError("basisOfRecord is not a recognized value")
+        return parsed
+    if field == "sex":
+        parsed = match_sex(raw.strip())
+        if parsed is None:
+            raise ValueError("sex is not a recognized value")
+        return parsed
+    return raw
+
+
+def _apply_value(row: EtsRow, field: str, raw: str) -> EtsRow:
+    warnings = _strip_warnings_for_column(row.warnings, _serialize_column(field))
+    warnings = _append_hand_edited(warnings, field)
+    if raw == "":
+        updated = row.model_copy(update={field: None, "warnings": warnings})
+    else:
+        column = _serialize_column(field)
+        raw = normalize_edit_value(column, raw)
+        parsed = _parse_cell(field, raw)
+        updated = row.model_copy(update={field: parsed, "warnings": warnings})
+    try:
+        return EtsRow.model_validate(updated)
+    except ValidationError as exc:
+        raise ValueError("edit would make the row invalid") from exc
+
+
+def normalize_cell_edit(edit: CellEdit, extractor_rows: list[EtsRow]) -> CellEdit:
+    """Drop overrides when the edited value matches extraction."""
+    if edit.action not in ("set", "clear"):
+        return edit
+    field = editable_column(edit.column)
+    if field is None:
+        return edit
+    if edit.observation_index < 0 or edit.observation_index >= len(extractor_rows):
+        return edit
+    row = extractor_rows[edit.observation_index]
+    extracted = _cell_text(row, field)
+    if edit.action == "set":
+        raw = edit.value or ""
+        if field == "aggregateMeasure":
+            parsed = match_aggregate(raw.strip())
+            if parsed is not None and extracted == ("TRUE" if parsed else "FALSE"):
+                return CellEdit(edit.observation_index, edit.column, "revert", None)
+        if field == "sex":
+            parsed = match_sex(raw.strip())
+            if parsed is not None and parsed == extracted:
+                return CellEdit(edit.observation_index, edit.column, "revert", None)
+        if field == "basisOfRecord":
+            parsed = match_basis(raw.strip())
+            if parsed is not None and parsed == extracted:
+                return CellEdit(edit.observation_index, edit.column, "revert", None)
+        if raw == extracted:
+            return CellEdit(edit.observation_index, edit.column, "revert", None)
+    if edit.action == "clear" and extracted == "":
+        return CellEdit(edit.observation_index, edit.column, "revert", None)
+    return edit
+
+
+def normalize_cell_edits(
+    batch: list[CellEdit], extractor_rows: list[EtsRow]
+) -> list[CellEdit]:
+    return [normalize_cell_edit(edit, extractor_rows) for edit in batch]
+
+
+def project_stored_edits(
+    existing: list[StoredEdit], batch: list[CellEdit]
+) -> list[StoredEdit]:
+    """Apply ``batch`` on top of ``existing`` without touching the database."""
+    by_key: dict[tuple[int, str], str] = {
+        (edit.observation_index, edit.column): edit.value for edit in existing
+    }
+    for edit in batch:
+        if editable_column(edit.column) is None:
+            continue
+        column = storage_column_name(edit.column)
+        key = (edit.observation_index, column)
+        if edit.action == "revert":
+            by_key.pop(key, None)
+        elif edit.action == "clear":
+            by_key[key] = ""
+        else:
+            by_key[key] = edit.value or ""
+    return [
+        StoredEdit(observation_index=index, column=column, value=value)
+        for (index, column), value in sorted(by_key.items())
+    ]
+
+
+def apply_job_edits(rows: list[EtsRow], edits: list[StoredEdit]) -> list[EtsRow]:
+    """Return a copy of ``rows`` with stored overrides applied."""
+    if not edits:
+        return list(rows)
+    by_index: dict[int, dict[str, str]] = {}
+    for edit in edits:
+        by_index.setdefault(edit.observation_index, {})[_serialize_column(edit.column)] = (
+            edit.value
+        )
+    out: list[EtsRow] = []
+    for index, row in enumerate(rows):
+        overrides = by_index.get(index)
+        if overrides is None:
+            out.append(row)
+            continue
+        current = row
+        for column, raw in overrides.items():
+            field = editable_column(column)
+            if field is None:
+                continue
+            current = _apply_value(current, field, raw)
+        out.append(current)
+    return out

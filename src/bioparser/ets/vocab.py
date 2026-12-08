@@ -1,4 +1,8 @@
-"""Match text to an ETS controlled value. A miss is not coerced."""
+"""Match text to an ETS controlled value. A miss is not coerced.
+
+Lists stay aligned with frontend/src/results/editVocab.ts through
+tests/fixtures/ets_edit_vocab.json (see tests/test_ets_vocab_fixture.py).
+"""
 
 from typing import Literal
 

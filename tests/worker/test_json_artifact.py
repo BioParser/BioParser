@@ -25,9 +25,6 @@ class _LostStore:
         self.stores += 1
         raise ArtifactAlreadyExistsError(metadata.artifact_path)
 
-    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
-        raise NotImplementedError
-
     async def retrieve(self, artifact_path: str) -> bytes:
         if self.existing is None:
             raise ArtifactNotFoundError(artifact_path)

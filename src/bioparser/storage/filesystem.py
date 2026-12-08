@@ -5,10 +5,8 @@ import contextlib
 import logging
 import os
 import re
-import threading
 import time
 import uuid
-import weakref
 from pathlib import Path
 
 from pydantic import Field, ValidationError
@@ -51,13 +49,6 @@ class FileBlobMetadata(ArtifactMetadata):
         return ArtifactMetadata.model_validate(data)
 
 
-class _PathLock:
-    """Weak-referenceable lock wrapper for serializing in-process replace() calls per path."""
-
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-
-
 class FileSystemArtifactStorage:
     """Local filesystem implementation of the ArtifactStorage interface.
 
@@ -66,11 +57,8 @@ class FileSystemArtifactStorage:
       - Metadata JSON:   `{artifact_path}.meta.json`
 
     Payloads are written as immutable blobs first, then the metadata JSON file is
-    atomically published as the single commit point:
-      - ``store()`` uses exclusive ``os.link`` and raises ``ArtifactAlreadyExistsError`` if
-        the artifact already exists (used for immutable pipeline artifacts).
-      - ``replace()`` uses atomic ``os.replace`` to update mutable artifacts (such as curator
-        ETS edits) and removes superseded blobs after the commit.
+    atomically published with exclusive ``os.link`` as the single commit point.
+    ``store()`` raises ``ArtifactAlreadyExistsError`` if the artifact already exists.
     All operations validate that generated paths remain strictly within the storage root.
     """
 
@@ -80,22 +68,10 @@ class FileSystemArtifactStorage:
 
     def __init__(self, root_path: Path | str, *, create_root: bool = True) -> None:
         self.root_path = Path(root_path).resolve()
-        self._replace_locks_guard = threading.Lock()
-        self._replace_locks: weakref.WeakValueDictionary[str, _PathLock] = (
-            weakref.WeakValueDictionary()
-        )
         if create_root:
             self.root_path.mkdir(parents=True, exist_ok=True)
         elif not self.root_path.is_dir():
             raise StorageConfigurationError("Configured storage root directory does not exist")
-
-    def _get_replace_lock(self, artifact_path: str) -> _PathLock:
-        with self._replace_locks_guard:
-            entry = self._replace_locks.get(artifact_path)
-            if entry is None:
-                entry = _PathLock()
-                self._replace_locks[artifact_path] = entry
-            return entry
 
     def _validate_artifact_path(self, artifact_path: str) -> None:
         try:
@@ -286,82 +262,8 @@ class FileSystemArtifactStorage:
 
         return aid
 
-    def _atomic_replace_metadata(self, tmp_meta_path: Path, metadata_path: Path) -> None:
-        # On Windows, os.replace can briefly raise PermissionError while a concurrent reader
-        # holds metadata_path open; retry briefly before failing.
-        for attempt in range(self._WINDOWS_IO_RETRIES):
-            try:
-                os.replace(tmp_meta_path, metadata_path)
-                return
-            except PermissionError:
-                if not _RETRY_ON_PERMISSION_ERROR or attempt == self._WINDOWS_IO_RETRIES - 1:
-                    raise
-                time.sleep(self._WINDOWS_IO_RETRY_DELAY_S)
-
-    def _replace(
-        self,
-        content: bytes,
-        metadata: ArtifactMetadata,
-    ) -> str:
-        aid = metadata.artifact_path
-        metadata_path = self._get_metadata_path(aid)
-        metadata = self._prepare_metadata(content, metadata)
-
-        path_lock = self._get_replace_lock(aid)
-        with path_lock.lock:
-            old_blob_id: str | None = None
-            if metadata_path.is_file():
-                with contextlib.suppress(StorageError):
-                    old_blob_id = self._read_file_blob_metadata(aid).blob_id
-
-            blob_id = uuid.uuid4().hex
-            blob_meta = FileBlobMetadata(
-                **metadata.model_dump(),
-                blob_id=blob_id,
-            )
-            blob_data_path = self._get_blob_data_path(aid, blob_id)
-            tmp_meta_path = metadata_path.parent / f".tmp_{blob_id}.meta.json"
-
-            blob_written = False
-            tmp_meta_written = False
-            committed = False
-
-            try:
-                metadata_path.parent.mkdir(parents=True, exist_ok=True)
-                blob_data_path.parent.mkdir(parents=True, exist_ok=True)
-
-                blob_data_path.write_bytes(content)
-                blob_written = True
-
-                tmp_meta_path.write_text(blob_meta.model_dump_json(indent=2), encoding="utf-8")
-                tmp_meta_written = True
-
-                self._atomic_replace_metadata(tmp_meta_path, metadata_path)
-                committed = True
-                tmp_meta_written = False
-                LOGGER.debug("Successfully replaced artifact: %s", aid)
-            except OSError as exc:
-                LOGGER.exception("Filesystem OSError replacing artifact %s", aid)
-                raise StorageError(f"Failed to write artifact {aid}: {type(exc).__name__}") from exc
-            finally:
-                if tmp_meta_written:
-                    with contextlib.suppress(OSError):
-                        tmp_meta_path.unlink(missing_ok=True)
-                if not committed and blob_written:
-                    with contextlib.suppress(OSError):
-                        blob_data_path.unlink(missing_ok=True)
-
-            if old_blob_id is not None and old_blob_id != blob_id:
-                with contextlib.suppress(
-                    OSError, StoragePathTraversalError, InvalidArtifactPathError
-                ):
-                    self._get_blob_data_path(aid, old_blob_id).unlink(missing_ok=True)
-
-        return aid
-
     def _read_current_artifact(self, artifact_path: str) -> tuple[FileBlobMetadata, bytes]:
-        # Retry if a concurrent replace() swapped metadata and unlinked the old blob
-        # between reading metadata and opening the blob file.
+        # Retry if metadata changes between reading the blob id and opening the blob file.
         record = self._read_file_blob_metadata(artifact_path)
         for _ in range(self._MAX_REPLACE_RETRIES):
             try:
@@ -417,9 +319,6 @@ class FileSystemArtifactStorage:
 
     async def store(self, content: bytes, metadata: ArtifactMetadata) -> str:
         return await asyncio.to_thread(self._store, content, metadata)
-
-    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
-        return await asyncio.to_thread(self._replace, content, metadata)
 
     async def retrieve(self, artifact_path: str) -> bytes:
         return await asyncio.to_thread(self._retrieve, artifact_path)

@@ -643,6 +643,247 @@ def test_a_done_job_record_has_no_rows(
     assert rows.json()["rows"] == [row.model_dump(by_alias=True) for row in expected.rows]
 
 
+def test_get_ets_source_skips_curator_overrides(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+    client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "verbatimTraitName",
+                    "action": "set",
+                    "value": "Edited trait",
+                }
+            ]
+        },
+    )
+    merged = client.get(f"/api/jobs/{state.job_id}/ets")
+    source = client.get(f"/api/jobs/{state.job_id}/ets?source=true")
+    assert merged.json()["rows"][0]["verbatimTraitName"] == "Edited trait"
+    expected = to_ets(artifact, bibliographic_citation=state.document_checksum)
+    assert source.json()["rows"][0]["verbatimTraitName"] == expected.rows[0].verbatimTraitName
+
+
+def test_patch_ets_edits_merges_on_get(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+    patch = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "verbatimTraitName",
+                    "action": "set",
+                    "value": "Edited trait",
+                }
+            ]
+        },
+    )
+    assert patch.status_code == 200
+    assert patch.json() == {"applied": 1}
+
+    after = client.get(f"/api/jobs/{state.job_id}/ets")
+    assert after.status_code == 200
+    assert after.json()["rows"][0]["verbatimTraitName"] == "Edited trait"
+
+
+def test_patch_ets_edits_reverts_when_set_matches_extraction(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+    expected = to_ets(artifact, bibliographic_citation=state.document_checksum)
+    trait = expected.rows[0].verbatimTraitName
+
+    patch = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "verbatimTraitName",
+                    "action": "set",
+                    "value": trait,
+                }
+            ]
+        },
+    )
+    assert patch.status_code == 200
+    rows = client.get(f"/api/jobs/{state.job_id}/ets")
+    assert rows.json()["rows"][0]["verbatimTraitName"] == trait
+
+
+def test_patch_ets_edits_rejects_invalid_aggregate_measure(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+
+    response = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "aggregateMeasure",
+                    "action": "set",
+                    "value": "Yes",
+                }
+            ]
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_ets_edit"
+
+
+def test_patch_ets_edits_accepts_taxon_class_column_alias(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+
+    patch = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "taxonClass",
+                    "action": "set",
+                    "value": "Mammalia",
+                }
+            ]
+        },
+    )
+    assert patch.status_code == 200
+    rows = client.get(f"/api/jobs/{state.job_id}/ets")
+    assert rows.json()["rows"][0]["class"] == "Mammalia"
+
+
+def test_patch_ets_edits_rejects_too_long_value(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    from bioparser.ets.edits import MAX_EDIT_VALUE_LENGTH
+
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+
+    response = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "measurementRemarks",
+                    "action": "set",
+                    "value": "x" * (MAX_EDIT_VALUE_LENGTH + 1),
+                }
+            ]
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_ets_edit"
+    assert str(MAX_EDIT_VALUE_LENGTH) in response.json()["detail"]["message"]
+
+
+def test_patch_ets_edits_rejects_invalid_sex(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+
+    response = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "sex",
+                    "action": "set",
+                    "value": "M",
+                }
+            ]
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_ets_edit"
+
+
+def test_patch_ets_edits_revert_restores_adapter(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+
+    client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "verbatimTraitName",
+                    "action": "set",
+                    "value": "Edited trait",
+                }
+            ]
+        },
+    )
+    client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "verbatimTraitName",
+                    "action": "revert",
+                }
+            ]
+        },
+    )
+    expected = to_ets(artifact, bibliographic_citation=state.document_checksum)
+    rows = client.get(f"/api/jobs/{state.job_id}/ets")
+    assert rows.json()["rows"][0]["verbatimTraitName"] == expected.rows[0].verbatimTraitName
+
+
 def test_ets_rows_wait_until_the_job_is_done(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],

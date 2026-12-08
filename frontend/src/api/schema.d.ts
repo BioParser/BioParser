@@ -216,7 +216,7 @@ export interface paths {
         };
         /**
          * Job Ets
-         * @description The ETS rows for a done job, in observation order, including any saved curator edits.
+         * @description The ETS rows for a done job, in observation order.
          *
          *     A job that is not done has no rows yet.
          */
@@ -226,11 +226,27 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/ets/edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
         /**
-         * Patch Job Ets
-         * @description Persist curator edits to one or more ETS rows of a done job and return the updated rows.
+         * Patch Job Ets Edits
+         * @description Persist curator overrides on ETS cells for a done job.
          */
-        patch: operations["patch_job_ets_api_jobs__job_id__ets_patch"];
+        patch: operations["patch_job_ets_edits_api_jobs__job_id__ets_edits_patch"];
         trace?: never;
     };
     "/api/jobs/{job_id}/artifacts/parser": {
@@ -386,26 +402,6 @@ export interface components {
             /** Document Checksum */
             document_checksum: string;
             /**
-             * Parsing Started At
-             * @description When the latest parse attempt started
-             */
-            parsing_started_at: string | null;
-            /**
-             * Parsed At
-             * @description When the parse finished
-             */
-            parsed_at: string | null;
-            /**
-             * Extracting Started At
-             * @description When the latest extraction attempt started
-             */
-            extracting_started_at: string | null;
-            /**
-             * Finished At
-             * @description When the job became done, failed or cancelled
-             */
-            finished_at: string | null;
-            /**
              * Job Id
              * Format: uuid
              */
@@ -493,7 +489,7 @@ export interface components {
          * CreateJobRequest
          * @example {
          *       "extractor": "default",
-         *       "parser": "mineru"
+         *       "parser": "default"
          *     }
          */
         CreateJobRequest: {
@@ -673,24 +669,6 @@ export interface components {
             occurrenceRemarks?: string | null;
         };
         /**
-         * EtsRowPatch
-         * @description Editable ETS field changes for one observation row.
-         */
-        EtsRowPatch: {
-            /**
-             * Row Index
-             * @description Zero-based observation index
-             */
-            row_index: number;
-            /**
-             * Fields
-             * @description Editable ETS column values to set; null or blank clears optional columns
-             */
-            fields: {
-                [key: string]: string | null;
-            };
-        };
-        /**
          * EtsRowsResponse
          * @description The ETS dataset metadata and rows for one done job, in observation order.
          */
@@ -740,26 +718,6 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
-            /**
-             * Parsing Started At
-             * @description When the latest parse attempt started
-             */
-            parsing_started_at: string | null;
-            /**
-             * Parsed At
-             * @description When the parse finished
-             */
-            parsed_at: string | null;
-            /**
-             * Extracting Started At
-             * @description When the latest extraction attempt started
-             */
-            extracting_started_at: string | null;
-            /**
-             * Finished At
-             * @description When the job became done, failed or cancelled
-             */
-            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
@@ -832,6 +790,23 @@ export interface components {
             passage: components["schemas"]["Citation"];
         };
         /**
+         * JobEtsEditOp
+         * @description One curator change to a single ETS cell on an existing row.
+         */
+        JobEtsEditOp: {
+            /** Observation Index */
+            observation_index: number;
+            /** Column */
+            column: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "set" | "clear" | "revert";
+            /** Value */
+            value?: string | null;
+        };
+        /**
          * JobFullResponse
          * @description One job with the stored record.
          */
@@ -851,26 +826,6 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
-            /**
-             * Parsing Started At
-             * @description When the latest parse attempt started
-             */
-            parsing_started_at: string | null;
-            /**
-             * Parsed At
-             * @description When the parse finished
-             */
-            parsed_at: string | null;
-            /**
-             * Extracting Started At
-             * @description When the latest extraction attempt started
-             */
-            extracting_started_at: string | null;
-            /**
-             * Finished At
-             * @description When the job became done, failed or cancelled
-             */
-            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
@@ -1076,6 +1031,16 @@ export interface components {
                 [key: string]: string | number | boolean;
             };
         };
+        /** PatchJobEtsEditsRequest */
+        PatchJobEtsEditsRequest: {
+            /** Edits */
+            edits: components["schemas"]["JobEtsEditOp"][];
+        };
+        /** PatchJobEtsEditsResponse */
+        PatchJobEtsEditsResponse: {
+            /** Applied */
+            applied: number;
+        };
         /**
          * ProblemCode
          * @description A gap the parse noticed. The parse still succeeded.
@@ -1245,14 +1210,6 @@ export interface components {
              * @description Document title; null or blank clears it
              */
             title: string | null;
-        };
-        /**
-         * UpdateEtsRowsRequest
-         * @description Persist curator edits to one or more ETS rows of a done job.
-         */
-        UpdateEtsRowsRequest: {
-            /** Edits */
-            edits: components["schemas"]["EtsRowPatch"][];
         };
         /**
          * UploadLimitsResponse
@@ -2131,7 +2088,10 @@ export interface operations {
     };
     job_ets_api_jobs__job_id__ets_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When true, return rows straight from extraction without curator overrides. */
+                source?: boolean;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -2205,7 +2165,7 @@ export interface operations {
             };
         };
     };
-    patch_job_ets_api_jobs__job_id__ets_patch: {
+    patch_job_ets_edits_api_jobs__job_id__ets_edits_patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -2216,7 +2176,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateEtsRowsRequest"];
+                "application/json": components["schemas"]["PatchJobEtsEditsRequest"];
             };
         };
         responses: {
@@ -2226,7 +2186,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EtsRowsResponse"];
+                    "application/json": components["schemas"]["PatchJobEtsEditsResponse"];
                 };
             };
             /** @description Unauthorized */

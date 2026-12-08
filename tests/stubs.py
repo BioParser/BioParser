@@ -294,12 +294,6 @@ class MemoryStorage:
         self.stores += 1
         return metadata.artifact_path
 
-    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
-        self.payloads[metadata.artifact_path] = content
-        self.metadata[metadata.artifact_path] = metadata
-        self.stores += 1
-        return metadata.artifact_path
-
     async def retrieve(self, artifact_path: str) -> bytes:
         try:
             return self.payloads[artifact_path]
@@ -331,19 +325,6 @@ class StubArtifactStorage:
         overwrite: bool = False,
     ) -> str:
         self.events.append("artifact.store")
-        if self.store_error is not None:
-            raise self.store_error
-        if metadata.size_bytes is None:
-            metadata = metadata.model_copy(update={"size_bytes": len(content)})
-        if metadata.checksum is None:
-            from bioparser.hashing import sha256_bytes
-
-            metadata = metadata.model_copy(update={"checksum": sha256_bytes(content)})
-        self.artifacts[metadata.artifact_path] = (content, metadata)
-        return metadata.artifact_path
-
-    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
-        self.events.append("artifact.replace")
         if self.store_error is not None:
             raise self.store_error
         if metadata.size_bytes is None:
@@ -414,6 +395,8 @@ class StubJobs:
         self.waiting_error: Exception | None = None
         self.clear_waiting_error: Exception | None = None
         self.cancel_error: Exception | None = None
+        # (job_id, observation_index, column) -> stored override value
+        self.ets_edits: dict[tuple[str, int, str], str] = {}
         # The database's now() for a recorded wait.
         self.now = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
 
@@ -698,6 +681,36 @@ class StubJobs:
         docs.sort(key=lambda d: d.created_at, reverse=True)
         return docs
 
+    async def list_job_ets_edits(self, connection: object, job_id: object) -> list:
+        from bioparser.ets.edits import StoredEdit
+
+        self.events.append("job_ets_edits.list")
+        job_key = str(job_id)
+        edits = [
+            StoredEdit(observation_index=index, column=column, value=value)
+            for (stored_job, index, column), value in self.ets_edits.items()
+            if stored_job == job_key
+        ]
+        edits.sort(key=lambda edit: (edit.observation_index, edit.column))
+        return edits
+
+    async def apply_job_ets_edits(
+        self, connection: object, job_id: object, edits: list
+    ) -> None:
+        from bioparser.ets.edits import storage_column_name
+
+        self.events.append("job_ets_edits.apply")
+        job_key = str(job_id)
+        for edit in edits:
+            column = storage_column_name(edit.column)
+            key = (job_key, edit.observation_index, column)
+            if edit.action == "revert":
+                self.ets_edits.pop(key, None)
+            elif edit.action == "clear":
+                self.ets_edits[key] = ""
+            else:
+                self.ets_edits[key] = edit.value or ""
+
 
 def bind_jobs(monkeypatch: Any) -> None:
     """Point job queries and the pool at the jobs table most recently constructed."""
@@ -861,6 +874,18 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(document_queries, "create", create_document)
     monkeypatch.setattr(document_queries, "list_documents", list_documents)
     monkeypatch.setattr(document_queries, "update_title", update_document_title)
+    async def list_job_ets_edits(connection: object, job_id: object) -> list:
+        return await tables[-1].list_job_ets_edits(connection, job_id)
+
+    async def apply_job_ets_edits(
+        connection: object, job_id: object, edits: list
+    ) -> None:
+        await tables[-1].apply_job_ets_edits(connection, job_id, edits)
+
+    from bioparser.db import job_ets_edits as job_ets_edits_module
+
+    monkeypatch.setattr(job_ets_edits_module, "list_for_job", list_job_ets_edits)
+    monkeypatch.setattr(job_ets_edits_module, "apply_edits", apply_job_ets_edits)
     monkeypatch.setattr(database, "open", open_pool)
     monkeypatch.setattr(database, "aclose", close_pool)
     monkeypatch.setattr(database, "transaction", _transaction)
