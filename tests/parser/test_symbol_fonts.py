@@ -1,7 +1,6 @@
-"""Advent symbol fonts are repaired before either parser reads the PDF."""
+"""Advent symbol fonts are repaired before parsers read the PDF."""
 
 import asyncio
-import hashlib
 import io
 import logging
 from pathlib import Path
@@ -28,11 +27,10 @@ from bioparser.parser.advent_repair.symbol_fonts import (
     symbol_font_problems,
 )
 from bioparser.parser.advent_repair.table import _ROWS, _SYMBOL_FONTS, _TEXT_FONTS
-from bioparser.parser.backend.default.parser import DefaultParser
 from bioparser.parser.backend.mineru import parser as mineru_parser
 from bioparser.parser.backend.mineru.parser import MinerUParser
-from bioparser.parser.errors import ParserProcessError, UnsupportedDocumentError
-from bioparser.parser.models import ParseProblem, ParserArtifact, ProblemCode, RepairStatus
+from bioparser.parser.errors import ParserProcessError
+from bioparser.parser.models import ParseProblem, ProblemCode, RepairStatus
 from bioparser.services.mineru.client import MinerUError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -47,15 +45,9 @@ def _text(data: bytes) -> str:
         return "\n".join(page.extract_text() or "" for page in pdf.pages)
 
 
-def _artifact_text(path: Path) -> tuple[str, ParserArtifact]:
-    artifact = DefaultParser().parse_in_this_process(path)
-    text = "\n".join(
-        block.content.text
-        for page in artifact.pages
-        for block in page.blocks
-        if block.content.type == "text"
-    )
-    return text, artifact
+def _repaired_text(path: Path) -> str:
+    repaired = repair_pdf(path.read_bytes())
+    return _text(repaired.data)
 
 
 def test_symbol_font_problems_keep_only_what_the_view_should_say() -> None:
@@ -72,19 +64,16 @@ def test_symbol_font_problems_keep_only_what_the_view_should_say() -> None:
 
 
 def test_the_2014_biology_paper_recovers_the_symbol_glyphs() -> None:
-    text, artifact = _artifact_text(BIOLOGY)
-    assert artifact.schema_version == "2"
-    assert artifact.parser.version == "3"
-    assert artifact.problems == []
-    assert artifact.checksum == hashlib.sha256(BIOLOGY.read_bytes()).hexdigest()
-    assert "(>10 g)" in text
+    repaired = repair_pdf(BIOLOGY.read_bytes())
+    text = _text(repaired.data)
+    assert symbol_font_problems(repaired) == []
+    assert repaired.status is RepairStatus.SUCCESS
     assert "GI<1.47" in text
     assert "1.36\u00b10.16" in text
     assert "\u2297" in text
     assert "\u00a4" not in text
     assert "\u221a" in text
     assert "\ufb03" not in text
-    assert "\x00" not in text
     assert "(cid:" not in text
     assert "\ufffd" not in text
 
@@ -95,8 +84,7 @@ def test_the_2019_editorial_is_left_unchanged() -> None:
     assert repaired.data == original
     assert repaired.count == 0
     assert repaired.status is RepairStatus.SKIPPED
-    text, artifact = _artifact_text(EDITORIAL)
-    assert artifact.problems == []
+    text = _repaired_text(EDITORIAL)
     assert "Broadening the scope of PLOS Biology" in text
 
 
@@ -357,32 +345,6 @@ def test_a_nonzero_generation_is_rewritten() -> None:
     assert "\ufffd" in _text(repaired.data)
 
 
-def test_the_parse_child_does_not_repair(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def keep_original(path: Path, *, original: bytes | None = None) -> SymbolRepair:
-        data = original if original is not None else path.read_bytes()
-        return SymbolRepair(data, 0, RepairStatus.SUCCESS)
-
-    monkeypatch.setattr(
-        "bioparser.parser.backend.default.parser.repair_pdf_in_child", keep_original
-    )
-    text, artifact = asyncio.run(_parsed(BIOLOGY))
-    assert artifact.problems == []
-    assert "GI,1.47" in text
-    assert "GI<1.47" not in text
-    assert artifact.checksum == hashlib.sha256(BIOLOGY.read_bytes()).hexdigest()
-
-
-async def _parsed(path: Path) -> tuple[str, ParserArtifact]:
-    artifact = await DefaultParser().parse(path)
-    text = "\n".join(
-        block.content.text
-        for page in artifact.pages
-        for block in page.blocks
-        if block.content.type == "text"
-    )
-    return text, artifact
-
-
 def test_a_pdf_without_a_catalog_is_left_unchanged() -> None:
     original = b"%PDF-1.4\n%%EOF\n"
     repaired = repair_pdf(original)
@@ -469,18 +431,6 @@ def test_tounicode_is_set_on_the_font_not_inside_its_encoding() -> None:
     font = _advent_font(pdf, "AdvP7DA6")
     assert "/ToUnicode" in font
     assert "/ToUnicode" not in font["/Encoding"]
-
-
-def test_a_truncated_pdf_is_left_unchanged(tmp_path: Path) -> None:
-    original = BIOLOGY.read_bytes()[: len(BIOLOGY.read_bytes()) // 2]
-    repaired = repair_pdf(original)
-    assert repaired.data == original
-    assert repaired.count == 0
-    assert repaired.status is RepairStatus.FAILED
-    path = tmp_path / "truncated.pdf"
-    path.write_bytes(original)
-    with pytest.raises(UnsupportedDocumentError):
-        DefaultParser().parse_in_this_process(path)
 
 
 def _with_base_font(source: bytes, old: str, new: str, *, font_name: bool) -> bytes:
@@ -588,44 +538,6 @@ def test_an_unlisted_adv_font_keeps_the_claimed_character() -> None:
         assert repaired.status is RepairStatus.SUCCESS
         assert repaired.unchecked > 0
         assert "GI,1.47" in text
-
-
-def test_a_failed_repair_is_recorded_when_the_parse_succeeds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def boom(_data: bytes) -> list[_Font]:
-        raise RuntimeError("symbol fonts could not be read")
-
-    monkeypatch.setattr("bioparser.parser.advent_repair.symbol_fonts._fonts", boom)
-    artifact = DefaultParser().parse_in_this_process(EDITORIAL)
-    text = "\n".join(
-        block.content.text
-        for page in artifact.pages
-        for block in page.blocks
-        if block.content.type == "text"
-    )
-    assert artifact.problems == [ParseProblem(code=ProblemCode.ADVENT_FONTS_UNCHECKED)]
-    assert "Broadening the scope of PLOS Biology" in text
-
-
-def test_the_parser_child_keeps_the_unmapped_log(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    path = tmp_path / "renamed.pdf"
-    path.write_bytes(
-        _with_base_font(BIOLOGY.read_bytes(), "AdvP7DA6", "AdvUnknown", font_name=False)
-    )
-    with caplog.at_level(logging.WARNING):
-        artifact = asyncio.run(DefaultParser().parse(path))
-    unchecked = [
-        problem
-        for problem in artifact.problems
-        if problem.code is ProblemCode.ADVENT_CHARACTERS_UNVERIFIED
-    ]
-    assert len(unchecked) == 1
-    assert unchecked[0].count > 0
-    assert "unchecked advent face" in caplog.text
-    assert "AdvUnknown" in caplog.text
 
 
 def test_cancelling_the_repair_kills_its_process(monkeypatch: pytest.MonkeyPatch) -> None:

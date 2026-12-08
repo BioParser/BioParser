@@ -70,7 +70,8 @@ FastAPI owns the public HTTP contract:
 
 - `POST /api/extractions` stores a PDF, inserts its document and a job in one transaction, and queues that job
 - `GET /api/jobs/{job_id}` for job status and results
-- `DELETE /api/jobs/{job_id}` soft-deletes a done or failed job: it leaves the job lists, and its row, document and artifacts stay
+- `POST /api/jobs/{job_id}/cancel` cancels a job that has not finished. It does not stop work that is already running
+- `DELETE /api/jobs/{job_id}` soft-deletes a done, failed or cancelled job: it leaves the job lists, and its row, document and artifacts stay
 - `/health` for process liveness
 - `/ready` a readiness endpoint for Redis and artifact storage availability
 
@@ -92,10 +93,24 @@ archive. PDFs and versioned outputs live behind an artifact storage interface:
 - **Table:** `jobs`, one row per `job_id`. The `Job` class in `bioparser.db.jobs`
   is that table. The API and both workers query it, and Alembic diffs the class
   when generating a revision.
-- **Writes:** a claim, a recorded result, and a failure are each one statement.
-  The statement changes its own columns and matches only a status that may make
-  that change. No matching row leaves the job as it is. `created_at` and
-  `updated_at` are set by the database. The update trigger sets `updated_at`.
+- **Writes:** a claim, a recorded result, a failure, a recorded wait, and a cancel
+  are each one statement. The statement changes its own columns and matches only a status
+  that may make that change. No matching row leaves the job as it is. `created_at`
+  and `updated_at` are set by the database. The update trigger sets `updated_at`.
+- **Stage times:** the same statements set `parsing_started_at` and
+  `extracting_started_at` (each claim, so a retry overwrites them), `parsed_at`, and
+  `finished_at` (done, failed, or cancelled), from the database clock. A check
+  constraint keeps each one empty until the job has reached its status. `updated_at`
+  cannot stand in for them: it changes on every write. Rows older than these columns
+  keep them empty.
+- **Waits:** when MinerU or vLLM cannot take the job, the stage defers it and
+  records `waiting_for` (`parser` or `extractor`). It sets `waiting_since` only if it
+  is empty, and writes nothing when the row already records that wait. The status and
+  the claim counts stay as they are. A claim, a failure, or a cancel clears both
+  columns in the same statement. A retry before the claim clears them with
+  `clear_waiting`, because the retry also starts the queue's deferral hour again. A
+  deferral because Postgres is not reachable writes nothing. The API
+  cannot reach MinerU or vLLM, so these columns are how it shows the wait.
 - **Retention:** a row stays until something deletes it.
 - **Timeouts:** a driver failure, including one raised by a statement inside
   the transaction, reports `DatabaseError`. The message names the driver error
@@ -189,9 +204,18 @@ stateDiagram-v2
     parsed --> failed: Extract queue gives up before claiming
     extracting --> done: Observations stored
     extracting --> failed: Permanent failure
+    queued --> cancelled: Curator cancels
+    parsing --> cancelled: Curator cancels
+    parsed --> cancelled: Curator cancels
+    extracting --> cancelled: Curator cancels
     done --> [*]
     failed --> [*]
+    cancelled --> [*]
 ```
+
+A cancel does not stop a parse or an extraction that is already running. Every worker
+write matches only the status its stage claimed, so the cancelled job keeps its status:
+a later delivery is skipped, and a result that arrives after the cancel is not recorded.
 
 Workers tolerate duplicate delivery without corrupting completed jobs. Retries and
 timeouts are bounded, and API errors do not expose secrets or stack traces.
@@ -240,26 +264,35 @@ Convention:
 | Artifact | Path | Builder |
 |---|---|---|
 | Uploaded PDF | `pdf/<pdf-checksum>` | `pdf_path(checksum)` |
-| Parser artifact | `pdf/<pdf-checksum>/parsed/<backend>/<version>` | `parse_result_path(checksum, backend, version)` |
-| Parser artifact of a configured backend | `pdf/<pdf-checksum>/parsed/<backend>/<version>/<configuration>` | `parse_result_path(checksum, backend, version, configuration)` |
-| Extraction artifact | `<parse-result-path>/extracted/<extractor>/<extractor-version>/<job-id>` | `extract_result_path(parse_result_ref, extractor, extractor_version, job_id)` |
+| Parser artifact | `pdf/<pdf-checksum>/parsed/<backend-segments>` | `parse_result_path(checksum, segments)` |
+| Extraction artifact | `<parse-result-path>/extracted/<extractor-segments>` | `extract_result_path(parse_result_ref, segments)` |
+| Curator ETS edits | `jobs/<job-id>/ets-edits` | `ets_edits_path(job_id)` |
 
 - `<pdf-checksum>` is the sha256 of the PDF bytes, from `bioparser.hashing`.
-- `<backend>` is the parser backend name and `<version>` its version from
-  `bioparser.parser_names.PARSER_VERSIONS`. Bumping a backend's version gives new results
-  a new path, so results from the old version are not reused.
-- `<configuration>` is the backend setting that also changes the output, as one readable
-  segment. Today only MinerU has one: its tier (`basic`, `standard`, …), so a MinerU result is
-  stored at `pdf/<pdf-checksum>/parsed/mineru/5/standard`. A different tier never reuses
-  another tier's result. The configuration is not part of the version.
+- `<backend-segments>` and `<extractor-segments>` are defined by each parser or extractor
+  via `artifact_path_segments(job)` on `PdfParser` and `Extractor`. Typically this starts
+  with the backend name and its version from `bioparser.parser_names.PARSER_VERSIONS` or
+  `bioparser.extractor_names.EXTRACTOR_VERSIONS`, followed by any configuration or job-scoped
+  segments (for example, `mineru/7/standard` for MinerU's
+  `standard` tier, or `default/4/<job-id>` for the default extractor).
+- Because the default extractor includes `<job-id>`, each job stores its own
+  result and runs extraction again even when an earlier job already extracted that parse, while
+  a retry of the same job keeps its path and reuses any stored result for that job. Parsers do
+  not include `<job-id>`, so parses stay shared across jobs for the same PDF and parser settings.
+  Bumping a backend's version or changing its segments gives a new path so older results are not
+  reused.
+- Every backend and extractor segment must be a valid path segment (legal characters only, at most
+  200 characters, never `.` or `..`); invalid or over-length segments are rejected rather than
+  hashed.
+- Parser paths are capped at 256 characters (half of the 512-character full artifact path limit)
+  so extraction suffixes always have equal room under `/extracted/`. When valid segments combine
+  into a path exceeding 256 characters (parser) or 512 characters (extraction), those segments are
+  replaced by a single sha256 hex digest segment of the JSON-encoded segment list.
 - The extraction path starts from the job's `parse_result_ref`, so it keeps every segment
-  of that parse, including a MinerU tier. Its last segment is the job id, so each job stores
-  its own result and runs extraction even when an earlier job already extracted that parse.
-  A retry of the same job keeps the path and reuses the result stored for that job. The
-  extractor worker runs the extractor named on the job and takes its version from
+  of that parse, including a MinerU tier. The extractor worker runs the extractor named
+  on the job and checks the artifact's recorded version against
   `bioparser.extractor_names.EXTRACTOR_VERSIONS` when the extraction runs. The job does not
-  store that version. New jobs name the extractor `default`, whose version is `2`.
-  `mendel` is a second extractor, at version `1`. A version bump changes that job's
+  store that version. New jobs name the extractor `default`, whose version is `4`. A version bump changes that job's
   path, so a retry does not reuse the result stored under the old version. The builders
   live in `bioparser.artifact_paths`.
 - Build paths with the builders, never by string formatting. Each builder argument must be
@@ -270,8 +303,15 @@ Job state holds the document checksum and the artifact paths, typed `ArtifactPat
 | Field | Type | Set |
 |---|---|---|
 | `document_checksum` | sha256 hex | Always. The document this job belongs to. The PDF is `pdf_path(document_checksum)`. |
-| `parse_result_ref` | `ArtifactPath \| None` | In `parsed`, `extracting` and `done`. Also on `failed` when `failed_stage` is `parsed` or `extracting`. `None` in `queued` and `parsing`, and on `failed` when `failed_stage` is `queued` or `parsing`. |
+| `parse_result_ref` | `ArtifactPath \| None` | In `parsed`, `extracting` and `done`. Also on `failed` and `cancelled` when `failed_stage` or `cancelled_stage` is `parsed` or `extracting`. `None` in `queued` and `parsing`, and on `failed` and `cancelled` when that stage is `queued` or `parsing`. |
 | `failed_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `failed`. It is the status the job had when it failed. |
+| `cancelled_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `cancelled`. It is the status the job had when it was cancelled. |
+| `waiting_for` | `parser` or `extractor` | Set while the stage's service cannot take the job and the job is deferred. `parser` only in `queued` or `parsing`, `extractor` only in `parsed` or `extracting`. Cleared by a claim, a retry, a failure, or a cancel. |
+| `waiting_since` | timestamp | Set together with `waiting_for`: when that wait began. A later deferral keeps it. |
+| `parsing_started_at` | timestamp | When the latest parse claim started. Not in `queued`. |
+| `parsed_at` | timestamp | When the job became `parsed`. Not in `queued` or `parsing`. |
+| `extracting_started_at` | timestamp | When the latest extraction claim started. Only from `extracting` on. |
+| `finished_at` | timestamp | When the job became `done`, `failed`, or `cancelled`. Only in those statuses. |
 
 Queue messages carry only `job_id`. Workers read the checksum and the result paths from job state.
 
@@ -281,6 +321,7 @@ The `ArtifactStorage` protocol abstracts storage operations so components remain
 independent of local paths or cloud storage SDKs:
 
 - `store(content, metadata) -> str`
+- `replace(content, metadata) -> str`
 - `retrieve(artifact_path) -> bytes`
 - `retrieve_metadata(artifact_path) -> ArtifactMetadata`
 - `retrieve_artifact(artifact_path) -> StoredArtifact`
@@ -288,13 +329,18 @@ independent of local paths or cloud storage SDKs:
 
 The `FileSystemArtifactStorage` implementation stores artifacts inside a configurable root
 directory using an atomic layout (`{artifact_path}.{blob_id}.data` and `{artifact_path}.meta.json`).
-Payloads are written as immutable blobs first, followed by an atomic link (on creation)
-of the metadata JSON file as the single commit point. If the artifact already exists, an error is natively raised. This guarantees that simultaneous writes cannot interleave
+Payloads are written as immutable blobs first, followed by an atomic link (`store`, on creation)
+or atomic rename (`replace`, for mutable curator overlays such as `jobs/<job-id>/ets-edits`)
+of the metadata JSON file as the single commit point. If the artifact already exists on `store`,
+an error is natively raised. This guarantees that simultaneous writes cannot interleave
 or mismatch payload and metadata, eliminates fragile lock files, and allows readers to safely resolve the exact
 committed blob. Corrupted metadata or mismatched content sizes are detected and raised as `StoragePayloadError`.
 Artifact paths are strictly validated using an allowlist regex and verified
-via `is_relative_to` to prevent path traversal outside the storage root. Future S3-compatible backends implement
-the same interface without changing pipeline contracts.
+via `is_relative_to` to prevent path traversal outside the storage root. Concurrent
+`PATCH /api/jobs/{job_id}/ets` read-modify-write cycles are serialized per job inside the
+API process (assuming a single-worker API deployment; scaling to multiple API workers or
+replicas requires cross-process locking or compare-and-swap on `replace`). Future
+S3-compatible backends implement the same interface without changing pipeline contracts.
 
 ### Parser artifact
 

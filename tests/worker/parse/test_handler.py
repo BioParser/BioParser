@@ -3,18 +3,27 @@ import hashlib
 import json
 import logging
 import tempfile
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
 from uuid import UUID
 
 import pytest
 from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware.time_limit import TimeLimit
-from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs, failed_task, fake_mineru
+from fake_mineru_http import failed_task, fake_mineru
+from stubs import MemoryStorage, StubJobs, bind_jobs, clear_jobs
 
-from bioparser.artifact_paths import parse_result_path, pdf_path
+from bioparser.artifact_paths import (
+    ARTIFACT_PATH_MAX_SEGMENT_LENGTH,
+    PARSE_RESULT_PATH_MAX_LENGTH,
+    parse_result_path,
+    pdf_path,
+)
+from bioparser.db import jobs as job_queries
 from bioparser.db.engine import DatabaseError, DatabaseUnavailableError
 from bioparser.jobs.queue import JobDeferralExpired, JobDeferred, JobTimeLimitExceeded
 from bioparser.jobs.queue.dramatiq import DramatiqJobConsumer, DramatiqJobSubmitter
@@ -48,7 +57,7 @@ from bioparser.worker.parse.handler import ParseJobHandler
 JOB_ID = UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34")
 PDF_BYTES = b"%PDF-1.4"
 PDF_CHECKSUM = hashlib.sha256(PDF_BYTES).hexdigest()
-RESULT_PATH = parse_result_path(PDF_CHECKSUM, "default", PARSER_VERSIONS["default"])
+RESULT_PATH = parse_result_path(PDF_CHECKSUM, ["mineru", PARSER_VERSIONS["mineru"], "standard"])
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -78,10 +87,19 @@ class RecordingParser:
         artifact: ParserArtifact,
         *,
         error: BaseException | None = None,
+        segments: list[str] | Callable[[JobState], list[str]] | None = None,
     ) -> None:
         self.artifact = artifact
         self.error = error
+        self._segments = segments
         self.paths: list[bytes] = []
+
+    def artifact_path_segments(self, job: JobState) -> list[str]:
+        if callable(self._segments):
+            return self._segments(job)
+        if self._segments is not None:
+            return list(self._segments)
+        return [job.parser, PARSER_VERSIONS[job.parser], "standard"]
 
     async def parse(self, path: Path) -> ParserArtifact:
         self.paths.append(path.read_bytes())
@@ -94,7 +112,7 @@ def _artifact() -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum="a" * 64,
-        parser=ParserInfo(name="default", version="1", configuration={}),
+        parser=ParserInfo(name="mineru", version="1", configuration={}),
         pages=[
             Page(
                 page_number=1,
@@ -118,7 +136,7 @@ def _queued() -> JobState:
     return JobState(
         job_id=JOB_ID,
         status="queued",
-        parser="default",
+        parser="mineru",
         extractor="default",
         document_checksum=PDF_CHECKSUM,
         created_at=CREATED_AT,
@@ -143,7 +161,7 @@ def _handler(
     enqueue: Callable[[UUID], Awaitable[None]] | None = None,
 ) -> ParseJobHandler:
     def _factory(name: str) -> PdfParser:
-        if name != "default":
+        if name != "mineru":
             raise ParserBackendUnavailableError(name)
         return parser
 
@@ -338,15 +356,35 @@ def test_missing_input_fails_without_retry() -> None:
 
 
 def test_parser_without_a_version_is_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("bioparser.worker.parse.handler.PARSER_VERSIONS", {})
+    monkeypatch.setattr("bioparser.parser.backend.mineru.parser.PARSER_VERSIONS", {})
     jobs = StubJobs(_queued())
-    parser = RecordingParser(_artifact())
-    handler = _handler(jobs, _storage(), parser)
+    parser = get_parser("mineru")
+    handler = _handler(
+        jobs,
+        _storage(),
+        RecordingParser(_artifact()),
+        factory=lambda _name: parser,
+    )
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
+def test_parser_returning_empty_segments_is_internal_error() -> None:
+    jobs = StubJobs(_queued())
+    storage = _storage()
+    parser = RecordingParser(_artifact(), segments=[])
+    handler = _handler(jobs, storage, parser)
     asyncio.run(handler.handle(_message()))
     asyncio.run(handler.aclose())
 
     assert parser.paths == []
+    assert storage.stores == 0
     assert jobs.state is not None
+    assert jobs.state.status == "failed"
     assert jobs.state.error_code == "internal_error"
 
 
@@ -362,6 +400,8 @@ def test_postgres_unreachable_defers_without_claiming() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "queued"
     assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for is None
+    assert "job_state.record_waiting" not in jobs.events
     assert parser.paths == []
 
 
@@ -404,6 +444,8 @@ def test_postgres_unreachable_on_claim_defers_without_claiming() -> None:
     assert jobs.state is not None
     assert jobs.state.status == "queued"
     assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for is None
+    assert "job_state.record_waiting" not in jobs.events
     assert parser.paths == []
 
 
@@ -445,10 +487,257 @@ def test_mineru_down_defers_before_claim(monkeypatch: pytest.MonkeyPatch) -> Non
     assert parser.paths == []
 
 
-def test_unavailable_parser_fails_without_retry() -> None:
+def _defer_with_mineru_down(jobs: StubJobs) -> None:
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    with pytest.raises(JobDeferred, match="mineru-api is not answering"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+
+@pytest.mark.parametrize("status", ["queued", "parsing"])
+def test_a_mineru_deferral_records_the_wait(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru", status=status))
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.status == status
+    assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for == "parser"
+    assert jobs.state.waiting_since == jobs.now
+
+
+def test_a_second_mineru_deferral_keeps_the_start_of_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+    first = jobs.now
+    jobs.now = first.replace(hour=9, minute=19)
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.waiting_for == "parser"
+    assert jobs.state.waiting_since == first
+
+
+def test_a_claim_ends_the_wait() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(_queued().with_changes(waiting_for="parser", waiting_since=since))
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "parsed"
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+
+
+def test_an_expired_wait_fails_the_job_and_ends_the_wait() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
+    )
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+
+
+def test_the_wait_is_not_recorded_on_a_job_that_moved_on() -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+
+    async def moved_on_then_down(state: JobState) -> None:
+        # Another delivery parsed the job between the load and this check.
+        jobs.states[str(state.job_id)] = state.with_changes(
+            status="parsed", parse_result_ref=RESULT_PATH, parsing_claims=1
+        )
+        raise JobDeferred("mineru-api is not answering")
+
+    handler = ParseJobHandler(
+        database_url="postgresql://unused",
+        storage=_storage(),
+        parser_factory=lambda _name: RecordingParser(_artifact()),
+        max_claims=DEFAULT_PARSE_MAX_RETRIES + 1,
+        before_claim=moved_on_then_down,
+    )
+    with pytest.raises(JobDeferred):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert "job_state.record_waiting" in jobs.events
+    assert jobs.state is not None
+    assert jobs.state.status == "parsed"
+    assert jobs.state.waiting_for is None
+
+
+def test_the_deferral_stands_when_the_wait_cannot_be_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    jobs.waiting_error = DatabaseUnavailableError("Postgres query failed: OperationalError")
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.status == "queued"
+    assert jobs.state.waiting_for is None
+
+
+def _handler_with_check(
+    jobs: StubJobs, check: Callable[[JobState], Awaitable[None]]
+) -> ParseJobHandler:
+    return ParseJobHandler(
+        database_url="postgresql://unused",
+        storage=_storage(),
+        parser_factory=lambda _name: RecordingParser(_artifact()),
+        max_claims=DEFAULT_PARSE_MAX_RETRIES + 1,
+        before_claim=check,
+    )
+
+
+async def _check_raises(_state: JobState) -> None:
+    raise RuntimeError("the MinerU check broke")
+
+
+@pytest.mark.parametrize("status", ["queued", "parsing"])
+def test_a_retry_before_the_claim_ends_the_wait(status: str) -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(
+            parser="mineru", status=status, waiting_for="parser", waiting_since=since
+        )
+    )
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError, match="the MinerU check broke"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == status
+    assert jobs.state.claims("parsing") == 0
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+
+
+def _cancel_once_started(handler: ParseJobHandler, started: asyncio.Event) -> asyncio.Task[None]:
+    """Cancel the delivery the way the queue's time limit does, once it is stuck."""
+
+    async def run() -> asyncio.Task[None]:
+        task = asyncio.create_task(handler.handle(_message()))
+        await started.wait()
+        task.cancel()
+        await task
+        return task
+
+    task = asyncio.run(run())
+    asyncio.run(handler.aclose())
+    return task
+
+
+def test_a_check_cancelled_at_the_time_limit_is_one_timeout_and_ends_the_wait() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
+    )
+    started = asyncio.Event()
+
+    async def hanging(_state: JobState) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    task = _cancel_once_started(_handler_with_check(jobs, hanging), started)
+
+    assert task.cancelling() == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "queued"
+    assert jobs.state.claims("parsing") == 0
+    # The failure write clears the wait. It is not a retry, so there is no separate clear.
+    assert jobs.state.waiting_for is None
+    assert jobs.state.waiting_since is None
+    assert "job_state.clear_waiting" not in jobs.events
+
+
+@pytest.mark.parametrize("query", ["get", "claim"])
+def test_a_load_or_claim_cancelled_at_the_time_limit_is_one_timeout(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    jobs = StubJobs(_queued())
+    started = asyncio.Event()
+
+    async def hanging(*_args: object, **_kwargs: object) -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_queries, query, hanging)
+    task = _cancel_once_started(_handler(jobs, _storage(), RecordingParser(_artifact())), started)
+
+    assert task.cancelling() == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "timeout"
+    assert jobs.state.failed_stage == "queued"
+
+
+def test_the_deferral_after_a_retry_starts_a_new_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    monkeypatch.setattr(MinerUClient, "ping", _mineru_down)
+    _defer_with_mineru_down(jobs)
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+    later = jobs.now.replace(hour=9, minute=19)
+    jobs.now = later
+    _defer_with_mineru_down(jobs)
+
+    assert jobs.state is not None
+    assert jobs.state.waiting_for == "parser"
+    assert jobs.state.waiting_since == later
+
+
+def test_a_retry_with_no_wait_writes_nothing() -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert "job_state.clear_waiting" not in jobs.events
+
+
+def test_the_retry_error_stands_when_the_wait_cannot_be_cleared() -> None:
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    jobs = StubJobs(
+        _queued().with_changes(parser="mineru", waiting_for="parser", waiting_since=since)
+    )
+    jobs.clear_waiting_error = DatabaseUnavailableError("Postgres query failed: OperationalError")
+    handler = _handler_with_check(jobs, _check_raises)
+    with pytest.raises(RuntimeError, match="the MinerU check broke"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert "job_state.clear_waiting" in jobs.events
+    assert jobs.state is not None
+    assert jobs.state.waiting_since == since
+
+
+def test_unavailable_parser_fails_without_retry() -> None:
+    jobs = StubJobs(_queued())
+
+    def broken(_name: str) -> PdfParser:
+        raise ParserBackendUnavailableError("nope")
+
     parser = RecordingParser(_artifact())
-    handler = _handler(jobs, _storage(), parser)
+    handler = _handler(jobs, _storage(), parser, factory=broken)
     asyncio.run(handler.handle(_message()))
     asyncio.run(handler.aclose())
 
@@ -500,6 +789,9 @@ def test_parser_timeout_fails_with_timeout_without_retry(error: BaseException) -
     """Both the parser's own limit and the queue's cancellation at its time limit end the job as a timeout."""
 
     class _SlowParser:
+        def artifact_path_segments(self, job: JobState) -> list[str]:
+            return ["mineru", "1"]
+
         async def parse(self, path: Path) -> ParserArtifact:
             raise error
 
@@ -520,6 +812,9 @@ def test_a_cancelled_stage_clears_the_request_before_recording_timeout() -> None
     started = asyncio.Event()
 
     class _HangingParser:
+        def artifact_path_segments(self, job: JobState) -> list[str]:
+            return ["mineru", "1"]
+
         async def parse(self, path: Path) -> ParserArtifact:
             started.set()
             await asyncio.Event().wait()
@@ -694,6 +989,9 @@ def test_records_logged_while_a_job_runs_carry_its_job_id(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     class _LoggingParser:
+        def artifact_path_segments(self, job: JobState) -> list[str]:
+            return ["mineru", "1"]
+
         async def parse(self, path: Path) -> ParserArtifact:
             logging.getLogger("bioparser.parser.test").info("parsing")
             return _artifact()
@@ -824,6 +1122,9 @@ def test_queue_time_limit_fails_the_job_as_timeout_without_retry() -> None:
     class _HangingParser:
         calls = 0
 
+        def artifact_path_segments(self, job: JobState) -> list[str]:
+            return ["mineru", "1"]
+
         async def parse(self, path: Path) -> ParserArtifact:
             _HangingParser.calls += 1
             await asyncio.sleep(30)
@@ -864,35 +1165,118 @@ def test_second_job_with_the_same_pdf_reuses_the_artifact() -> None:
 
 def test_the_mineru_result_path_has_the_tier_as_its_last_segment() -> None:
     jobs = StubJobs(_queued().with_changes(parser="mineru"))
-    parser = RecordingParser(_artifact())
+    mineru_version = PARSER_VERSIONS["mineru"]
+    parser = RecordingParser(_artifact(), segments=["mineru", mineru_version, "standard"])
     handler = ParseJobHandler(
         database_url="postgresql://unused",
         storage=_storage(),
         parser_factory=lambda _name: parser,
         max_claims=DEFAULT_PARSE_MAX_RETRIES + 1,
-        mineru_tier="standard",
     )
     asyncio.run(handler.handle(_message()))
     asyncio.run(handler.aclose())
 
     assert jobs.state is not None
     assert jobs.state.parse_result_ref == (
-        f"pdf/{PDF_CHECKSUM}/parsed/mineru/{PARSER_VERSIONS['mineru']}/standard"
+        f"pdf/{PDF_CHECKSUM}/parsed/mineru/{mineru_version}/standard"
     )
 
 
 def test_each_backend_gets_its_own_result_path() -> None:
     jobs = StubJobs(_queued().with_changes(parser="mineru"))
     storage = _storage()
-    parser = RecordingParser(_artifact())
+    mineru_version = PARSER_VERSIONS["mineru"]
+    parser = RecordingParser(_artifact(), segments=["mineru", mineru_version, "basic"])
     handler = _handler(jobs, storage, parser, factory=lambda _name: parser)
     asyncio.run(handler.handle(_message()))
     asyncio.run(handler.aclose())
 
     assert jobs.state is not None
-    # Without a tier the handler names the default tier's path
     assert jobs.state.parse_result_ref == parse_result_path(
-        PDF_CHECKSUM, "mineru", PARSER_VERSIONS["mineru"], "basic"
+        PDF_CHECKSUM, ["mineru", mineru_version, "basic"]
+    )
+
+
+def test_too_long_parser_configuration_is_hashed_on_the_path() -> None:
+    segments = ["mineru", PARSER_VERSIONS["mineru"], "a" * 100, "b" * 100]
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    storage = _storage()
+    parser = RecordingParser(_artifact(), segments=segments)
+    handler = _handler(jobs, storage, parser, factory=lambda _name: parser)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.parse_result_ref == parse_result_path(PDF_CHECKSUM, segments)
+    assert len(jobs.state.parse_result_ref) <= PARSE_RESULT_PATH_MAX_LENGTH
+
+
+@pytest.mark.parametrize(
+    "bad_segments",
+    [
+        ["mineru", PARSER_VERSIONS["mineru"], "x" * (ARTIFACT_PATH_MAX_SEGMENT_LENGTH + 1)],
+        ["mineru", PARSER_VERSIONS["mineru"], "bad segment", "a" * 100, "b" * 100],
+    ],
+)
+def test_overlong_or_illegal_parser_segment_with_long_siblings_is_internal_error(
+    bad_segments: list[str],
+) -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    storage = _storage()
+    parser = RecordingParser(_artifact(), segments=bad_segments)
+    handler = _handler(jobs, storage, parser, factory=lambda _name: parser)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert parser.paths == []
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
+def test_short_illegal_parser_configuration_is_internal_error() -> None:
+    jobs = StubJobs(_queued().with_changes(parser="mineru"))
+    storage = _storage()
+    parser = RecordingParser(
+        _artifact(), segments=["mineru", PARSER_VERSIONS["mineru"], "bad segment"]
+    )
+    handler = _handler(jobs, storage, parser, factory=lambda _name: parser)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert parser.paths == []
+    assert storage.stores == 0
+    assert jobs.state is not None
+    assert jobs.state.status == "failed"
+    assert jobs.state.error_code == "internal_error"
+
+
+def test_job_scoped_parser_segments_avoid_reusing_previous_job_artifact() -> None:
+    storage = _storage()
+    mineru_version = PARSER_VERSIONS["mineru"]
+    parser = RecordingParser(
+        _artifact(),
+        segments=lambda job: ["mineru", mineru_version, "standard", str(job.job_id)],
+    )
+    first = StubJobs(_queued())
+    handler = _handler(first, storage, parser)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    other_id = UUID("9d0c6a52-1b7e-4c3f-a2d8-5e6f7a8b9c01")
+    second = StubJobs(_queued().with_changes(job_id=other_id))
+    handler = _handler(second, storage, parser)
+    asyncio.run(handler.handle(_message(job_id=str(other_id))))
+    asyncio.run(handler.aclose())
+
+    assert len(parser.paths) == 2
+    assert first.state is not None and second.state is not None
+    assert first.state.parse_result_ref == parse_result_path(
+        PDF_CHECKSUM, ["mineru", mineru_version, "standard", str(JOB_ID)]
+    )
+    assert second.state.parse_result_ref == parse_result_path(
+        PDF_CHECKSUM, ["mineru", mineru_version, "standard", str(other_id)]
     )
 
 
@@ -927,3 +1311,152 @@ def test_the_parser_reads_a_closed_temp_file_that_is_removed_afterwards(
     assert not seen[0][1].exists()  # and the file is gone afterwards
     assert jobs.state is not None
     assert jobs.state.status == "parsed"
+
+
+# --- a cancelled job ---------------------------------------------------------
+
+
+class CancellingParser(RecordingParser):
+    """Cancels the job while the parse runs, as a curator would from the job page."""
+
+    def __init__(self, jobs: StubJobs, *, error: BaseException | None = None) -> None:
+        super().__init__(_artifact(), error=error)
+        self.jobs = jobs
+
+    async def parse(self, path: Path) -> ParserArtifact:
+        assert await self.jobs.cancel_unfinished(None, JOB_ID) == "cancelled"
+        return await super().parse(path)
+
+
+def test_a_delivery_for_a_cancelled_job_is_skipped(caplog: pytest.LogCaptureFixture) -> None:
+    jobs = StubJobs(_queued().with_changes(status="cancelled", cancelled_stage="queued"))
+    parser = RecordingParser(_artifact())
+    woken: list[UUID] = []
+
+    async def enqueue(job_id: UUID) -> None:
+        woken.append(job_id)
+
+    handler = _handler(jobs, _storage(), parser, enqueue=enqueue)
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert parser.paths == []
+    assert woken == []
+    assert jobs.state is not None
+    assert jobs.state.status == "cancelled"
+    assert jobs.state.claims("parsing") == 0
+    assert "status is already 'cancelled'. Skipping this delivery" in caplog.text
+    assert all(record.levelno == logging.INFO for record in caplog.records)
+
+
+def test_a_parse_that_ends_after_a_cancel_is_stored_but_not_recorded() -> None:
+    jobs = StubJobs(_queued())
+    storage = _storage()
+    woken: list[UUID] = []
+
+    async def enqueue(job_id: UUID) -> None:
+        woken.append(job_id)
+
+    handler = _handler(jobs, storage, CancellingParser(jobs), enqueue=enqueue)
+    asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "cancelled"
+    assert jobs.state.cancelled_stage == "parsing"
+    assert jobs.state.parse_result_ref is None
+    assert woken == []
+    # Running the job again reuses this parse.
+    assert RESULT_PATH in storage.payloads
+
+
+def test_an_error_after_a_cancel_is_retried_once_then_skipped_without_failing() -> None:
+    jobs = StubJobs(_queued())
+    parser = CancellingParser(jobs, error=ParserProcessError("killed by signal 9"))
+    _consume(_handler(jobs, _storage(), parser), max_retries=3)
+
+    assert len(parser.paths) == 1
+    assert jobs.state is not None
+    assert jobs.state.status == "cancelled"
+    assert jobs.state.error_code is None
+    assert "job_state.mark_failed" not in jobs.events
+
+
+def test_giving_up_on_a_cancelled_job_does_not_mark_it_failed() -> None:
+    jobs = StubJobs(_queued().with_changes(status="cancelled", cancelled_stage="parsing"))
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    asyncio.run(handler.on_failed(_message(), JobDeferralExpired()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None
+    assert jobs.state.status == "cancelled"
+    assert jobs.state.error_code is None
+
+
+def test_worker_shutdown_requeues_in_flight_parse_without_marking_it_failed() -> None:
+    jobs = StubJobs(_queued())
+    storage = _storage()
+    started = Event()
+    cancelled = Event()
+    woken: list[UUID] = []
+
+    class _SlowParser(RecordingParser):
+        async def parse(self, path: Path) -> ParserArtifact:
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return await super().parse(path)
+
+    async def enqueue(job_id: UUID) -> None:
+        woken.append(job_id)
+
+    broker = StubBroker(fail_fast_default=False)
+    try:
+        queue = DramatiqJobConsumer(
+            name="parse",
+            model=ParseJobMessage,
+            broker=broker,
+            max_retries=0,
+            worker_timeout_ms=50,
+            shutdown_grace_s=0.1,
+        )
+        submitter = DramatiqJobSubmitter(name="parse", broker=broker)
+        asyncio.run(submitter.submit(_message()))
+
+        stop = Event()
+
+        def stop_once_started() -> None:
+            started.wait(5)
+            stop.set()
+
+        threading.Thread(target=stop_once_started, daemon=True).start()
+        queue.consume(
+            _handler(jobs, storage, _SlowParser(_artifact()), enqueue=enqueue, max_claims=1),
+            stop=stop,
+        )
+
+        assert cancelled.is_set()
+        assert woken == []
+        assert jobs.state is not None
+        assert jobs.state.status == "parsing"
+        assert jobs.state.parsing_claims == 0
+        assert jobs.state.error_code is None
+
+        # A replacement worker picks up the requeued message and completes the parse
+        # even with max_claims=1 because graceful shutdown released the claim.
+        queue.consume(
+            _handler(jobs, storage, RecordingParser(_artifact()), enqueue=enqueue, max_claims=1),
+            until_empty=True,
+        )
+        final_state = jobs.state
+        assert final_state is not None
+        assert final_state.status == "parsed"
+        assert final_state.parsing_claims == 1
+        assert woken == [JOB_ID]
+    finally:
+        broker.flush_all()
+        broker.close()

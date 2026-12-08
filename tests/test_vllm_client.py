@@ -15,6 +15,7 @@ from bioparser.logging_config import JsonFormatter
 from bioparser.services.vllm import config as vllm_config
 from bioparser.services.vllm import vllm as vllm_module
 from bioparser.services.vllm.vllm import (
+    CompletionSample,
     VLLMContextLengthError,
     VLLMError,
     VLLMRequestRejectedError,
@@ -796,3 +797,187 @@ async def test_a_context_length_rejection_is_its_own_error(
 
     assert "4096" not in str(raised.value)
     assert "4000" not in str(raised.value)
+
+
+@pytest.mark.anyio
+async def test_tokenize_chat_and_tokenize_text_return_token_ids(
+    make_service: Callable[[Handler], VLLMService],
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if "messages" in body:
+            return httpx2.Response(200, json={"count": 3, "tokens": [10, 20, 30]})
+        return httpx2.Response(200, json={"count": 1, "tokens": [99]})
+
+    service = make_service(handler)
+    try:
+        chat_ids = await service.tokenize_chat("hello", system_prompt="sys")
+        ref_ids = await service.tokenize_text("ref")
+    finally:
+        await service.aclose()
+
+    assert chat_ids == [10, 20, 30]
+    assert ref_ids == [99]
+    assert seen[0]["add_generation_prompt"] is True
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen[1] == {"model": "stub-model", "prompt": "ref", "add_special_tokens": False}
+
+
+@pytest.mark.anyio
+async def test_tokenize_rejects_malformed_token_list(
+    make_service: Callable[[Handler], VLLMService],
+) -> None:
+    service = make_service(lambda _req: httpx2.Response(200, json={"count": 1, "tokens": [True]}))
+    try:
+        with pytest.raises(VLLMError, match="integer tokens"):
+            await service.tokenize_text("ref")
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.anyio
+async def test_first_token_probability_reads_top_logprobs_and_handles_missing_token(
+    vllm_log: pytest.LogCaptureFixture,
+    make_service: Callable[[Handler], VLLMService],
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        assert body["prompt"] == [1, 2, 3]
+        assert body["max_tokens"] == 1
+        assert body["logprobs"] == 20
+        return httpx2.Response(
+            200,
+            json={
+                "id": "cmpl-prob",
+                "object": "text_completion",
+                "created": 0,
+                "model": "stub-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "text": "no",
+                        "finish_reason": "length",
+                        "logprobs": {"top_logprobs": [{"no": -0.5, "ref": -1.0}]},
+                    }
+                ],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+            },
+        )
+
+    service = make_service(handler)
+    try:
+        p_no = await service.first_token_probability([1, 2, 3], "no")
+        p_missing = await service.first_token_probability([1, 2, 3], "other")
+    finally:
+        await service.aclose()
+
+    assert p_no == pytest.approx(0.6065306597)
+    assert p_missing == 0.0
+    assert len(_completions(vllm_log)) == 2
+
+
+@pytest.mark.anyio
+async def test_sample_completions_orders_choices_sends_min_p_and_logs_numbers_only(
+    vllm_log: pytest.LogCaptureFixture,
+    make_service: Callable[[Handler], VLLMService],
+) -> None:
+    sent: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx2.Response(
+            200,
+            json={
+                "id": "cmpl-batch",
+                "object": "text_completion",
+                "created": 0,
+                "model": "stub-model",
+                "choices": [
+                    {"index": 1, "text": "canary-second", "finish_reason": "length"},
+                    {"index": 0, "text": "canary-first", "finish_reason": "stop"},
+                ],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 20, "total_tokens": 60},
+            },
+        )
+
+    service = make_service(handler)
+    try:
+        samples = await service.sample_completions(
+            [10, 20, 30], n=2, temperature=1.0, max_tokens=4000, seed=42, min_p=0.2, top_p=1.0
+        )
+    finally:
+        await service.aclose()
+
+    assert samples == [
+        CompletionSample(text="canary-first", truncated=False),
+        CompletionSample(text="canary-second", truncated=True),
+    ]
+    assert sent[0]["n"] == 2
+    assert sent[0]["min_p"] == 0.2
+    assert sent[0]["skip_special_tokens"] is True
+    assert sent[0]["max_tokens"] == 4000
+    rendered = "\n".join(JsonFormatter().format(record) for record in vllm_log.records)
+    assert "canary-first" not in rendered and "canary-second" not in rendered
+    assert any(
+        r.levelname == "WARNING" and getattr(r, "finish_reason", None) == "length"
+        for r in vllm_log.records
+    )
+
+
+@pytest.mark.anyio
+async def test_sample_completions_forgets_model_on_404_and_rejects_bad_args(
+    vllm_transport: Callable[[Handler], None],
+) -> None:
+    calls = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        if request.url.path.endswith("/models"):
+            calls += 1
+            return httpx2.Response(200, json=_model_list({"id": f"m-{calls}"}))
+        body = json.loads(request.content)
+        if body["model"] == "m-1":
+            return httpx2.Response(404, json={"error": {"message": "gone"}})
+        return httpx2.Response(
+            200,
+            json={
+                "id": "cmpl-ok",
+                "object": "text_completion",
+                "created": 0,
+                "model": "m-2",
+                "choices": [{"index": 0, "text": "ok", "finish_reason": "stop"}],
+            },
+        )
+
+    vllm_transport(handler)
+    service = VLLMService()
+    try:
+        with pytest.raises(VLLMError, match="n must be at least 1"):
+            await service.sample_completions([1], n=0)
+        with pytest.raises(VLLMError):
+            await service.sample_completions([1], n=1, max_tokens=16)
+        assert service.model is None
+        samples = await service.sample_completions([1], n=1, max_tokens=16)
+    finally:
+        await service.aclose()
+
+    assert samples == [CompletionSample(text="ok", truncated=False)]
+    assert calls == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [400, 422])
+async def test_tokenize_rejects_client_errors_as_permanent(
+    make_service: Callable[[Handler], VLLMService],
+    status: int,
+) -> None:
+    service = make_service(lambda _req: httpx2.Response(status, json={"error": "bad input"}))
+    try:
+        with pytest.raises(VLLMRequestRejectedError, match=str(status)):
+            await service.tokenize_text("ref")
+    finally:
+        await service.aclose()

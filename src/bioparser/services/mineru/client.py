@@ -43,6 +43,9 @@ from bioparser.logging_config import stopwatch
 type MinerUTier = Literal["flash", "basic", "standard", "advanced"]
 MINERU_TIERS: tuple[MinerUTier, ...] = get_args(MinerUTier.__value__)
 DEFAULT_TIER: MinerUTier = "basic"
+# Where the host scripts (pdf-parse, pdf-view) find mineru-api when BIOPARSER_MINERU_BASE_URL is
+# unset: a container run on loopback (docs/parser.md). The worker is always given a URL.
+DEFAULT_BASE_URL = "http://127.0.0.1:8001"
 OCR_MODE = "auto"
 
 _MIB = 1024 * 1024
@@ -66,8 +69,8 @@ _REQUEST_TIMEOUT_S = 60.0
 # (PARSE_TIME_LIMIT_MARGIN_S). The download must stop in that time, with time left to store
 # the artifact.
 _DOWNLOAD_TIMEOUT_S = 15.0
-# A cancel or a health probe is best effort and must not hold the caller for long.
-_CANCEL_TIMEOUT_S = 5.0
+# A cancel, a health probe or a tier list is best effort and must not hold the caller for long.
+_QUICK_CALL_TIMEOUT_S = 5.0
 # Polls start fast, so a short parse is not held up, and back off to this interval. The
 # interval stays below the 5 s keep-alive of the uvicorn in mineru-api. Thus a poll does not
 # use a connection at the time that the server closes it.
@@ -81,6 +84,7 @@ _ERROR_BODY_BYTES = 64 * 1024
 _CODE = re.compile(r"[a-z_]{1,64}")
 _TASKS = "/v1/tasks"
 _HEALTH = "/v1/health"
+_TIERS = "/v1/tiers"
 _MIDDLE_JSON_MEMBER = "middle_json.json"
 # Client errors that are load, not the request, so a later retry can succeed.
 _RETRIED_STATUSES = frozenset({408, 429})
@@ -338,14 +342,19 @@ class MinerUClient:
                 async with asyncio.timeout(_DOWNLOAD_TIMEOUT_S):
                     return await self._download(attempt, result_url)
             except (TimeoutError, httpx2.HTTPError) as exc:
+                deadline_reached = asyncio.get_running_loop().time() >= deadline
                 await self._cancel(attempt)
-                # The wait and an HTTP timeout after the task exists are one outcome.
-                # A timeout with no task is a transport failure. Time queued counts.
-                # A file that never started was not judged, so it is retried. One that
-                # ran out of time would run out again. A finished parse whose download
-                # was slow can succeed on a retry.
+                # The wait and an HTTP timeout at the parse deadline are one outcome.
+                # A per-request ConnectTimeout/ReadTimeout while time remains on the
+                # wait (for example when mineru-api restarts or drops a connection) is
+                # a retryable transport failure, not a parse timeout. A file that never
+                # started was not judged, so it is retried. One that ran out of time
+                # would run out again. A finished parse whose download was slow can
+                # succeed on a retry.
                 if isinstance(exc, TimeoutError) or (
-                    isinstance(exc, httpx2.TimeoutException) and attempt.task_id is not None
+                    isinstance(exc, httpx2.TimeoutException)
+                    and attempt.task_id is not None
+                    and (attempt.file_status == "completed" or deadline_reached)
                 ):
                     if attempt.file_status in _NOT_STARTED:
                         raise MinerUError(
@@ -497,7 +506,7 @@ class MinerUClient:
             return
         try:
             response = await self._http.post(
-                f"{_task_path(attempt.task_id)}/cancel", timeout=_CANCEL_TIMEOUT_S
+                f"{_task_path(attempt.task_id)}/cancel", timeout=_QUICK_CALL_TIMEOUT_S
             )
         except httpx2.HTTPError as exc:
             LOGGER.warning("mineru-api task cancel failed", extra={"error": type(exc).__name__})
@@ -513,9 +522,39 @@ class MinerUClient:
     async def ping(base_url: str) -> bool:
         """True when ``GET /v1/health`` answers 200."""
         async with httpx2.AsyncClient(
-            base_url=base_url, timeout=_CANCEL_TIMEOUT_S, trust_env=False
+            base_url=base_url, timeout=_QUICK_CALL_TIMEOUT_S, trust_env=False
         ) as http:
             try:
                 return (await http.get(_HEALTH)).status_code == 200
             except httpx2.HTTPError:
                 return False
+
+    @staticmethod
+    async def served_tiers(base_url: str) -> tuple[MinerUTier, ...]:
+        """Tiers ``GET /v1/tiers`` says this mineru-api instance can serve, in canonical order."""
+        async with httpx2.AsyncClient(
+            base_url=base_url, timeout=_QUICK_CALL_TIMEOUT_S, trust_env=False
+        ) as http:
+            try:
+                response = await http.get(_TIERS)
+            except httpx2.HTTPError as exc:
+                raise MinerUError("mineru-api tiers are unreachable") from exc
+            if not response.is_success:
+                raise MinerUError(f"mineru-api tiers returned {response.status_code}")
+            try:
+                payload = response.json()
+            except json.JSONDecodeError as exc:
+                raise MinerUError("mineru-api tiers returned invalid JSON") from exc
+        if not isinstance(payload, dict):
+            raise MinerUError("mineru-api tiers returned an unexpected shape")
+        entries = payload.get("data")
+        if not isinstance(entries, list):
+            raise MinerUError("mineru-api tiers returned an unexpected shape")
+        served: set[MinerUTier] = set()
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            tier_id = item.get("id")
+            if isinstance(tier_id, str) and tier_id in MINERU_TIERS:
+                served.add(tier_id)
+        return tuple(tier for tier in MINERU_TIERS if tier in served)

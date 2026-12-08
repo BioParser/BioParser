@@ -1,21 +1,41 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApiError, getReadiness, type JobList, type JobStatus, listJobs } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
-import { JOB_STATUS_LABELS } from "../jobStatus";
+import {
+  isFinished,
+  JOB_STATUS_LABELS,
+  jobStatusLabel,
+  WAITING_LABEL,
+  waitingFor,
+} from "../jobStatus";
+import { formatDuration, isoDuration, jobTimes } from "../jobTiming";
 import type { DeletedJobState } from "./JobDetailPage";
 
 const INTERVAL = 5000;
 const IDLE_INTERVAL = 30000;
 const PAGE_SIZE = 10;
-const STATUSES: JobStatus[] = ["queued", "parsing", "parsed", "extracting", "done", "failed"];
+const STATUSES: JobStatus[] = [
+  "queued",
+  "parsing",
+  "parsed",
+  "extracting",
+  "done",
+  "failed",
+  "cancelled",
+];
+// Not a stored status. The dashboard asks for every job and keeps the waiting ones.
+const WAITING = "waiting";
 
 function Progress({ job }: { job: JobList[number] }) {
   const parseCompleted =
     job.status === "parsed" ||
     job.status === "extracting" ||
     (job.status === "failed" &&
-      (job.failed_stage === "parsed" || job.failed_stage === "extracting"));
+      (job.failed_stage === "parsed" || job.failed_stage === "extracting")) ||
+    (job.status === "cancelled" &&
+      (job.cancelled_stage === "parsed" || job.cancelled_stage === "extracting"));
   // Two steps: a done job has both complete, and the status beside them says Done.
   const completed = job.status === "done" ? 2 : parseCompleted ? 1 : 0;
   const active = job.status === "parsing" ? 0 : job.status === "extracting" ? 1 : -1;
@@ -45,26 +65,33 @@ function Progress({ job }: { job: JobList[number] }) {
   );
 }
 
+// From upload to result, for a done job. The job's page times the other statuses.
+function TotalTime({ job }: { job: JobList[number] }) {
+  const total = job.status === "done" ? jobTimes(job, Date.now()).total : null;
+  if (total === null) return <>—</>;
+  return <time dateTime={isoDuration(total)}>{formatDuration(total)}</time>;
+}
+
 export function DashboardPage() {
   const [params, setParams] = useSearchParams();
   // Set by the job page after a delete.
   const deletedJob = (useLocation().state as Partial<DeletedJobState> | null)?.deletedJob;
   const status = params.get("status") ?? "";
-  const invalidStatus = status !== "" && !STATUSES.includes(status as JobStatus);
+  const waitingOnly = status === WAITING;
+  const apiStatus = waitingOnly ? "" : status;
+  const invalidStatus = apiStatus !== "" && !STATUSES.includes(apiStatus as JobStatus);
   const parser = params.get("parser") ?? "";
   const requestedPage = Number(params.get("page") ?? 1);
   const jobs = useQuery({
-    queryKey: ["jobs", status, parser],
-    queryFn: ({ signal }) => listJobs(status, parser, signal),
+    queryKey: ["jobs", apiStatus, parser],
+    queryFn: ({ signal }) => listJobs(apiStatus, parser, signal),
     enabled: !invalidStatus,
     retry: false,
     refetchOnWindowFocus: false,
     refetchInterval: (query) => {
       if (invalidStatus) return false;
       if (query.state.error) return shouldRetry(0, query.state.error) ? INTERVAL : false;
-      return query.state.data?.some((job) => job.status !== "done" && job.status !== "failed")
-        ? INTERVAL
-        : IDLE_INTERVAL;
+      return query.state.data?.some((job) => !isFinished(job.status)) ? INTERVAL : IDLE_INTERVAL;
     },
   });
   const readiness = useQuery({
@@ -74,7 +101,17 @@ export function DashboardPage() {
     refetchOnWindowFocus: false,
     refetchInterval: INTERVAL,
   });
-  const items = jobs.data ?? [];
+  const all = jobs.data ?? [];
+  const legacyParserOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const job of all) {
+      if (job.parser && job.parser !== "mineru") {
+        names.add(job.parser);
+      }
+    }
+    return [...names].sort();
+  }, [all]);
+  const items = waitingOnly ? all.filter((job) => waitingFor(job) !== null) : all;
   const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const page = Math.min(
     pageCount,
@@ -127,6 +164,7 @@ export function DashboardPage() {
               Status
               <select value={status} onChange={(event) => filter("status", event.target.value)}>
                 <option value="">All statuses</option>
+                <option value={WAITING}>{WAITING_LABEL}</option>
                 {invalidStatus && <option value={status}>{status}</option>}
                 {STATUSES.map((value) => (
                   <option key={value} value={value}>
@@ -139,9 +177,13 @@ export function DashboardPage() {
               Parser
               <select value={parser} onChange={(event) => filter("parser", event.target.value)}>
                 <option value="">All parsers</option>
-                <option value="default">Default</option>
                 <option value="mineru">MinerU</option>
-                {parser && !["default", "mineru"].includes(parser) && (
+                {legacyParserOptions.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+                {parser && parser !== "mineru" && !legacyParserOptions.includes(parser) && (
                   <option value={parser}>{parser}</option>
                 )}
               </select>
@@ -179,13 +221,19 @@ export function DashboardPage() {
                   <caption>Jobs, newest first</caption>
                   <thead>
                     <tr>
-                      {["File", "Status", "Progress", "Parser", "Extractor", "Created"].map(
-                        (heading) => (
-                          <th key={heading} scope="col">
-                            {heading}
-                          </th>
-                        ),
-                      )}
+                      {[
+                        "File",
+                        "Status",
+                        "Progress",
+                        "Parser",
+                        "Extractor",
+                        "Created",
+                        "Total time",
+                      ].map((heading) => (
+                        <th key={heading} scope="col">
+                          {heading}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
@@ -193,13 +241,19 @@ export function DashboardPage() {
                       <tr key={job.job_id}>
                         <td>
                           <Link to={`/jobs/${encodeURIComponent(job.job_id)}`}>
-                            {job.display_name ?? "Unnamed file"}
+                            {job.title || job.display_name || "Unnamed PDF"}
                           </Link>
+                          {job.title && job.display_name && (
+                            <small className="document-filename">{job.display_name}</small>
+                          )}
                         </td>
                         <td>
-                          {/* The error code is on the job's page, with what it means. */}
-                          <span className={`job-status status-badge status-${job.status}`}>
-                            {JOB_STATUS_LABELS[job.status]}
+                          {/* The error code is on the job's page, with what it means. So
+                              are the service a waiting job waits for and since when. */}
+                          <span
+                            className={`job-status status-badge status-${waitingFor(job) ? "waiting" : job.status}`}
+                          >
+                            {jobStatusLabel(job)}
                           </span>
                         </td>
                         <td>
@@ -211,6 +265,9 @@ export function DashboardPage() {
                           <time dateTime={job.created_at}>
                             {new Date(job.created_at).toLocaleString()}
                           </time>
+                        </td>
+                        <td>
+                          <TotalTime job={job} />
                         </td>
                       </tr>
                     ))}

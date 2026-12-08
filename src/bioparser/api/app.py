@@ -8,10 +8,10 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -61,27 +61,34 @@ from .errors import (
     EMPTY_FILE,
     INVALID_CHECKSUM,
     INVALID_CONTENT_LENGTH,
+    INVALID_ETS_EDIT,
     INVALID_JOB_ID,
     INVALID_PDF,
+    JOB_ALREADY_FINISHED,
     JOB_NOT_FINISHED,
     JOB_NOT_FOUND,
     JOB_STATE_UNREADABLE,
     MISSING_FILE,
     QUEUE_UNAVAILABLE,
     STORAGE_UNAVAILABLE,
+    TITLE_TOO_LONG,
     UNAUTHORIZED,
     UNSUPPORTED_CONTENT_TYPE,
     error_response,
     http_error,
 )
 from .job_responses import (
+    cancelled_body,
+    cancelled_body_full,
     job_body,
     job_body_full,
     job_ets_rows,
+    update_job_ets_rows,
 )
 from .middleware import TypedRequestBodyLimitMiddleware
 from .schema import (
     AcceptedJobResponse,
+    CancelJobResponse,
     CreateJobRequest,
     DocumentMetadataResponse,
     EtsRowsResponse,
@@ -89,6 +96,8 @@ from .schema import (
     JobStatusResponse,
     ReadinessResponse,
     ReadinessUnavailableResponse,
+    UpdateDocumentRequest,
+    UpdateEtsRowsRequest,
     UploadLimitsResponse,
 )
 from .ui import add_ui_routes
@@ -98,6 +107,7 @@ from .uploads import (
     read_upload,
     require_file,
     sanitize_display_name,
+    sanitize_title,
     validate_content_length,
     validate_content_type,
     validate_pdf_content,
@@ -234,7 +244,7 @@ async def _store_pdf(
 
 
 async def _insert_document(
-    connection: AsyncConnection, stored: StoredPdf
+    connection: AsyncConnection, stored: StoredPdf, title: str | None = None
 ) -> tuple[DocumentRecord, bool]:
     """Insert the document for a stored PDF, or return the row that checksum already has."""
     return await document_queries.create(
@@ -242,6 +252,7 @@ async def _insert_document(
         checksum=stored.checksum,
         display_name=stored.display_name,
         size_bytes=stored.size_bytes,
+        title=title,
     )
 
 
@@ -293,10 +304,11 @@ def _document_response(doc: DocumentRecord) -> DocumentMetadataResponse:
         display_name=doc.display_name,
         upload_time=doc.created_at,
         size_bytes=doc.size_bytes,
+        title=doc.title,
     )
 
 
-async def _read_job(request: Request, job_id: UUID) -> tuple[JobState, str | None]:
+async def _read_job(request: Request, job_id: UUID) -> tuple[JobState, str | None, str | None]:
     """The stored job joined to its document name, or the route's 404, 500 or 503."""
     try:
         async with database.transaction() as connection:
@@ -318,8 +330,8 @@ _INTERNAL_NOTE = (
     "For the BioParser UI. The body is the artifact as stored; its shape follows its "
     "`schema_version` and can change."
 )
-# A job's artifact never changes: its path holds the checksum of the input and the
-# producer's version, storage cannot replace it, and the job keeps the same ref.
+# A job's parser and extraction artifacts never change: each path holds the checksum of the
+# input and the producer's version, workers store them write-once, and the job keeps the same ref.
 _IMMUTABLE = "private, max-age=31536000, immutable"
 
 
@@ -367,18 +379,23 @@ async def _stored_artifact(request: Request, job: JobState, ref: str | None, kin
         401: error_response(UNAUTHORIZED),
         413: error_response(CONTENT_TOO_LARGE),
         415: error_response(UNSUPPORTED_CONTENT_TYPE),
+        422: error_response(TITLE_TOO_LONG),
         500: error_response(JOB_STATE_UNREADABLE),
         503: error_response(STORAGE_UNAVAILABLE, DATABASE_UNAVAILABLE, QUEUE_UNAVAILABLE),
     },
 )
 async def upload_document_and_submit_job(
-    request: Request, file: UploadFile | None = None
+    request: Request,
+    file: UploadFile | None = None,
+    title: Annotated[str | None, Form()] = None,
 ) -> AcceptedJobResponse:
     """Store the PDF and queue a job.
 
     The document row and the job row are inserted in one transaction. A checksum
-    that already has a document keeps that row. The request does not parse or extract.
+    that already has a document keeps that row, except that a non-empty title
+    replaces the stored title. The request does not parse or extract.
     """
+    title = sanitize_title(title)
     file, pdf_bytes = await _validated_upload(request, file)
     job_id = uuid.uuid4()
     stored = await _store_pdf(
@@ -403,7 +420,7 @@ async def upload_document_and_submit_job(
     # pooled connection. A failed enqueue marks that job failed afterwards.
     try:
         async with database.transaction() as connection:
-            await _insert_document(connection, stored)
+            await _insert_document(connection, stored, title=title)
             job_state = await job_queries.create(connection, job_state)
     except DatabaseError as exc:
         LOGGER.error("extraction insert failed", extra=fields | error_fields(exc))
@@ -430,6 +447,7 @@ async def upload_document_and_submit_job(
         401: error_response(UNAUTHORIZED),
         413: error_response(CONTENT_TOO_LARGE),
         415: error_response(UNSUPPORTED_CONTENT_TYPE),
+        422: error_response(TITLE_TOO_LONG),
         503: error_response(STORAGE_UNAVAILABLE, DATABASE_UNAVAILABLE),
     },
 )
@@ -437,13 +455,15 @@ async def upload_document(
     request: Request,
     response: Response,
     file: UploadFile | None = None,
+    title: Annotated[str | None, Form()] = None,
 ) -> DocumentMetadataResponse:
+    title = sanitize_title(title)
     file, pdf_bytes = await _validated_upload(request, file)
     stored = await _store_pdf(request.app.state.artifact_storage, file, pdf_bytes)
 
     try:
         async with database.transaction() as connection:
-            doc, is_new = await _insert_document(connection, stored)
+            doc, is_new = await _insert_document(connection, stored, title=title)
     except DatabaseError as exc:
         LOGGER.error(
             "document insert failed",
@@ -493,6 +513,35 @@ async def get_document(request: Request, checksum: str) -> DocumentMetadataRespo
     except DatabaseError as exc:
         LOGGER.error(
             "document query failed",
+            extra={"document_id": valid_checksum, **error_fields(exc)},
+        )
+        raise http_error(503, DATABASE_UNAVAILABLE) from exc
+    if doc is None:
+        raise http_error(404, DOCUMENT_NOT_FOUND)
+    return _document_response(doc)
+
+
+@app.patch(
+    "/api/documents/{checksum}",
+    dependencies=[Depends(require_api_key)],
+    response_model=DocumentMetadataResponse,
+    responses={
+        401: error_response(UNAUTHORIZED),
+        404: error_response(DOCUMENT_NOT_FOUND),
+        422: error_response(INVALID_CHECKSUM, TITLE_TOO_LONG),
+        503: error_response(DATABASE_UNAVAILABLE),
+    },
+)
+async def update_document(checksum: str, body: UpdateDocumentRequest) -> DocumentMetadataResponse:
+    """Set or clear a PDF's title for every job of that document."""
+    valid_checksum = _validate_checksum(checksum)
+    title = sanitize_title(body.title)
+    try:
+        async with database.transaction() as connection:
+            doc = await document_queries.update_title(connection, valid_checksum, title)
+    except DatabaseError as exc:
+        LOGGER.error(
+            "document update failed",
             extra={"document_id": valid_checksum, **error_fields(exc)},
         )
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
@@ -665,8 +714,8 @@ async def list_document_jobs(
         raise http_error(404, DOCUMENT_NOT_FOUND)
 
     if detail == "full":
-        return [job_body_full(state, name) for state, name in jobs]
-    return [job_body(state) for state, _name in jobs]
+        return [job_body_full(state, name, title) for state, name, title in jobs]
+    return [job_body(state) for state, _name, _title in jobs]
 
 
 @app.get(
@@ -700,8 +749,8 @@ async def list_jobs(
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
 
     if detail == "full":
-        return [job_body_full(state, name) for state, name in jobs]
-    return [job_body(state) for state, _name in jobs]
+        return [job_body_full(state, name, title) for state, name, title in jobs]
+    return [job_body(state) for state, _name, _title in jobs]
 
 
 @app.get(
@@ -722,17 +771,22 @@ async def job_status(
 ) -> JobStatusResponse:
     """The job.
 
-    `queued`, `parsing`, `parsed`, and `extracting` are `job_id` and `status`. `failed`
-    adds `error` and `failed_stage`, the status the job had when it failed. `done` is
-    `job_id` and `status`. The ETS rows are `GET /api/jobs/{job_id}/ets`. This route
-    does not read the extraction artifact.
+    `queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,
+    `waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while
+    the stage's service cannot take the job, and `waiting_since` is when that wait began.
+    Both are null otherwise. `failed` is `job_id`, `status`, `error`, and
+    `failed_stage`, the status the job had when it failed. `cancelled` is `job_id`,
+    `status`, and `cancelled_stage`, the status the job had when it was cancelled. The
+    ETS rows are `GET /api/jobs/{job_id}/ets`. This route does not read the extraction
+    artifact.
 
-    `?detail=full` adds the stored record: `created_at`, `display_name`, `parser`,
-    `extractor`, and `document_checksum`.
+    `?detail=full` adds the stored record: `created_at`, `display_name`, `title`, `parser`,
+    `extractor`, `document_checksum`, and the stage times `parsing_started_at`,
+    `parsed_at`, `extracting_started_at`, and `finished_at`.
     """
-    state, display_name = await _read_job(request, _parse_job_id(job_id))
+    state, display_name, title = await _read_job(request, _parse_job_id(job_id))
     if detail == "full":
-        return job_body_full(state, display_name)
+        return job_body_full(state, display_name, title)
     return job_body(state)
 
 
@@ -751,7 +805,7 @@ async def job_status(
     },
 )
 async def delete_job(request: Request, job_id: str) -> Response:
-    """Delete a `done` or `failed` job.
+    """Delete a `done`, `failed` or `cancelled` job.
 
     The job leaves the job lists and its reads are `404`. It is a soft delete: the
     row is marked deleted and stays in the database. The document, its PDF and the
@@ -773,6 +827,54 @@ async def delete_job(request: Request, job_id: str) -> Response:
     return Response(status_code=204)
 
 
+@app.post(
+    "/api/jobs/{job_id}/cancel",
+    dependencies=[Depends(require_api_key)],
+    response_model=CancelJobResponse,
+    responses={
+        401: error_response(UNAUTHORIZED),
+        404: error_response(JOB_NOT_FOUND),
+        409: error_response(JOB_ALREADY_FINISHED),
+        422: error_response(INVALID_JOB_ID),
+        500: error_response(JOB_STATE_UNREADABLE),
+        503: error_response(DATABASE_UNAVAILABLE),
+    },
+)
+async def cancel_job(
+    request: Request,
+    job_id: str,
+    detail: Literal["ets", "full"] = "ets",
+) -> CancelJobResponse:
+    """Cancel a job that is `queued`, `parsing`, `parsed` or `extracting`.
+
+    The job becomes `cancelled`, a final status. The body is the job as
+    `GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the
+    status the job had when it was cancelled. The stored record does not change apart
+    from `finished_at`, so a client can apply these fields to the job it already has.
+    `?detail=full` adds the stored record, as on the reads. The check and the write are one statement, so a job
+    that finishes at the same moment keeps its result and the cancel is `409`. Work
+    that is already running is not stopped: its result is not recorded. A parser
+    artifact stored before or after the cancel stays and can be reused.
+    """
+    parsed_job_id = _parse_job_id(job_id)
+    fields = {"job_id": str(parsed_job_id)}
+    try:
+        async with database.transaction() as connection:
+            outcome = await job_queries.cancel_unfinished(connection, parsed_job_id)
+    except DatabaseError as exc:
+        LOGGER.warning("job cancel failed", extra=fields | error_fields(exc))
+        raise http_error(503, DATABASE_UNAVAILABLE) from exc
+    if outcome == "missing":
+        raise http_error(404, JOB_NOT_FOUND)
+    if outcome == "finished":
+        raise http_error(409, JOB_ALREADY_FINISHED)
+    LOGGER.info("job cancelled", extra=fields)
+    state, display_name, title = await _read_job(request, parsed_job_id)
+    if detail == "full":
+        return cancelled_body_full(state, display_name, title)
+    return cancelled_body(state)
+
+
 @app.get(
     "/api/jobs/{job_id}/ets",
     dependencies=[Depends(require_api_key)],
@@ -786,15 +888,43 @@ async def delete_job(request: Request, job_id: str) -> Response:
         503: error_response(DATABASE_UNAVAILABLE, STORAGE_UNAVAILABLE),
     },
 )
-async def job_ets(request: Request, job_id: str) -> EtsRowsResponse:
-    """The ETS rows for a done job, in observation order.
+async def job_ets(request: Request, response: Response, job_id: str) -> EtsRowsResponse:
+    """The ETS rows for a done job, in observation order, including any saved curator edits.
 
     A job that is not done has no rows yet.
     """
-    state, _display_name = await _read_job(request, _parse_job_id(job_id))
+    state, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
+    response.headers["Cache-Control"] = "no-store"
     return await job_ets_rows(request, state)
+
+
+@app.patch(
+    "/api/jobs/{job_id}/ets",
+    dependencies=[Depends(require_api_key)],
+    response_model=EtsRowsResponse,
+    responses={
+        401: error_response(UNAUTHORIZED),
+        404: error_response(JOB_NOT_FOUND),
+        409: error_response(ARTIFACT_NOT_AVAILABLE),
+        422: error_response(INVALID_JOB_ID, INVALID_ETS_EDIT),
+        500: error_response(JOB_STATE_UNREADABLE, ARTIFACT_INVALID),
+        503: error_response(DATABASE_UNAVAILABLE, STORAGE_UNAVAILABLE),
+    },
+)
+async def patch_job_ets(
+    request: Request,
+    response: Response,
+    job_id: str,
+    body: UpdateEtsRowsRequest,
+) -> EtsRowsResponse:
+    """Persist curator edits to one or more ETS rows of a done job and return the updated rows."""
+    state, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
+    if state.status != "done":
+        raise http_error(409, ARTIFACT_NOT_AVAILABLE)
+    response.headers["Cache-Control"] = "no-store"
+    return await update_job_ets_rows(request, state, body)
 
 
 @app.get(
@@ -809,7 +939,7 @@ async def job_ets(request: Request, job_id: str) -> EtsRowsResponse:
 )
 async def job_parser_artifact(request: Request, job_id: str) -> Response:
     """The parser artifact of a job, from `parsed` on (also for a job that failed later)."""
-    job, _display_name = await _read_job(request, _parse_job_id(job_id))
+    job, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
     return await _stored_artifact(request, job, job.parse_result_ref, "parser")
 
 
@@ -825,7 +955,7 @@ async def job_parser_artifact(request: Request, job_id: str) -> Response:
 )
 async def job_extraction_artifact(request: Request, job_id: str) -> Response:
     """The extraction artifact of a `done` job."""
-    job, _display_name = await _read_job(request, _parse_job_id(job_id))
+    job, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
     return await _stored_artifact(request, job, job.extract_result_ref, "extraction")
 
 

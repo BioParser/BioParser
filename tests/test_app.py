@@ -18,6 +18,7 @@ from bioparser.api.app import app as api_app
 from bioparser.api.errors import ErrorResponse
 from bioparser.api.middleware import TypedRequestBodyLimitMiddleware
 from bioparser.api.schema import (
+    CancelledJobFullResponse,
     EtsRowsResponse,
     JobFullResponse,
     JobStatusResponse,
@@ -53,7 +54,7 @@ JOB_STATUS_ADAPTER: TypeAdapter[JobStatusResponse] = TypeAdapter(JobStatusRespon
 JOB_LIST_ADAPTER: TypeAdapter[list[JobStatusResponse]] = TypeAdapter(list[JobStatusResponse])
 DOCUMENT_CHECKSUM = "a" * 64
 PDF_REF = f"pdf/{DOCUMENT_CHECKSUM}"
-PARSE_REF = f"{PDF_REF}/parsed/default/1"
+PARSE_REF = f"{PDF_REF}/parsed/mineru/8/standard/1"
 EXTRACT_REF = f"{PARSE_REF}/extracted/default/1"
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 # What each status needs on a stored job besides its id: refs and error
@@ -68,6 +69,7 @@ _STATUS_FIELDS: dict[JobStatus, dict[str, Any]] = {
         "error_code": "extraction_failed",
         "failed_stage": "extracting",
     },
+    "cancelled": {"parse_result_ref": PARSE_REF, "cancelled_stage": "parsed"},
 }
 
 
@@ -75,7 +77,7 @@ def _job(status: JobStatus, **fields: Any) -> JobState:
     """A valid stored job in [status]. [fields] replace the defaults for that status."""
     values = {
         "job_id": uuid4(),
-        "parser": "default",
+        "parser": "mineru",
         "extractor": "default",
         "status": status,
         "document_checksum": DOCUMENT_CHECKSUM,
@@ -85,8 +87,14 @@ def _job(status: JobStatus, **fields: Any) -> JobState:
 
 
 def _job_json(state: JobState, **extra: Any) -> dict[str, Any]:
-    """The default public body: the id and the status, plus anything that status adds."""
-    return {"job_id": str(state.job_id), "status": state.status} | extra
+    """The default public body: the id and the status, plus anything that status adds.
+
+    A job that has not failed or been cancelled also carries its wait, which is empty here.
+    """
+    body: dict[str, Any] = {"job_id": str(state.job_id), "status": state.status}
+    if state.status not in ("failed", "cancelled"):
+        body |= {"waiting_for": None, "waiting_since": None}
+    return body | extra
 
 
 def test_submit_and_retrieve_job(
@@ -119,7 +127,7 @@ def test_submit_and_retrieve_job(
 
     assert response.status_code == 200
     JOB_STATUS_ADAPTER.validate_python(response.json())
-    assert response.json() == record
+    assert response.json() == record | {"waiting_for": None, "waiting_since": None}
 
     full = client.get(f"/api/jobs/{record['job_id']}?detail=full")
     assert full.status_code == 200
@@ -337,6 +345,8 @@ def test_job_status_openapi_schema() -> None:
         {"$ref": "#/components/schemas/JobFullResponse"},
         {"$ref": "#/components/schemas/FailedJobResponse"},
         {"$ref": "#/components/schemas/FailedJobFullResponse"},
+        {"$ref": "#/components/schemas/CancelledJobResponse"},
+        {"$ref": "#/components/schemas/CancelledJobFullResponse"},
     ]
 
     assert response_schema["anyOf"] == job_shapes
@@ -438,6 +448,71 @@ def test_running_job_status(
     assert response.json() == _job_json(state)
 
 
+@pytest.mark.parametrize(("status", "waiting_for"), [("queued", "parser"), ("parsed", "extractor")])
+def test_a_waiting_job_says_what_it_waits_for_and_since_when(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+    status: JobStatus,
+    waiting_for: str,
+) -> None:
+    jobs = stub_api_adapters[1]
+    since = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+    state = _job(status, waiting_for=waiting_for, waiting_since=since)
+    jobs.states[str(state.job_id)] = state
+
+    plain = client.get(f"/api/jobs/{state.job_id}")
+    full = client.get(f"/api/jobs/{state.job_id}?detail=full")
+    listed = client.get("/api/jobs?detail=full")
+
+    expected = {"waiting_for": waiting_for, "waiting_since": "2026-11-21T08:49:00Z"}
+    assert plain.status_code == 200
+    JOB_STATUS_ADAPTER.validate_python(plain.json())
+    assert plain.json() == _job_json(state, **expected)
+    assert full.status_code == 200
+    assert JobFullResponse.model_validate(full.json()).waiting_since == since
+    assert {key: full.json()[key] for key in expected} == expected
+    assert {key: listed.json()[0][key] for key in expected} == expected
+
+
+_STAGE_TIMES = ("parsing_started_at", "parsed_at", "extracting_started_at", "finished_at")
+
+
+def test_a_full_job_carries_its_stage_times(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    """The full body has the stage times. The short body stays the id and the status."""
+    jobs = stub_api_adapters[1]
+    done = _job(
+        "done",
+        parsing_started_at=datetime(2026, 1, 1, 0, 1, tzinfo=UTC),
+        parsed_at=datetime(2026, 1, 1, 0, 3, tzinfo=UTC),
+        extracting_started_at=datetime(2026, 1, 1, 0, 4, tzinfo=UTC),
+        finished_at=datetime(2026, 1, 1, 0, 9, 30, tzinfo=UTC),
+    )
+    failed = _job("failed", finished_at=datetime(2026, 1, 1, 0, 2, tzinfo=UTC))
+    queued = _job("queued")
+    for state in (done, failed, queued):
+        jobs.states[str(state.job_id)] = state
+
+    full = client.get(f"/api/jobs/{done.job_id}?detail=full")
+    assert full.status_code == 200
+    assert {key: full.json()[key] for key in _STAGE_TIMES} == {
+        "parsing_started_at": "2026-01-01T00:01:00Z",
+        "parsed_at": "2026-01-01T00:03:00Z",
+        "extracting_started_at": "2026-01-01T00:04:00Z",
+        "finished_at": "2026-01-01T00:09:30Z",
+    }
+    assert client.get(f"/api/jobs/{done.job_id}").json() == _job_json(done)
+
+    failed_body = client.get(f"/api/jobs/{failed.job_id}?detail=full").json()
+    assert failed_body["finished_at"] == "2026-01-01T00:02:00Z"
+    assert failed_body["parsed_at"] is None
+
+    listed = {job["job_id"]: job for job in client.get("/api/jobs?detail=full").json()}
+    assert all(listed[str(queued.job_id)][key] is None for key in _STAGE_TIMES)
+
+
 def test_succeeded_job_status(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
@@ -483,8 +558,8 @@ def test_a_done_job_returns_its_ets_rows(
     jobs.states[str(state.job_id)] = state
     artifact = _body_mass_artifact()
     _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
-    references = state.document_checksum
-    expected = to_ets(artifact, references=references)
+    bibliographic_citation = state.document_checksum
+    expected = to_ets(artifact, bibliographic_citation=bibliographic_citation)
 
     status = client.get(f"/api/jobs/{state.job_id}")
 
@@ -496,13 +571,44 @@ def test_a_done_job_returns_its_ets_rows(
 
     assert response.status_code == 200
     body = EtsRowsResponse.model_validate(response.json())
+    assert body.bibliographicCitation == bibliographic_citation
+    assert body.author == "BioParser"
     assert body.rows == expected.rows
+    assert body.rows[0].references is None
     assert response.json()["rows"][0]["verbatimTraitName"] == "M. musculus"
     assert response.json()["rows"][0]["traitName"] is None
     assert "drops" not in response.json()
     assert "artifact.retrieve" in events
     assert state.extract_result_ref is not None
     assert state.extract_result_ref not in response.text
+
+
+def test_a_done_job_returns_row_references_for_cited_sources_only(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    original = _body_mass_artifact().observations[0]
+    cited = original.model_copy(
+        update={
+            "references": Citation(
+                text="Smith 2020", evidence=[TextRange(block_id="b0", start=0, end=10)]
+            )
+        }
+    )
+    artifact = _body_mass_artifact().model_copy(update={"observations": [original, cited]})
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+
+    response = client.get(f"/api/jobs/{state.job_id}/ets")
+
+    assert response.status_code == 200
+    body = EtsRowsResponse.model_validate(response.json())
+    assert body.bibliographicCitation == state.document_checksum
+    assert body.author == "BioParser"
+    assert body.rows[0].references is None
+    assert body.rows[1].references == "Smith 2020"
 
 
 def test_a_done_job_record_has_no_rows(
@@ -520,17 +626,19 @@ def test_a_done_job_record_has_no_rows(
     )
     artifact = _body_mass_artifact().model_copy(update={"observations": [first, second]})
     _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
-    references = state.document_checksum
-    expected = to_ets(artifact, references=references)
+    bibliographic_citation = state.document_checksum
+    expected = to_ets(artifact, bibliographic_citation=bibliographic_citation)
 
     response = client.get(f"/api/jobs/{state.job_id}?detail=full")
 
     assert response.status_code == 200
     body = JobFullResponse.model_validate(response.json())
-    assert body.document_checksum == references
+    assert body.document_checksum == state.document_checksum
     assert "rows" not in response.json()
     rows = client.get(f"/api/jobs/{state.job_id}/ets")
     assert rows.status_code == 200
+    assert rows.json()["bibliographicCitation"] == expected.bibliographicCitation
+    assert rows.json()["author"] == expected.author
     assert [row["measurementID"] for row in rows.json()["rows"]] == ["1", "2"]
     assert rows.json()["rows"] == [row.model_dump(by_alias=True) for row in expected.rows]
 
@@ -688,13 +796,17 @@ def test_a_finished_stage_names_no_storage_path(
 
 # --- deleting a job -------------------------------------------------------------
 
-FINISHED_STATUSES: list[JobStatus] = ["done", "failed"]
+FINISHED_STATUSES: list[JobStatus] = ["done", "failed", "cancelled"]
 ACTIVE_STATUSES: list[JobStatus] = ["queued", "parsing", "parsed", "extracting"]
 
 
 def _add_document(jobs: StubJobs) -> None:
     jobs.documents[DOCUMENT_CHECKSUM] = DocumentRecord(
-        checksum=DOCUMENT_CHECKSUM, display_name="paper.pdf", size_bytes=10, created_at=CREATED_AT
+        checksum=DOCUMENT_CHECKSUM,
+        display_name="paper.pdf",
+        title=None,
+        size_bytes=10,
+        created_at=CREATED_AT,
     )
 
 
@@ -832,15 +944,183 @@ def test_the_delete_route_is_documented() -> None:
     assert set(examples) == {"job_not_finished"}
 
 
+# --- cancelling a job -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_an_unfinished_job_is_cancelled_and_returned_short(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+    status: JobStatus,
+) -> None:
+    jobs = stub_api_adapters[1]
+    _add_document(jobs)
+    state = _job(status)
+    jobs.states[str(state.job_id)] = state
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "job_id": str(state.job_id),
+        "status": "cancelled",
+        "cancelled_stage": status,
+    }
+    assert response.json() == client.get(f"/api/jobs/{state.job_id}").json()
+    stored = jobs.states[str(state.job_id)]
+    assert stored.status == "cancelled"
+    assert stored.parse_result_ref == state.parse_result_ref
+
+
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_an_unfinished_job_is_cancelled_and_returned_in_full_for_detail_full(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+    status: JobStatus,
+) -> None:
+    jobs = stub_api_adapters[1]
+    _add_document(jobs)
+    state = _job(status)
+    jobs.states[str(state.job_id)] = state
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel?detail=full")
+
+    assert response.status_code == 200
+    body = CancelledJobFullResponse.model_validate(response.json())
+    assert body.status == "cancelled"
+    assert body.cancelled_stage == status
+    assert body.display_name == "paper.pdf"
+    assert response.json() == client.get(f"/api/jobs/{state.job_id}?detail=full").json()
+    assert jobs.states[str(state.job_id)].status == "cancelled"
+
+
+def test_cancel_refuses_an_unknown_detail(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    jobs = stub_api_adapters[1]
+    state = _job("queued")
+    jobs.states[str(state.job_id)] = state
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel?detail=record")
+
+    assert response.status_code == 422
+    assert jobs.states[str(state.job_id)] == state
+
+
+@pytest.mark.parametrize("status", FINISHED_STATUSES)
+def test_a_finished_job_is_not_cancelled(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+    status: JobStatus,
+) -> None:
+    jobs = stub_api_adapters[1]
+    state = _job(status)
+    jobs.states[str(state.job_id)] = state
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel")
+
+    assert response.status_code == 409
+    ErrorResponse.model_validate(response.json())
+    assert response.json()["detail"]["code"] == "job_already_finished"
+    assert jobs.states[str(state.job_id)] == state
+
+
+def test_cancelling_an_unknown_or_deleted_job_is_404(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    jobs = stub_api_adapters[1]
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    assert client.delete(f"/api/jobs/{state.job_id}").status_code == 204
+
+    assert client.post(f"/api/jobs/{state.job_id}/cancel").status_code == 404
+    assert client.post(f"/api/jobs/{uuid4()}/cancel").status_code == 404
+    assert client.post("/api/jobs/not-a-uuid/cancel").status_code == 422
+
+
+def test_cancel_returns_503_when_postgres_is_unavailable(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    jobs = stub_api_adapters[1]
+    state = _job("queued")
+    jobs.states[str(state.job_id)] = state
+    jobs.cancel_error = DatabaseError("Postgres query failed: OperationalError")
+
+    response = client.post(f"/api/jobs/{state.job_id}/cancel")
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "database_unavailable"
+    assert jobs.states[str(state.job_id)] == state
+
+
+def test_cancel_requires_an_api_key(
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    jobs = stub_api_adapters[1]
+    state = _job("queued")
+    jobs.states[str(state.job_id)] = state
+
+    response = TestClient(api_app).post(f"/api/jobs/{state.job_id}/cancel")
+
+    assert response.status_code == 401
+    assert jobs.states[str(state.job_id)].status == "queued"
+
+
+def test_a_cancelled_job_reads_and_filters_as_cancelled(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    jobs = stub_api_adapters[1]
+    cancelled = _job("cancelled")
+    other = _job("queued")
+    jobs.states[str(cancelled.job_id)] = cancelled
+    jobs.states[str(other.job_id)] = other
+
+    plain = client.get(f"/api/jobs/{cancelled.job_id}")
+    listed = client.get("/api/jobs?status=cancelled")
+
+    assert plain.status_code == 200
+    JOB_STATUS_ADAPTER.validate_python(plain.json())
+    assert plain.json() == _job_json(cancelled, cancelled_stage="parsed")
+    assert listed.status_code == 200
+    assert listed.json() == [_job_json(cancelled, cancelled_stage="parsed")]
+
+
+def test_the_cancel_route_is_documented() -> None:
+    operation = api_app.openapi()["paths"]["/api/jobs/{job_id}/cancel"]["post"]
+
+    assert set(operation["responses"]) == {"200", "401", "404", "409", "422", "500", "503"}
+    examples = operation["responses"]["409"]["content"]["application/json"]["examples"]
+    assert set(examples) == {"job_already_finished"}
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"] == [
+        {"$ref": "#/components/schemas/CancelledJobResponse"},
+        {"$ref": "#/components/schemas/CancelledJobFullResponse"},
+    ]
+    detail = next(p for p in operation["parameters"] if p["name"] == "detail")
+    assert detail["in"] == "query"
+    assert detail["schema"]["enum"] == ["ets", "full"]
+
+
 # --- job artifacts for the UI -------------------------------------------------
 
 EXTRACTION = ExtractionArtifact(extractor="default", extractor_version="1")
 # (route, stored ref, statuses that have it)
 ARTIFACT_ROUTES = [
-    ("parser", PARSE_REF, ["parsed", "extracting", "done", "failed"]),
+    ("parser", PARSE_REF, ["parsed", "extracting", "done", "failed", "cancelled"]),
     ("extraction", EXTRACT_REF, ["done"]),
 ]
-ALL_STATUSES: list[JobStatus] = ["queued", "parsing", "parsed", "extracting", "done", "failed"]
+ALL_STATUSES: list[JobStatus] = [
+    "queued",
+    "parsing",
+    "parsed",
+    "extracting",
+    "done",
+    "failed",
+    "cancelled",
+]
 
 
 def _store(storage: StubArtifactStorage, ref: str, payload: bytes) -> None:
@@ -1077,7 +1357,8 @@ def test_job_status_response_requires_an_aware_creation_time() -> None:
         "status": "queued",
         "created_at": "2026-01-01T00:00:00",
         "display_name": None,
-        "parser": "default",
+        "title": None,
+        "parser": "mineru",
         "extractor": "default",
         "document_checksum": DOCUMENT_CHECKSUM,
     }

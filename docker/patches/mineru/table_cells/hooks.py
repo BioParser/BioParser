@@ -1,0 +1,505 @@
+"""Keep measured table cell boxes through MinerU and DocVortex.
+
+Each table block gains ``bioparser_table_cells``: row, column, normalized box, and
+glyph lines. Applies after ``glyph_edges``, which must install ``bioparser_glyphs.py``
+first. The finished document stores tables in ``extensions.bioparser_tables``.
+
+Hooks are listed in the order the data moves: DocVortex native recovery, MinerU
+table analysis, then the finished document. Three routes reach the same matcher.
+See ``bioparser_tables`` for how they connect.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from patchkit.hooks import Feature, Hook
+from versions import DOCVORTEX_VERSION, MINERU_VERSION
+
+_MATERIAL = "docvortex/analyzers/native/pdf/table_materialization.py"
+_PIPELINE = "docvortex/analyzers/native/pdf/pipeline.py"
+_ANALYZERS = "docvortex/analyzers/pdf.py"
+_TAGGED = "docvortex/analyzers/native/pdf/tagged.py"
+_PAGES = "docvortex/postprocess/pages.py"
+_TABLES = "mineru/backend/analysis/pdf/tables.py"
+_WINDOW = "mineru/backend/analysis/pdf/window.py"
+_HYBRID = "mineru/model/runtime/hybrid.py"
+_GLYPHS = "bioparser_glyphs.py"
+# Private MinerU names the vision cell pass calls. A rename fails the image build.
+_VLM_HELPERS = (
+    "BlockType",
+    "_bbox_to_pixel_bbox",
+    "_has_non_empty_table_content",
+    "_normalize_visual_block_angle",
+    "_prepare_medium_table_ocr_results",
+    "_rotate_visual_block_image_to_upright",
+    "normalize_to_int_bbox",
+)
+
+# -- 1. DocVortex native recovery: cells on the HTML and through PDFTableResult ------
+
+
+MATERIAL_HOOKS = (
+    Hook(
+        _MATERIAL,
+        """    \"\"\"统一表格恢复和上下标物化，保留调用方接受或回退的决策权。\"\"\"
+    try:
+        result = recover_native_pdf_table(table_input)
+""",
+        """    \"\"\"统一表格恢复和上下标物化，保留调用方接受或回退的决策权。\"\"\"
+    bioparser_tables._bioparser_forget_native_cells()
+    try:
+        result = recover_native_pdf_table(table_input)
+""",
+    ),
+    Hook(
+        _MATERIAL,
+        """        preserve_font_styles=preserve_font_styles,
+    )
+    return content, result
+""",
+        """        preserve_font_styles=preserve_font_styles,
+    )
+    if content:
+        bioparser_tables._bioparser_remember_native_cells(content, result, table_input)
+    return content, result
+""",
+    ),
+    Hook(
+        _MATERIAL,
+        """        table_blocks.append(
+            {
+                "type": "table",
+                "bbox": body_bbox,
+                "angle": output_angle,
+                "content": content,
+            }
+        )
+""",
+        """        table_blocks.append(
+            {
+                "type": "table",
+                "bbox": body_bbox,
+                "angle": output_angle,
+                "content": content,
+                "bioparser_table_cells": bioparser_tables._bioparser_cells_matching(content),
+            }
+        )
+""",
+    ),
+)
+
+# -- 2. Analyzer output and tagged PDF tables --------------------------------------
+
+ANALYZER_HOOKS = (
+    Hook(
+        _PIPELINE,
+        """    if block.get("_protected_hard_break_before"):
+        output_block["_paragraph_boundary"] = True
+""",
+        """    saved_cells = block.get("bioparser_table_cells")
+    if isinstance(saved_cells, list) and saved_cells:
+        output_block["bioparser_table_cells"] = saved_cells
+    if block.get("_protected_hard_break_before"):
+        output_block["_paragraph_boundary"] = True
+""",
+    ),
+    Hook(
+        _ANALYZERS,
+        "    diagnostics: tuple[str, ...] = ()\n",
+        "    diagnostics: tuple[str, ...] = ()\n    bioparser_table_cells: tuple = ()\n",
+    ),
+    Hook(
+        _ANALYZERS,
+        """    html, recovered = result
+    return PDFTableResult(html, recovered.source, recovered.confidence, recovered.diagnostics)
+""",
+        """    html, recovered = result
+    cells = bioparser_tables._bioparser_cells_matching(html)
+    return PDFTableResult(html, recovered.source, recovered.confidence, recovered.diagnostics, tuple(cells))
+""",
+    ),
+    Hook(
+        _TAGGED,
+        """        return self.block(node, "table", "<table>" + "".join(rendered) + "</table>")
+""",
+        """        block = self.block(node, "table", "<table>" + "".join(rendered) + "</table>")
+        saved = bioparser_tables._bioparser_tagged_cells(
+            [(row, column, row_span, cell) for row, column, row_span, _col_span, cell in cells_by_row],
+            selected_rows,
+            self.objects,
+            _box,
+            _normalized_box,
+            self.page.size,
+            self.suppressed_spaces,
+        )
+        if saved:
+            block["bioparser_table_cells"] = saved
+        return block
+""",
+    ),
+)
+
+PAGES_HOOKS = (
+    Hook(
+        _PAGES,
+        '        "_pdf_structure",\n    ):\n',
+        '        "_pdf_structure",\n        "bioparser_table_cells",\n    ):\n',
+    ),
+)
+
+# -- 3. MinerU table analysis: native PDF, structure OCR, and medium hybrid --------
+
+MINERU_TABLE_HOOKS = (
+    Hook(
+        _TABLES,
+        """                    token_kinds.append("text")
+            except Exception as exc:
+                logger.warning(f"Hybrid medium table OCR failed""",
+        """                    token_kinds.append("text")
+                    bioparser_tables._bioparser_note_table_chars(
+                        table_task, normalized_text, text, rec_result, box
+                    )
+            except Exception as exc:
+                logger.warning(f"Hybrid medium table OCR failed""",
+    ),
+    Hook(
+        _TABLES,
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n\nimport bioparser_tables\n",
+    ),
+    Hook(
+        _TABLES,
+        """            table_block["content"] = result.html
+            accepted_entries.append(table_entry)
+""",
+        """            table_block["content"] = result.html
+            saved_cells = getattr(result, "bioparser_table_cells", None)
+            if saved_cells:
+                table_block["bioparser_table_cells"] = list(saved_cells)
+            accepted_entries.append(table_entry)
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        '                    "ocr_result": [],\n                    "atomic_token_indices": frozenset(),\n',
+        '                    "ocr_result": [],\n                    "page_size": page_size,\n                    "atomic_token_indices": frozenset(),\n',
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
+        if html_code:
+            table_task["table_block"]["content"] = html_code
+""",
+        """        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
+        if html_code:
+            table_task["table_block"]["content"] = html_code
+        structure_cells = bioparser_tables._bioparser_structure_cells(table_task)
+        if structure_cells:
+            table_task["table_block"]["bioparser_table_cells"] = structure_cells
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """            if block.get("type") != BlockType.TABLE or _has_non_empty_table_content(block):
+                continue
+""",
+        """            if block.get("type") != BlockType.TABLE:
+                continue
+            native_table = _has_non_empty_table_content(block)
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """                    "angle": _normalize_visual_block_angle(block.get("angle", 0)),
+                    "inline_objects": [],
+""",
+        """                    "angle": _normalize_visual_block_angle(block.get("angle", 0)),
+                    "inline_objects": [],
+                    "native": native_table,
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """                    "inline_objects": prepared_objects,
+                }
+""",
+        """                    "inline_objects": prepared_objects,
+                    "native": table_entry["native"],
+                }
+""",
+    ),
+    Hook(
+        "mineru/backend/analysis/pdf/tables.py",
+        """    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
+
+    try:
+        local_model_context.table_cls_model.batch_predict(table_tasks)
+""",
+        """    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
+    native_tasks = [task for task in table_tasks if task.get("native")]
+    table_tasks = [task for task in table_tasks if not task.get("native")]
+    for table_task in native_tasks:
+        matched = bioparser_tables._bioparser_structure_cells(table_task)
+        if matched:
+            table_task["table_block"]["bioparser_table_cells"] = matched
+    # OCR and the native cell match already ran. The rest is the structure models
+    # and the write of their HTML. A page of only native tables keeps its HTML.
+    if not table_tasks:
+        return
+
+    try:
+        local_model_context.table_cls_model.batch_predict(table_tasks)
+""",
+    ),
+)
+
+VLM_GEOMETRY_HOOKS = (
+    Hook(
+        _WINDOW,
+        """    with stage_timer("pdf.image_assets"):
+        _attach_visual_block_images(
+            window_model_list,
+            images_list,
+            page_start_index=window.start,
+        )
+    return window_model_list
+""",
+        """    with stage_timer("pdf.image_assets"):
+        _attach_visual_block_images(
+            window_model_list,
+            images_list,
+            page_start_index=window.start,
+        )
+    if effort in {"high", "xhigh"}:
+        try:
+            bioparser_tables._bioparser_apply_vlm_table_cell_geometry(
+                local_model_context, window_model_list, np_images
+            )
+        except Exception:
+            import logging
+
+            from patchkit.guard import note_failure
+
+            # A bad crop or box must not fail the high or xhigh parse. The table
+            # keeps the vision HTML and gets no cell boxes.
+            note_failure()
+            logging.getLogger("bioparser.patchkit").exception(
+                "patch function _bioparser_apply_vlm_table_cell_geometry failed"
+            )
+    return window_model_list
+""",
+        marker="bioparser_tables._bioparser_apply_vlm_table_cell_geometry(",
+    ),
+)
+
+
+# The detector shrinks a crop until its long side is 960. A wide table of small digits
+# is then read from about half size. Table OCR keeps the crop up to the 4000px cap.
+# The limit is part of the model cache key, so body OCR and the orientation model stay
+# on 960.
+OCR_LIMIT_HOOKS = (
+    Hook(
+        _HYBRID,
+        """def ocr_model_init(
+    det_db_box_thresh: float = 0.5,
+    lang: str | None = None,
+    det_db_unclip_ratio: float = 1.5,
+    enable_merge_det_boxes: bool = True,
+    device: str | None = None,
+) -> \"PytorchPaddleOCR\":
+    \"\"\"按语言和检测阈值初始化本地 Paddle OCR 模型。\"\"\"
+
+    from ..ocr.pytorch_paddle import PytorchPaddleOCR
+
+    ocr_kwargs = {
+        \"device\": device,
+        \"lang\": normalize_ocr_model_lang(lang),
+        \"det_db_box_thresh\": det_db_box_thresh,
+        \"det_db_unclip_ratio\": det_db_unclip_ratio,
+        \"enable_merge_det_boxes\": enable_merge_det_boxes,
+    }
+    return PytorchPaddleOCR(**ocr_kwargs)
+""",
+        """def ocr_model_init(
+    det_db_box_thresh: float = 0.5,
+    lang: str | None = None,
+    det_db_unclip_ratio: float = 1.5,
+    enable_merge_det_boxes: bool = True,
+    device: str | None = None,
+    det_limit_side_len: float = 960,
+) -> \"PytorchPaddleOCR\":
+    \"\"\"按语言和检测阈值初始化本地 Paddle OCR 模型。\"\"\"
+
+    from ..ocr.pytorch_paddle import PytorchPaddleOCR
+
+    ocr_kwargs = {
+        \"device\": device,
+        \"lang\": normalize_ocr_model_lang(lang),
+        \"det_db_box_thresh\": det_db_box_thresh,
+        \"det_db_unclip_ratio\": det_db_unclip_ratio,
+        \"enable_merge_det_boxes\": enable_merge_det_boxes,
+        \"det_limit_side_len\": det_limit_side_len,
+    }
+    return PytorchPaddleOCR(**ocr_kwargs)
+""",
+    ),
+    Hook(
+        _HYBRID,
+        """        elif atom_model_name in [AtomicModelName.OCR]:
+            key = (
+                atom_model_name,
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                ocr_singleton_lang,
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+            )
+""",
+        """        elif atom_model_name in [AtomicModelName.OCR]:
+            key = (
+                atom_model_name,
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                ocr_singleton_lang,
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+                kwargs.get(\"det_limit_side_len\", 960),
+            )
+""",
+    ),
+    Hook(
+        _HYBRID,
+        """            atom_model = ocr_model_init(
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                kwargs.get(\"lang\"),
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+                device=kwargs.get(\"device\"),
+            )
+""",
+        """            atom_model = ocr_model_init(
+                kwargs.get(\"det_db_box_thresh\", 0.5),
+                kwargs.get(\"lang\"),
+                kwargs.get(\"det_db_unclip_ratio\", 1.5),
+                kwargs.get(\"enable_merge_det_boxes\", True),
+                device=kwargs.get(\"device\"),
+                det_limit_side_len=kwargs.get(\"det_limit_side_len\", 960),
+            )
+""",
+    ),
+    Hook(
+        _HYBRID,
+        """    def get_ocr_model(
+        self,
+        det_db_box_thresh: float = 0.5,
+        det_db_unclip_ratio: float = 1.5,
+        enable_merge_det_boxes: bool = True,
+    ) -> \"PytorchPaddleOCR\":
+        \"\"\"获取 OCR 原子模型，默认使用当前 Hybrid 本地上下文语言并复用 singleton 缓存。\"\"\"
+        return self._get_atom_model(
+            small_backend=self.small_backend,
+            device=self.device,
+            atom_model_name=AtomicModelName.OCR,
+            det_db_box_thresh=det_db_box_thresh,
+            lang=\"ch\",
+            det_db_unclip_ratio=det_db_unclip_ratio,
+            enable_merge_det_boxes=enable_merge_det_boxes,
+        )
+""",
+        """    def get_ocr_model(
+        self,
+        det_db_box_thresh: float = 0.5,
+        det_db_unclip_ratio: float = 1.5,
+        enable_merge_det_boxes: bool = True,
+        det_limit_side_len: float = 960,
+    ) -> \"PytorchPaddleOCR\":
+        \"\"\"获取 OCR 原子模型，默认使用当前 Hybrid 本地上下文语言并复用 singleton 缓存。\"\"\"
+        return self._get_atom_model(
+            small_backend=self.small_backend,
+            device=self.device,
+            atom_model_name=AtomicModelName.OCR,
+            det_db_box_thresh=det_db_box_thresh,
+            lang=\"ch\",
+            det_db_unclip_ratio=det_db_unclip_ratio,
+            enable_merge_det_boxes=enable_merge_det_boxes,
+            det_limit_side_len=det_limit_side_len,
+        )
+""",
+    ),
+    Hook(
+        _TABLES,
+        """    \"\"\"遮盖表内图片和公式后逐表执行 OCR，并合并内联对象 token。\"\"\"
+    from ....model.runtime.hybrid import run_ocr_inference
+
+    table_ocr_model = None
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+        )
+""",
+        """    \"\"\"遮盖表内图片和公式后逐表执行 OCR，并合并内联对象 token。\"\"\"
+    from ....model.runtime.hybrid import run_ocr_inference
+
+    table_ocr_model = None
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+            det_limit_side_len=4000,
+        )
+""",
+    ),
+    Hook(
+        _TABLES,
+        """    _remove_flash_ocr_table_inner_blocks(images_list, model_list)
+
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+        )
+""",
+        """    _remove_flash_ocr_table_inner_blocks(images_list, model_list)
+
+    try:
+        table_ocr_model = local_model_context.get_ocr_model(
+            det_db_box_thresh=0.5,
+            det_db_unclip_ratio=1.6,
+            enable_merge_det_boxes=False,
+            det_limit_side_len=4000,
+        )
+""",
+    ),
+)
+
+HOOKS = (
+    MATERIAL_HOOKS
+    + ANALYZER_HOOKS
+    + PAGES_HOOKS
+    + MINERU_TABLE_HOOKS
+    + VLM_GEOMETRY_HOOKS
+    + OCR_LIMIT_HOOKS
+)
+
+FEATURE = Feature(
+    name="table_cells",
+    modules=("bioparser_tables", "bioparser_table_match"),
+    source=Path(__file__).resolve().parent,
+    hooks=HOOKS,
+    required={
+        f"DocVortex is not {DOCVORTEX_VERSION}": (
+            _MATERIAL,
+            _PAGES,
+        ),
+        f"MinerU is not {MINERU_VERSION}": (
+            _TABLES,
+            _WINDOW,
+            _HYBRID,
+        ),
+        "Apply glyph_edges before table_cells": (_GLYPHS,),
+    },
+    symbols={_TABLES: _VLM_HELPERS},
+)

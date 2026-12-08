@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from bioparser.jobs import JOB_STATE_SCHEMA_VERSION, JobState, SafeError
-from bioparser.jobs.state import ALLOWED_TRANSITIONS, JobStatus
+from bioparser.jobs.state import ALLOWED_TRANSITIONS, CANCELLABLE_STATUSES, JobStatus
 
 CHECKSUM = "ab" * 32
 RESULT_REF = "7c2e1d3b-8e55-4f2b-ad4c-3a9f6b1e7d22"
@@ -17,7 +17,7 @@ def _queued(**overrides: object) -> JobState:
     fields: dict[str, object] = {
         "job_id": "3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34",
         "status": "queued",
-        "parser": "default",
+        "parser": "mineru",
         "extractor": "default",
         "document_checksum": CHECKSUM,
         "created_at": CREATED_AT,
@@ -170,6 +170,143 @@ def test_failed_stage_must_match_the_parser_artifact() -> None:
         _queued(status="queued", failed_stage="queued")
 
 
+def test_every_unfinished_status_can_be_cancelled_and_nothing_follows_a_cancel() -> None:
+    unfinished = {"queued", "parsing", "parsed", "extracting"}
+    assert set(CANCELLABLE_STATUSES) == unfinished
+    for status, targets in ALLOWED_TRANSITIONS.items():
+        assert ("cancelled" in targets) is (status in unfinished)
+    assert ALLOWED_TRANSITIONS["cancelled"] == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("stage", "parse_result_ref"),
+    [("queued", None), ("parsing", None), ("parsed", RESULT_REF), ("extracting", RESULT_REF)],
+)
+def test_a_cancelled_job_keeps_the_parser_artifact_of_its_stage(
+    stage: str, parse_result_ref: str | None
+) -> None:
+    state = _queued(status="cancelled", cancelled_stage=stage, parse_result_ref=parse_result_ref)
+    assert JobState.model_validate_json(state.model_dump_json()) == state
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"cancelled_stage": "parsing", "parse_result_ref": RESULT_REF},
+        {"cancelled_stage": "parsed"},
+        {"cancelled_stage": "queued", "error_code": "internal_error"},
+        {
+            "cancelled_stage": "parsed",
+            "parse_result_ref": RESULT_REF,
+            "extract_result_ref": EXTRACT_REF,
+        },
+        {"cancelled_stage": "queued", "failed_stage": "queued"},
+    ],
+    ids=[
+        "no-stage",
+        "parse-ref-before-parsed",
+        "no-parse-ref-after-parsed",
+        "error",
+        "extraction",
+        "failed-stage",
+    ],
+)
+def test_a_cancelled_job_must_match_its_stage(fields: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        _queued(status="cancelled", **fields)
+
+
+@pytest.mark.parametrize("status", ["queued", "failed"])
+def test_only_a_cancelled_job_has_a_cancelled_stage(status: str) -> None:
+    fields: dict[str, object] = {"cancelled_stage": "queued"}
+    if status == "failed":
+        fields |= {"error_code": "internal_error", "failed_stage": "queued"}
+    with pytest.raises(ValidationError):
+        _queued(status=status, **fields)
+
+
+def test_a_cancelled_job_cannot_be_waiting() -> None:
+    with pytest.raises(ValidationError, match="cannot be waiting"):
+        _queued(
+            status="cancelled",
+            cancelled_stage="queued",
+            waiting_for="parser",
+            waiting_since=datetime(2026, 11, 21, 8, 49, tzinfo=UTC),
+        )
+
+
+WAITING_SINCE = datetime(2026, 11, 21, 8, 49, tzinfo=UTC)
+_FIELDS_FOR: dict[str, dict[str, object]] = {
+    "queued": {},
+    "parsing": {},
+    "parsed": {"parse_result_ref": RESULT_REF},
+    "extracting": {"parse_result_ref": RESULT_REF},
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "waiting_for"),
+    [
+        ("queued", "parser"),
+        ("parsing", "parser"),
+        ("parsed", "extractor"),
+        ("extracting", "extractor"),
+    ],
+)
+def test_a_stage_status_can_wait_for_its_own_service(status: str, waiting_for: str) -> None:
+    state = _queued(
+        status=status,
+        waiting_for=waiting_for,
+        waiting_since=WAITING_SINCE,
+        **_FIELDS_FOR[status],
+    )
+    assert JobState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_a_job_waits_for_nothing_by_default() -> None:
+    state = _queued()
+    assert state.waiting_for is None
+    assert state.waiting_since is None
+
+
+@pytest.mark.parametrize(
+    ("status", "waiting_for"),
+    [("queued", "extractor"), ("parsed", "parser"), ("extracting", "parser")],
+)
+def test_a_job_cannot_wait_for_the_other_stage(status: str, waiting_for: str) -> None:
+    with pytest.raises(ValidationError, match="cannot be waiting"):
+        _queued(
+            status=status,
+            waiting_for=waiting_for,
+            waiting_since=WAITING_SINCE,
+            **_FIELDS_FOR[status],
+        )
+
+
+def test_a_finished_job_cannot_be_waiting() -> None:
+    with pytest.raises(ValidationError, match="cannot be waiting"):
+        _queued(
+            status="failed",
+            error_code="deferral_expired",
+            failed_stage="queued",
+            waiting_for="parser",
+            waiting_since=WAITING_SINCE,
+        )
+
+
+def test_the_wait_and_its_start_are_set_together() -> None:
+    with pytest.raises(ValidationError, match="set together"):
+        _queued(waiting_for="parser")
+    with pytest.raises(ValidationError, match="set together"):
+        _queued(waiting_since=WAITING_SINCE)
+
+
+def test_waiting_since_must_carry_a_time_zone() -> None:
+    with pytest.raises(ValidationError, match="timezone"):
+        _queued(waiting_for="parser", waiting_since=datetime(2026, 11, 21, 8, 49))
+
+
 @pytest.mark.parametrize("status", ["queued", "parsing"])
 def test_non_terminal_job_rejects_parse_result(status: str) -> None:
     with pytest.raises(ValidationError):
@@ -225,6 +362,16 @@ def test_job_state_requires_an_extractor_name() -> None:
 def test_job_state_rejects_an_unknown_extractor() -> None:
     with pytest.raises(ValidationError, match="extractor"):
         _queued(extractor="other")
+
+
+def test_job_state_loads_retired_mendel_extractor() -> None:
+    state = _queued(
+        extractor="mendel",
+        status="done",
+        parse_result_ref=RESULT_REF,
+        extract_result_ref=EXTRACT_REF,
+    )
+    assert state.extractor == "mendel"
 
 
 def test_job_state_rejects_unknown_field() -> None:
@@ -287,6 +434,62 @@ def test_parser_name_is_stored_as_given() -> None:
     assert _queued(parser="mineru").parser == "mineru"
 
 
+def test_job_state_loads_retired_default_parser() -> None:
+    state = _queued(
+        parser="default",
+        status="done",
+        parse_result_ref=RESULT_REF,
+        extract_result_ref=EXTRACT_REF,
+    )
+    assert state.parser == "default"
+
+
 def test_unknown_parser_is_rejected() -> None:
     with pytest.raises(ValidationError):
         _queued(parser="missing")
+
+
+# --- stage times -------------------------------------------------------
+
+
+def test_stage_times_default_to_empty() -> None:
+    state = _queued()
+    assert state.parsing_started_at is None
+    assert state.parsed_at is None
+    assert state.extracting_started_at is None
+    assert state.finished_at is None
+
+
+@pytest.mark.parametrize(
+    ("status", "fields", "time"),
+    [
+        ("queued", {}, "parsing_started_at"),
+        ("parsing", {}, "parsed_at"),
+        ("parsed", {"parse_result_ref": RESULT_REF}, "extracting_started_at"),
+        ("extracting", {"parse_result_ref": RESULT_REF}, "finished_at"),
+    ],
+)
+def test_a_stage_time_before_its_status_is_rejected(
+    status: str, fields: dict[str, object], time: str
+) -> None:
+    with pytest.raises(ValidationError, match=f"cannot have {time} set"):
+        _queued(status=status, **fields, **{time: CREATED_AT})
+
+
+def test_a_done_job_round_trips_its_stage_times() -> None:
+    state = _queued(
+        status="done",
+        parse_result_ref=RESULT_REF,
+        extract_result_ref=EXTRACT_REF,
+        parsing_started_at=CREATED_AT,
+        parsed_at=CREATED_AT,
+        extracting_started_at=CREATED_AT,
+        finished_at=CREATED_AT,
+    )
+    assert JobState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_a_job_older_than_the_stage_times_is_still_valid() -> None:
+    """Jobs created before the times were recorded are done with none of them set."""
+    state = _queued(status="done", parse_result_ref=RESULT_REF, extract_result_ref=EXTRACT_REF)
+    assert state.finished_at is None

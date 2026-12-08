@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
   ApiError,
+  cancelJob,
   deleteJob,
   getJob,
   type JobList,
@@ -12,9 +13,11 @@ import { EvidenceView } from "../evidence/EvidenceView";
 import { type EvidenceField, parseEvidenceField } from "../evidence/fieldEvidence";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
 import { jobQueryKey } from "../evidence/usePdfDocument";
-import { JOB_STATUS_LABELS } from "../jobStatus";
+import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
+import { formatDuration, isoDuration, jobTimes } from "../jobTiming";
 import { JobResults } from "../results/JobResults";
 import { resultsQueryKey } from "../results/useJobResults";
+import { EditDocumentTitle } from "./EditDocumentTitle";
 
 const OBSERVATION_PARAM = "observation";
 
@@ -46,6 +49,11 @@ function failureMessage(stage: FailedStage, code: FailureCode): string {
   if (code === "invalid_pdf") return "The file could not be read as a valid PDF.";
   if (code === "parse_failed") return "The PDF could not be parsed.";
   return "Traits could not be extracted from the parsed document.";
+}
+
+// Hours and minutes: a job fails after about an hour of waiting.
+function waitTime(since: string): string {
+  return new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function isPermanentError(error: Error | null): boolean {
@@ -101,7 +109,7 @@ export function JobDetailPage() {
     refetchInterval: (query) => {
       if (!visible || isPermanentError(query.state.error)) return false;
       const status = query.state.data?.status;
-      return status === "done" || status === "failed" ? false : 3000;
+      return status !== undefined && isFinished(status) ? false : 3000;
     },
   });
   const missing = job.error instanceof ApiError && [404, 422].includes(job.error.status);
@@ -152,12 +160,30 @@ function JobStatus({
   observationIndex: number | null;
   onSelectObservation: (index: number, field?: EvidenceField) => void;
 }) {
+  // A failed or cancelled job shows the stage it stopped at.
+  const stopped =
+    job.status === "failed"
+      ? job.failed_stage
+      : job.status === "cancelled"
+        ? job.cancelled_stage
+        : null;
   const stage =
-    job.status === "failed" ? STAGES.indexOf(job.failed_stage) : STAGES.indexOf(job.status);
+    job.status === "failed"
+      ? STAGES.indexOf(job.failed_stage)
+      : job.status === "cancelled"
+        ? STAGES.indexOf(job.cancelled_stage)
+        : STAGES.indexOf(job.status);
+  const ending = job.status === "failed" || job.status === "cancelled" ? job.status : null;
+  const wait = waitingFor(job);
+  // The job a cancel came too late for: it had already finished. Kept by id, so the note
+  // does not follow the page to another job.
+  const [finishedFirst, setFinishedFirst] = useState<string | null>(null);
   return (
     <>
       <section className="job-summary" aria-labelledby="job-details-heading">
-        <h2 id="job-details-heading">{job.display_name ?? "Unnamed PDF"}</h2>
+        <h2 id="job-details-heading">{job.title || job.display_name || "Unnamed PDF"}</h2>
+        {job.title && job.display_name && <p className="document-filename">{job.display_name}</p>}
+        <EditDocumentTitle key={`title-${job.job_id}`} job={job} />
         <dl>
           <dt>Parser</dt>
           <dd>{job.parser}</dd>
@@ -167,10 +193,17 @@ function JobStatus({
           <dd>
             <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
           </dd>
+          <StageTimes job={job} />
         </dl>
-        {(job.status === "done" || job.status === "failed") && (
+        {isFinished(job.status) ? (
           // key: another job's page starts with the question closed and no delete of its own.
-          <DeleteJob key={job.job_id} jobId={job.job_id} displayName={job.display_name} />
+          <DeleteJob
+            key={job.job_id}
+            jobId={job.job_id}
+            displayName={job.title || job.display_name}
+          />
+        ) : (
+          <CancelJob key={job.job_id} jobId={job.job_id} onFinishedFirst={setFinishedFirst} />
         )}
       </section>
       <section aria-labelledby="job-progress-heading" className="card job-section">
@@ -178,23 +211,38 @@ function JobStatus({
         <p role="status" className={`job-status-line status-badge status-${job.status}`}>
           Status: {job.status}
         </p>
+        {finishedFirst === job.job_id && isFinished(job.status) && job.status !== "cancelled" && (
+          <p className="job-cancel-late">
+            The job finished before it could be cancelled, so it keeps its {job.status} status.
+          </p>
+        )}
+        {job.status === "cancelled" && (
+          <p className="job-cancelled">The job was cancelled {STAGE_WHEN[job.cancelled_stage]}.</p>
+        )}
+        {wait && (
+          <p className="job-waiting">
+            Waiting for {wait.service} since{" "}
+            <time dateTime={wait.since}>{waitTime(wait.since)}</time>. The job fails if{" "}
+            {wait.service} isn't able to start it within an hour.
+          </p>
+        )}
         <ol className="job-detail-progress" aria-label="Job progress">
           {STAGES.map((status, index) => (
             <li
               key={status}
               aria-current={index === stage ? "step" : undefined}
               className={
-                index === stage && job.status === "failed"
-                  ? "failed"
+                index === stage && ending !== null
+                  ? ending
                   : index === stage && job.status === "done"
                     ? "done"
                     : undefined
               }
             >
-              {status === "parsed" && job.status === "failed" && job.failed_stage === "parsed"
+              {status === "parsed" && stopped === "parsed"
                 ? "Waiting to extract"
                 : JOB_STATUS_LABELS[status]}
-              {index === stage && job.status === "failed" ? " — failed" : ""}
+              {index === stage && ending !== null ? ` — ${ending}` : ""}
               {/* The check mark shows it; screen readers hear it. */}
               {index < stage && <span className="visually-hidden"> — complete</span>}
             </li>
@@ -224,6 +272,149 @@ function JobStatus({
         </section>
       )}
     </>
+  );
+}
+
+// The time now, once a second while `ticking`, so a running job's time counts up.
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+const ENDED: Record<string, string> = {
+  failed: "until it failed",
+  cancelled: "until it was cancelled",
+};
+
+function Duration({ ms }: { ms: number | null }) {
+  // No time: the stage has not ended, or the job is older than its stage times.
+  if (ms === null) return <>—</>;
+  return <time dateTime={isoDuration(ms)}>{formatDuration(ms)}</time>;
+}
+
+// How long the parse and the extraction took, and the job in all: from its creation to its
+// result. A retried stage counts only the attempt that succeeded.
+function StageTimes({ job }: { job: JobStatusFullResponse }) {
+  const now = useNow(!isFinished(job.status));
+  const times = jobTimes(job, now);
+  const ending = ENDED[job.status];
+  return (
+    <>
+      <dt>Parse time</dt>
+      <dd>
+        <Duration ms={times.parse} />
+      </dd>
+      <dt>Extraction time</dt>
+      <dd>
+        <Duration ms={times.extraction} />
+      </dd>
+      <dt>Total time</dt>
+      <dd>
+        <Duration ms={times.total} />
+        {times.total !== null && times.running && " so far"}
+        {times.total !== null && ending && `, ${ending}`}
+      </dd>
+    </>
+  );
+}
+
+// An unfinished job can be cancelled. Work that is already running is not stopped, but its
+// result is not recorded.
+function CancelJob({
+  jobId,
+  onFinishedFirst,
+}: {
+  jobId: string;
+  onFinishedFirst: (jobId: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (confirming) keepButton.current?.focus();
+    else if (opened.current) cancelButton.current?.focus();
+  }, [confirming]);
+
+  // As with a delete, the id is the mutation's variable and the callbacks use it, not this
+  // render's props: they also run after this component has gone.
+  const cancel = useMutation({
+    mutationFn: (id: string) => cancelJob(id),
+    onSuccess: async (cancel, id) => {
+      // The page polls the job. A read already in flight began before the cancel and would put
+      // the earlier status back after the write below, so it is dropped first.
+      await queryClient.cancelQueries({ queryKey: jobQueryKey(id), exact: true });
+      // The response is the full job as the cancel left it, with the time it ended, so the
+      // page shows it without loading it again.
+      queryClient.setQueryData<JobStatusFullResponse>(jobQueryKey(id), cancel);
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    },
+    onError: (error, id) => {
+      if (error instanceof ApiError && error.code === "job_already_finished") {
+        onFinishedFirst(id);
+        void queryClient.invalidateQueries({ queryKey: jobQueryKey(id), exact: true });
+        void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      }
+    },
+  });
+
+  if (!confirming) {
+    return (
+      <p className="job-cancel">
+        <button
+          type="button"
+          ref={cancelButton}
+          onClick={() => {
+            opened.current = true;
+            setConfirming(true);
+          }}
+        >
+          Cancel job
+        </button>
+      </p>
+    );
+  }
+  return (
+    <div className="job-cancel-confirm">
+      <p id="job-cancel-question">
+        Cancel this job? It ends as cancelled. Work that is already running finishes in the
+        background, and its result is not used.
+      </p>
+      {cancel.isError &&
+        !(cancel.error instanceof ApiError && cancel.error.code === "job_already_finished") && (
+          <p role="alert">The job could not be cancelled. Try again.</p>
+        )}
+      <p className="job-cancel-actions">
+        <button
+          type="button"
+          className="button-danger"
+          aria-describedby="job-cancel-question"
+          disabled={cancel.isPending}
+          onClick={() => cancel.mutate(jobId)}
+        >
+          {cancel.isPending ? "Cancelling…" : "Cancel job"}
+        </button>
+        <button
+          type="button"
+          ref={keepButton}
+          aria-describedby="job-cancel-question"
+          disabled={cancel.isPending}
+          onClick={() => {
+            cancel.reset();
+            setConfirming(false);
+          }}
+        >
+          Keep the job
+        </button>
+      </p>
+    </div>
   );
 }
 
@@ -316,7 +507,7 @@ function DeleteJob({ jobId, displayName }: { jobId: string; displayName: string 
       {removal.isError && (
         <p role="alert">
           {removal.error instanceof ApiError && removal.error.code === "job_not_finished"
-            ? "Only a done or failed job can be deleted."
+            ? "Only a done, failed or cancelled job can be deleted."
             : "The job could not be deleted. Try again."}
         </p>
       )}

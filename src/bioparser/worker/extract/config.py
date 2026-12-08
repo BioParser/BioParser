@@ -1,10 +1,12 @@
 import logging
 from pathlib import Path
 
-from pydantic import AnyUrl, Field, PostgresDsn, SecretStr, field_validator
+from pydantic import AnyUrl, Field, PostgresDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from bioparser.docker_secrets import SECRETS_DIR
+from bioparser.extract.backend.default.blocks import DEFAULT_BLOCK_CHARS
+from bioparser.extract.backend.default.config import DefaultExtractorConfig
 from bioparser.logging_config import parse_level
 
 DEFAULT_EXTRACT_TIME_LIMIT_SECONDS = 10 * 60
@@ -41,11 +43,35 @@ class ExtractWorkerSettings(BaseSettings):
     extract_time_limit_seconds: float = Field(default=DEFAULT_EXTRACT_TIME_LIMIT_SECONDS, gt=0)
     extract_max_retries: int = Field(default=DEFAULT_EXTRACT_MAX_RETRIES, ge=0)
     liveness_port: int = Field(default=DEFAULT_LIVENESS_PORT, ge=1, le=65535)
+    # Default-extractor operational knobs. GPU deployments use 8-sample / 5-vote consensus;
+    # CPU deployments set BIOPARSER_EXTRACT_SAMPLES=0 for the single-pass greedy fast path.
+    extract_samples: int = Field(default=8, ge=0)
+    extract_min_votes: int = Field(default=5, ge=1)
+    extract_decision_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    extract_block_chars: int = Field(default=DEFAULT_BLOCK_CHARS, ge=1_000)
 
     @property
     def extract_max_claims(self) -> int:
         """Extract-stage starts allowed, one more than the queue retry count."""
         return self.extract_max_retries + 1
+
+    def default_extractor_config(self) -> DefaultExtractorConfig:
+        """Build the default-extractor runtime config from worker settings."""
+        return DefaultExtractorConfig(
+            samples=self.extract_samples,
+            min_votes=self.extract_min_votes,
+            decision_threshold=self.extract_decision_threshold,
+            block_chars=self.extract_block_chars,
+        )
+
+    @model_validator(mode="after")
+    def _validate_voting(self) -> "ExtractWorkerSettings":
+        if self.extract_samples > 0 and self.extract_min_votes > self.extract_samples:
+            raise ValueError(
+                f"BIOPARSER_EXTRACT_MIN_VOTES ({self.extract_min_votes}) "
+                f"cannot exceed BIOPARSER_EXTRACT_SAMPLES ({self.extract_samples})"
+            )
+        return self
 
     @field_validator("log_level", mode="before")
     @classmethod

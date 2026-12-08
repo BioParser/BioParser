@@ -16,14 +16,39 @@ function job(id: string, status: JobStatus = "done"): JobList[number] {
   const metadata = {
     job_id: id,
     display_name: `${id}.pdf`,
+    title: null,
     created_at: "2026-11-06T12:00:00Z",
     parser: "mineru",
     extractor: "default",
     document_checksum: "abc",
+    parsing_started_at: null,
+    parsed_at: null,
+    extracting_started_at: null,
+    finished_at: null,
   };
-  return status === "failed"
-    ? { ...metadata, status, error: { code: "extraction_failed" }, failed_stage: "extracting" }
-    : { ...metadata, status };
+  if (status === "failed") {
+    return {
+      ...metadata,
+      status,
+      error: { code: "extraction_failed" },
+      failed_stage: "extracting",
+    };
+  }
+  if (status === "cancelled") return { ...metadata, status, cancelled_stage: "queued" };
+  return { ...metadata, status, waiting_for: null, waiting_since: null };
+}
+
+function waitingJob(
+  id: string,
+  status: "queued" | "parsing" | "parsed",
+  waiting: "parser" | "extractor",
+): JobList[number] {
+  return {
+    ...job(id, status),
+    status,
+    waiting_for: waiting,
+    waiting_since: "2026-11-21T08:49:00Z",
+  };
 }
 
 function mount(path = "/") {
@@ -73,6 +98,25 @@ afterEach(() => {
 });
 
 describe("Dashboard", () => {
+  it.each([
+    { title: "A paper title", display_name: "paper.pdf", expected: "A paper title" },
+    { title: "A paper title", display_name: null, expected: "A paper title" },
+    { title: null, display_name: "paper.pdf", expected: "paper.pdf" },
+    { title: "", display_name: "paper.pdf", expected: "paper.pdf" },
+    { title: null, display_name: null, expected: "Unnamed PDF" },
+    { title: null, display_name: "", expected: "Unnamed PDF" },
+  ])(
+    "shows $expected for title=$title and filename=$display_name",
+    async ({ title, display_name, expected }) => {
+      jobs = [{ ...job("first"), title, display_name }];
+      mount();
+      const link = await screen.findByRole("link", { name: expected });
+      expect(link.getAttribute("href")).toBe("/jobs/first");
+      const filename = link.closest("td")?.querySelector(".document-filename");
+      expect(filename?.textContent ?? null).toBe(title && display_name ? display_name : null);
+    },
+  );
+
   it("keeps parsing complete when extraction fails", async () => {
     jobs = [job("failed", "failed")];
     mount();
@@ -138,16 +182,126 @@ describe("Dashboard", () => {
     mount();
     const link = await screen.findByRole("link", { name: "newer.pdf" });
     expect(link.getAttribute("href")).toBe("/jobs/newer");
-    expect(screen.getByRole("link", { name: "Unnamed file" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Unnamed PDF" })).toBeDefined();
     // The code is on the job's page; the dashboard shows the Failed badge only.
     expect(screen.queryByText("extraction_failed")).toBeNull();
     expect(screen.getAllByRole("row")[1].querySelector(".job-status")?.textContent).toBe("Failed");
     expect(screen.getByText("Jobs, newest first")).toBeDefined();
     const rows = screen.getAllByRole("row");
     expect(rows[1].textContent).toContain("newer.pdf");
-    expect(rows[2].textContent).toContain("Unnamed file");
+    expect(rows[2].textContent).toContain("Unnamed PDF");
     expect(rows[1].textContent).toContain("mineru");
     expect(rows[1].querySelector("time")?.dateTime).toBe("2026-11-06T12:00:00Z");
+  });
+
+  it("shows the total time of a done job, from upload to result", async () => {
+    jobs = [
+      { ...job("timed"), finished_at: "2026-11-06T12:04:05Z" },
+      // Older than the stage times, still running, or ended without a result.
+      job("untimed"),
+      job("running", "extracting"),
+      { ...job("stopped", "failed"), finished_at: "2026-11-06T12:01:00Z" },
+    ];
+    mount();
+    await screen.findByRole("link", { name: "timed.pdf" });
+    const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headings.at(-1)).toBe("Total time");
+    const totals = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td:last-child")?.textContent);
+    expect(totals).toEqual(["4 min 5 s", "—", "—", "—"]);
+  });
+
+  it("shows a cancelled job by its stage, and filters by cancelled", async () => {
+    const stoppedLate: JobList[number] = {
+      job_id: "one",
+      display_name: "one.pdf",
+      title: null,
+      created_at: "2026-11-06T12:00:00Z",
+      parser: "mineru",
+      extractor: "default",
+      document_checksum: "abc",
+      parsing_started_at: null,
+      parsed_at: null,
+      extracting_started_at: null,
+      finished_at: null,
+      status: "cancelled",
+      cancelled_stage: "extracting",
+    };
+    jobs = [stoppedLate, job("two", "cancelled")];
+    const router = mount();
+    await screen.findByRole("link", { name: "one.pdf" });
+    const rows = screen.getAllByRole("row");
+    expect(rows[1].querySelector(".job-status")?.textContent).toBe("Cancelled");
+    expect(rows[1].querySelector(".job-status")?.className).toContain("status-cancelled");
+    const stopped = within(rows[1]).getByRole("list", { name: "Progress: Cancelled" });
+    expect(
+      within(stopped)
+        .getAllByRole("listitem")
+        .map((step) => step.className),
+    ).toEqual(["complete", ""]);
+    const queued = within(rows[2]).getByRole("list", { name: "Progress: Cancelled" });
+    expect(
+      within(queued)
+        .getAllByRole("listitem")
+        .every((step) => step.className === ""),
+    ).toBe(true);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), {
+      target: { value: "cancelled" },
+    });
+    expect(router.state.location.search).toBe("?status=cancelled");
+    await screen.findByRole("link", { name: "one.pdf" });
+    expect(listCalls().at(-1)?.[0]).toBe("/api/jobs?detail=full&status=cancelled");
+  });
+
+  it.each([
+    ["queued", "parser"],
+    ["parsing", "parser"],
+    ["parsed", "extractor"],
+  ] as const)("shows a %s job waiting for the %s as Waiting", async (status, waiting) => {
+    jobs = [waitingJob("one", status, waiting), job("two", status)];
+    mount();
+    await screen.findByRole("link", { name: "one.pdf" });
+    const rows = screen.getAllByRole("row");
+    expect(rows[1].querySelector(".job-status")?.textContent).toBe("Waiting");
+    // One badge style for every waiting job. The Progress column shows the stage.
+    expect(rows[1].querySelector(".job-status")?.className).toContain("status-waiting");
+    expect(rows[1].querySelector(".job-status")?.className).not.toContain(`status-${status}`);
+    // The service and the time are on the job's page.
+    expect(rows[1].textContent).not.toContain("MinerU");
+    expect(rows[2].querySelector(".job-status")?.textContent).toBe(
+      { queued: "Queued", parsing: "Parsing", parsed: "Parsed" }[status],
+    );
+  });
+
+  it("filters to waiting jobs from the full list", async () => {
+    jobs = [
+      waitingJob("parse-wait", "queued", "parser"),
+      job("queued", "queued"),
+      waitingJob("extract-wait", "parsed", "extractor"),
+      job("failed", "failed"),
+    ];
+    const router = mount();
+    await screen.findByRole("link", { name: "queued.pdf" });
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "waiting" } });
+    expect(router.state.location.search).toBe("?status=waiting");
+    expect(await screen.findByRole("link", { name: "parse-wait.pdf" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "extract-wait.pdf" })).toBeDefined();
+    expect(screen.queryByRole("link", { name: "queued.pdf" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "failed.pdf" })).toBeNull();
+    expect(screen.getByText("Page 1 of 1 · 2 jobs")).toBeDefined();
+    // Waiting is not a stored status, so the API is asked for every job.
+    expect(listCalls().map(([url]) => url)).toEqual(["/api/jobs?detail=full"]);
+  });
+
+  it("sends the parser filter with Waiting and says when no job is waiting", async () => {
+    jobs = [job("queued", "queued")];
+    mount("/?status=waiting&parser=mineru");
+    await screen.findByText("No jobs match these filters.");
+    expect(listCalls()[0][0]).toBe("/api/jobs?detail=full&parser=mineru");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it.each(["queued", "parsing", "parsed", "extracting", "done", "failed"] as const)(
@@ -168,11 +322,11 @@ describe("Dashboard", () => {
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "failed" } });
     await screen.findByRole("link", { name: "first.pdf" });
     expect(router.state.location.search).toBe("?status=failed&parser=mineru");
-    fireEvent.change(screen.getByLabelText("Parser"), { target: { value: "default" } });
+    fireEvent.change(screen.getByLabelText("Parser"), { target: { value: "" } });
     await screen.findByRole("link", { name: "first.pdf" });
-    expect(listCalls().at(-1)?.[0]).toBe("/api/jobs?detail=full&status=failed&parser=default");
+    expect(listCalls().at(-1)?.[0]).toBe("/api/jobs?detail=full&status=failed");
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "" } });
-    expect(router.state.location.search).toBe("?parser=default");
+    expect(router.state.location.search).toBe("");
   });
 
   it("pages ten rows at a time without fetching another list", async () => {

@@ -50,20 +50,38 @@ export class EvidenceMismatchError extends Error {
   }
 }
 
+// Key identifying either a text block or one cell of a table block.
+export function evidenceKey(blockId: string, row?: number | null, column?: number | null): string {
+  return row != null && column != null ? `${blockId}#r${row}c${column}` : blockId;
+}
+
 export function indexTextBlocks(artifact: ParserArtifact): Map<string, TextBlock> {
   const blocks = new Map<string, TextBlock>();
   for (const page of artifact.pages) {
     for (const block of page.blocks) {
-      if (block.content.type !== "text") {
-        continue;
+      if (block.content.type === "text") {
+        blocks.set(block.block_id, {
+          blockId: block.block_id,
+          pageNumber: page.page_number,
+          text: block.content.text,
+          bbox: block.bbox ?? null,
+          lines: block.content.lines ?? [],
+        });
+      } else if (block.content.type === "table") {
+        for (const cell of block.content.cells) {
+          const key = evidenceKey(block.block_id, cell.row, cell.column);
+          if (blocks.has(key)) {
+            continue;
+          }
+          blocks.set(key, {
+            blockId: key,
+            pageNumber: page.page_number,
+            text: cell.text,
+            bbox: cell.bbox ?? block.bbox ?? null,
+            lines: cell.lines ?? [],
+          });
+        }
       }
-      blocks.set(block.block_id, {
-        blockId: block.block_id,
-        pageNumber: page.page_number,
-        text: block.content.text,
-        bbox: block.bbox ?? null,
-        lines: block.content.lines ?? [],
-      });
     }
   }
   return blocks;
@@ -108,7 +126,9 @@ export function buildQuotation(
           : [];
   // Field evidence may span blocks and pages outside the measurement's quotation.
   const ranges = field === null ? primaryRanges : [...primaryRanges, ...secondaryRanges];
-  const blockIds = [...new Set(ranges.map((range) => range.block_id))];
+  const blockIds = [
+    ...new Set(ranges.map((range) => evidenceKey(range.block_id, range.row, range.column))),
+  ];
 
   return blockIds.map((blockId) => {
     const block = blocks.get(blockId);
@@ -148,7 +168,7 @@ function markRanges(
   mark: Mark,
 ): void {
   for (const range of ranges) {
-    if (range.block_id !== block.blockId) {
+    if (evidenceKey(range.block_id, range.row, range.column) !== block.blockId) {
       continue;
     }
     if (range.start < 0 || range.end > marks.length || range.start >= range.end) {

@@ -18,7 +18,8 @@ export interface paths {
          * @description Store the PDF and queue a job.
          *
          *     The document row and the job row are inserted in one transaction. A checksum
-         *     that already has a document keeps that row. The request does not parse or extract.
+         *     that already has a document keeps that row, except that a non-empty title
+         *     replaces the stored title. The request does not parse or extract.
          */
         post: operations["upload_document_and_submit_job_api_extractions_post"];
         delete?: never;
@@ -59,7 +60,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Document
+         * @description Set or clear a PDF's title for every job of that document.
+         */
+        patch: operations["update_document_api_documents__checksum__patch"];
         trace?: never;
     };
     "/api/upload-limits": {
@@ -142,20 +147,25 @@ export interface paths {
          * Job Status
          * @description The job.
          *
-         *     `queued`, `parsing`, `parsed`, and `extracting` are `job_id` and `status`. `failed`
-         *     adds `error` and `failed_stage`, the status the job had when it failed. `done` is
-         *     `job_id` and `status`. The ETS rows are `GET /api/jobs/{job_id}/ets`. This route
-         *     does not read the extraction artifact.
+         *     `queued`, `parsing`, `parsed`, `extracting`, and `done` are `job_id`, `status`,
+         *     `waiting_for`, and `waiting_since`. `waiting_for` is `parser` or `extractor` while
+         *     the stage's service cannot take the job, and `waiting_since` is when that wait began.
+         *     Both are null otherwise. `failed` is `job_id`, `status`, `error`, and
+         *     `failed_stage`, the status the job had when it failed. `cancelled` is `job_id`,
+         *     `status`, and `cancelled_stage`, the status the job had when it was cancelled. The
+         *     ETS rows are `GET /api/jobs/{job_id}/ets`. This route does not read the extraction
+         *     artifact.
          *
-         *     `?detail=full` adds the stored record: `created_at`, `display_name`, `parser`,
-         *     `extractor`, and `document_checksum`.
+         *     `?detail=full` adds the stored record: `created_at`, `display_name`, `title`, `parser`,
+         *     `extractor`, `document_checksum`, and the stage times `parsing_started_at`,
+         *     `parsed_at`, `extracting_started_at`, and `finished_at`.
          */
         get: operations["job_status_api_jobs__job_id__get"];
         put?: never;
         post?: never;
         /**
          * Delete Job
-         * @description Delete a `done` or `failed` job.
+         * @description Delete a `done`, `failed` or `cancelled` job.
          *
          *     The job leaves the job lists and its reads are `404`. It is a soft delete: the
          *     row is marked deleted and stays in the database. The document, its PDF and the
@@ -163,6 +173,35 @@ export interface paths {
          *     share them. A job in any other status is still running and is `409`.
          */
         delete: operations["delete_job_api_jobs__job_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Job
+         * @description Cancel a job that is `queued`, `parsing`, `parsed` or `extracting`.
+         *
+         *     The job becomes `cancelled`, a final status. The body is the job as
+         *     `GET /api/jobs/{job_id}` returns it: `job_id`, `status`, and `cancelled_stage`, the
+         *     status the job had when it was cancelled. The stored record does not change apart
+         *     from `finished_at`, so a client can apply these fields to the job it already has.
+         *     `?detail=full` adds the stored record, as on the reads. The check and the write are one statement, so a job
+         *     that finishes at the same moment keeps its result and the cancel is `409`. Work
+         *     that is already running is not stopped: its result is not recorded. A parser
+         *     artifact stored before or after the cancel stays and can be reused.
+         */
+        post: operations["cancel_job_api_jobs__job_id__cancel_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -177,7 +216,7 @@ export interface paths {
         };
         /**
          * Job Ets
-         * @description The ETS rows for a done job, in observation order.
+         * @description The ETS rows for a done job, in observation order, including any saved curator edits.
          *
          *     A job that is not done has no rows yet.
          */
@@ -187,7 +226,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Patch Job Ets
+         * @description Persist curator edits to one or more ETS rows of a done job and return the updated rows.
+         */
+        patch: operations["patch_job_ets_api_jobs__job_id__ets_patch"];
         trace?: never;
     };
     "/api/jobs/{job_id}/artifacts/parser": {
@@ -298,11 +341,15 @@ export interface components {
         Body_upload_document_and_submit_job_api_extractions_post: {
             /** File */
             file?: string | null;
+            /** Title */
+            title?: string | null;
         };
         /** Body_upload_document_api_documents_post */
         Body_upload_document_api_documents_post: {
             /** File */
             file?: string | null;
+            /** Title */
+            title?: string | null;
         };
         /**
          * BoundingBox
@@ -317,6 +364,83 @@ export interface components {
             x1: number;
             /** Y1 */
             y1: number;
+        };
+        /**
+         * CancelledJobFullResponse
+         * @description A cancelled job with the stored record.
+         */
+        CancelledJobFullResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Display Name */
+            display_name: string | null;
+            /** Title */
+            title: string | null;
+            /** Parser */
+            parser: string;
+            /** Extractor */
+            extractor: string;
+            /** Document Checksum */
+            document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "cancelled";
+            /**
+             * Cancelled Stage
+             * @enum {string}
+             */
+            cancelled_stage: "queued" | "parsing" | "parsed" | "extracting";
+        };
+        /**
+         * CancelledJobResponse
+         * @description A cancelled job. ``cancelled_stage`` is the status the job had when it was cancelled.
+         */
+        CancelledJobResponse: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "cancelled";
+            /**
+             * Cancelled Stage
+             * @enum {string}
+             */
+            cancelled_stage: "queued" | "parsing" | "parsed" | "extracting";
         };
         /**
          * Citation
@@ -369,24 +493,24 @@ export interface components {
          * CreateJobRequest
          * @example {
          *       "extractor": "default",
-         *       "parser": "default"
+         *       "parser": "mineru"
          *     }
          */
         CreateJobRequest: {
             /**
              * Parser
              * @description Parser backend name
-             * @default default
-             * @enum {string}
+             * @default mineru
+             * @constant
              */
-            parser: "default" | "mineru";
+            parser: "mineru";
             /**
              * Extractor
              * @description Extractor backend name
              * @default default
-             * @enum {string}
+             * @constant
              */
-            extractor: "default" | "mendel";
+            extractor: "default";
         };
         /**
          * DocumentMetadataResponse
@@ -394,6 +518,7 @@ export interface components {
          *       "checksum": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
          *       "display_name": "sample.pdf",
          *       "size_bytes": 1048576,
+         *       "title": "Example paper",
          *       "upload_time": "2026-10-26T12:00:00Z"
          *     }
          */
@@ -409,6 +534,8 @@ export interface components {
             upload_time: string;
             /** Size Bytes */
             size_bytes: number;
+            /** Title */
+            title?: string | null;
         };
         /** ErrorDetail */
         ErrorDetail: {
@@ -416,7 +543,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "missing_file" | "empty_file" | "invalid_pdf" | "unsupported_content_type" | "invalid_content_length" | "job_not_found" | "job_not_finished" | "invalid_job_id" | "content_too_large" | "storage_unavailable" | "artifact_invalid" | "job_state_unreadable" | "database_unavailable" | "queue_unavailable" | "artifact_not_available" | "unauthorized" | "document_not_found" | "invalid_checksum";
+            code: "missing_file" | "empty_file" | "invalid_pdf" | "unsupported_content_type" | "invalid_content_length" | "job_not_found" | "job_not_finished" | "job_already_finished" | "invalid_job_id" | "content_too_large" | "storage_unavailable" | "artifact_invalid" | "job_state_unreadable" | "database_unavailable" | "queue_unavailable" | "artifact_not_available" | "unauthorized" | "document_not_found" | "invalid_checksum" | "invalid_ets_edit" | "title_too_long";
             /** Message */
             message: string;
         };
@@ -509,7 +636,7 @@ export interface components {
             /** Warnings */
             warnings: string;
             /** References */
-            references: string;
+            references?: string | null;
             /** Eventid */
             eventID?: string | null;
             /** Preparations */
@@ -546,10 +673,32 @@ export interface components {
             occurrenceRemarks?: string | null;
         };
         /**
+         * EtsRowPatch
+         * @description Editable ETS field changes for one observation row.
+         */
+        EtsRowPatch: {
+            /**
+             * Row Index
+             * @description Zero-based observation index
+             */
+            row_index: number;
+            /**
+             * Fields
+             * @description Editable ETS column values to set; null or blank clears optional columns
+             */
+            fields: {
+                [key: string]: string | null;
+            };
+        };
+        /**
          * EtsRowsResponse
-         * @description The ETS rows for one done job, in observation order.
+         * @description The ETS dataset metadata and rows for one done job, in observation order.
          */
         EtsRowsResponse: {
+            /** Bibliographiccitation */
+            bibliographicCitation: string;
+            /** Author */
+            author: string;
             /** Rows */
             rows: components["schemas"]["EtsRow"][];
         };
@@ -583,12 +732,34 @@ export interface components {
             created_at: string;
             /** Display Name */
             display_name: string | null;
+            /** Title */
+            title: string | null;
             /** Parser */
             parser: string;
             /** Extractor */
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
@@ -672,12 +843,34 @@ export interface components {
             created_at: string;
             /** Display Name */
             display_name: string | null;
+            /** Title */
+            title: string | null;
             /** Parser */
             parser: string;
             /** Extractor */
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
@@ -688,10 +881,17 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "parsing" | "parsed" | "extracting" | "done";
+            /** Waiting For */
+            waiting_for: ("parser" | "extractor") | null;
+            /** Waiting Since */
+            waiting_since: string | null;
         };
         /**
          * JobResponse
          * @description One job. Its ETS rows are on ``GET /api/jobs/{job_id}/ets``.
+         *
+         *     ``waiting_for`` names the service the job is waiting for, and ``waiting_since``
+         *     is when that wait began. Both are null unless the stage deferred the job.
          */
         JobResponse: {
             /**
@@ -704,6 +904,10 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "parsing" | "parsed" | "extracting" | "done";
+            /** Waiting For */
+            waiting_for: ("parser" | "extractor") | null;
+            /** Waiting Since */
+            waiting_since: string | null;
         };
         /**
          * Observation
@@ -792,6 +996,8 @@ export interface components {
             measurementAccuracy?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Occurrenceid */
             occurrenceID?: (components["schemas"]["Citation"] | components["schemas"]["Interpretation"]) | null;
+            /** References */
+            references?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Eventid */
             eventID?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Preparations */
@@ -925,7 +1131,13 @@ export interface components {
              */
             code: "invalid_pdf" | "parse_failed" | "extraction_failed" | "timeout" | "deferral_expired" | "retries_exhausted" | "internal_error";
         };
-        /** TableCell */
+        /**
+         * TableCell
+         * @description One table cell.
+         *
+         *     ``lines`` index ``text`` the same way a text block's lines index its text.
+         *     An empty box and empty lines mean MinerU did not measure this cell.
+         */
         TableCell: {
             /** Row */
             row: number;
@@ -944,6 +1156,8 @@ export interface components {
              */
             colspan: number;
             bbox?: components["schemas"]["BoundingBox"] | null;
+            /** Lines */
+            lines?: components["schemas"]["TextLine"][];
         };
         /** TableContent */
         TableContent: {
@@ -971,13 +1185,17 @@ export interface components {
         };
         /**
          * TextLine
-         * @description One horizontal line, with a horizontal edge for each stored character.
+         * @description One line of text, with an edge for each stored character.
          *
          *     ``x0[i]`` and ``x1[i]`` are the glyph edges of ``text[start + i]`` on the block
          *     that owns this line. A null pair is a stored character with no ink: a space
          *     inserted between words, a hyphen removed at a line join, or MinerU's ``^{}``
-         *     and ``_{}`` markers. A glyph that covers several characters shares its box in equal slices.
-         *     Coordinates are stored to four decimal places.
+         *     and ``_{}`` markers. A rewritten span shares the box of the ink that did not
+         *     match those characters. A glyph that covers several characters shares its box
+         *     in equal slices. A horizontal line shares ``y0`` and ``y1``. A vertical line
+         *     also stores ``glyph_y0`` and ``glyph_y1``, one band per character, and the
+         *     line's own y is the union of those bands. Coordinates are stored to four
+         *     decimal places.
          */
         TextLine: {
             /** Start */
@@ -992,13 +1210,18 @@ export interface components {
             x0: (number | null)[];
             /** X1 */
             x1: (number | null)[];
+            /** Glyph Y0 */
+            glyph_y0?: (number | null)[] | null;
+            /** Glyph Y1 */
+            glyph_y1?: (number | null)[] | null;
         };
         /**
          * TextRange
-         * @description Half-open character range in one parser block.
+         * @description Half-open character range in one parser block or table cell.
          *
          *     ``start`` and ``end`` are Unicode code points, the same indexes as a Python
-         *     ``str``. ``end`` is greater than ``start``.
+         *     ``str``. ``end`` is greater than ``start``. When ``row`` and ``column`` are
+         *     set, the range slices the matching cell of a ``TableContent`` block.
          */
         TextRange: {
             /** Block Id */
@@ -1007,6 +1230,29 @@ export interface components {
             start: number;
             /** End */
             end: number;
+            /** Row */
+            row?: number | null;
+            /** Column */
+            column?: number | null;
+        };
+        /**
+         * UpdateDocumentRequest
+         * @description Set or clear the title shared by all jobs of a document.
+         */
+        UpdateDocumentRequest: {
+            /**
+             * Title
+             * @description Document title; null or blank clears it
+             */
+            title: string | null;
+        };
+        /**
+         * UpdateEtsRowsRequest
+         * @description Persist curator edits to one or more ETS rows of a done job.
+         */
+        UpdateEtsRowsRequest: {
+            /** Edits */
+            edits: components["schemas"]["EtsRowPatch"][];
         };
         /**
          * UploadLimitsResponse
@@ -1101,13 +1347,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Internal Server Error */
@@ -1235,13 +1481,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Unprocessable Content */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Service Unavailable */
@@ -1265,6 +1511,68 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentMetadataResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_document_api_documents__checksum__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                checksum: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDocumentRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -1428,7 +1736,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["JobResponse"] | components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobResponse"] | components["schemas"]["FailedJobFullResponse"])[];
+                    "application/json": (components["schemas"]["JobResponse"] | components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobResponse"] | components["schemas"]["FailedJobFullResponse"] | components["schemas"]["CancelledJobResponse"] | components["schemas"]["CancelledJobFullResponse"])[];
                 };
             };
             /** @description Unauthorized */
@@ -1552,7 +1860,7 @@ export interface operations {
     list_jobs_api_jobs_get: {
         parameters: {
             query?: {
-                status?: ("queued" | "parsing" | "parsed" | "extracting" | "done" | "failed") | null;
+                status?: ("queued" | "parsing" | "parsed" | "extracting" | "done" | "failed" | "cancelled") | null;
                 parser?: string | null;
                 detail?: "ets" | "full";
             };
@@ -1568,7 +1876,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["JobResponse"] | components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobResponse"] | components["schemas"]["FailedJobFullResponse"])[];
+                    "application/json": (components["schemas"]["JobResponse"] | components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobResponse"] | components["schemas"]["FailedJobFullResponse"] | components["schemas"]["CancelledJobResponse"] | components["schemas"]["CancelledJobFullResponse"])[];
                 };
             };
             /** @description Unauthorized */
@@ -1628,7 +1936,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobResponse"] | components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobResponse"] | components["schemas"]["FailedJobFullResponse"];
+                    "application/json": components["schemas"]["JobResponse"] | components["schemas"]["JobFullResponse"] | components["schemas"]["FailedJobResponse"] | components["schemas"]["FailedJobFullResponse"] | components["schemas"]["CancelledJobResponse"] | components["schemas"]["CancelledJobFullResponse"];
                 };
             };
             /** @description Unauthorized */
@@ -1743,6 +2051,84 @@ export interface operations {
             };
         };
     };
+    cancel_job_api_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: {
+                detail?: "ets" | "full";
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelledJobResponse"] | components["schemas"]["CancelledJobFullResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     job_ets_api_jobs__job_id__ets_get: {
         parameters: {
             query?: never;
@@ -1753,6 +2139,86 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EtsRowsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    patch_job_ets_api_jobs__job_id__ets_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEtsRowsRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

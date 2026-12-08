@@ -112,6 +112,27 @@
   font-size: var(--text-sm);
 }
 
+.job-stored {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+}
+
+.job-stored .job-field {
+  flex: 1 1 16rem;
+  align-items: stretch;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.job-stored select {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
 /* A card for each parser and each extractor. A parser card adds a line on when to choose it.
    The chosen card is filled and outlined. The cards keep their width, so the choice does not
    stretch across. */
@@ -223,6 +244,31 @@
 
 .job-file-name {
   font-weight: 600;
+}
+
+/* The file is a PDF the API already has: its current name, and what a new title does. */
+.job-file-existing {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-warning);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.job-file-title {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 100%;
+  min-width: 0;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.job-file-title input {
+  width: 100%;
+  min-width: 0;
 }
 
 .job-file-size,
@@ -475,12 +521,38 @@
   overflow-wrap: anywhere;
 }
 
-/* Delete job (#404): the button under the summary, and the question that replaces it. */
-.job-delete {
+/* Document titles (#427) use the same controls and spacing as the other forms. */
+.document-title-editor {
+  margin: var(--space-4) 0;
+}
+
+.document-title-editor > p {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.document-title-editor form {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 40rem;
+}
+
+.document-title-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* Delete job (#404) and Cancel job (#429): the button under the summary, and the question
+   that replaces it. */
+.job-delete,
+.job-cancel {
   margin: var(--space-4) 0 0;
 }
 
-.job-delete-confirm {
+.job-delete-confirm,
+.job-cancel-confirm {
   margin-top: var(--space-4);
   padding: var(--space-4);
   border: 1px solid var(--color-border);
@@ -488,15 +560,18 @@
   background: var(--color-surface-muted);
 }
 
-.job-delete-confirm p {
+.job-delete-confirm p,
+.job-cancel-confirm p {
   margin: 0;
 }
 
-.job-delete-confirm p + p {
+.job-delete-confirm p + p,
+.job-cancel-confirm p + p {
   margin-top: var(--space-3);
 }
 
-.job-delete-actions {
+.job-delete-actions,
+.job-cancel-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
@@ -505,6 +580,12 @@
 /* "Status: queued" as one badge: the words stay together for screen readers and tests. */
 .job-status-line {
   margin-bottom: var(--space-4);
+}
+
+.job-waiting,
+.job-cancelled,
+.job-cancel-late {
+  margin: 0 0 var(--space-4);
 }
 
 .job-failure {
@@ -523,6 +604,20 @@
   align-items: center;
   gap: var(--space-2) var(--space-4);
   margin-bottom: var(--space-3);
+}
+
+.results-save-status {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.results-save-error {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .results-toolbar label {
@@ -674,9 +769,38 @@
   white-space: pre-line;
 }
 
+.results-field-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.results-field-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.results-field-textarea {
+  resize: vertical;
+  min-height: 2.5rem;
+}
+
 .results-field-warning {
   display: block;
   color: var(--color-warning);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.results-field-error {
+  display: block;
+  color: var(--color-danger);
   font-size: var(--text-sm);
   font-weight: 600;
 }

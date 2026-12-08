@@ -58,6 +58,7 @@ const TEXT: [string, string][] = [
   ["color-status-queued", "color-status-queued-bg"],
   ["color-status-running", "color-status-running-bg"],
   ["color-status-parsed", "color-status-parsed-bg"],
+  ["color-status-waiting", "color-status-waiting-bg"],
   ["color-status-done", "color-status-done-bg"],
   ["color-status-failed", "color-status-failed-bg"],
 ];

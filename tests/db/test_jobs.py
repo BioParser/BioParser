@@ -27,7 +27,7 @@ from bioparser.db.engine import (
     sync_database_url,
 )
 from bioparser.db.migrate import upgrade
-from bioparser.jobs import CorruptJobStateError, JobState, JobStatus
+from bioparser.jobs import JOB_STATE_SCHEMA_VERSION, CorruptJobStateError, JobState, JobStatus
 
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 CHECKSUM = "ab" * 32
@@ -92,7 +92,7 @@ def _queued(job_id: uuid.UUID, **overrides: object) -> JobState:
     fields: dict[str, object] = {
         "job_id": job_id,
         "status": "queued",
-        "parser": "default",
+        "parser": "mineru",
         "extractor": "default",
         "document_checksum": CHECKSUM,
         "created_at": CREATED_AT,
@@ -239,16 +239,17 @@ async def test_job_reads_join_the_document_including_a_missing_name(database: st
         absent = await job_queries.list_jobs_for_document(connection, "ef" * 32)
 
     assert len(loaded_rows) == 1
-    loaded_state, loaded_name = loaded_rows[0]
+    loaded_state, loaded_name, loaded_title = loaded_rows[0]
     assert loaded_state.document_checksum == named_checksum
     assert loaded_name == "paper.pdf"
+    assert loaded_title is None
     assert len(missing_rows) == 1
     assert missing_rows[0][1] is None
-    names = {state.job_id: name for state, name in listed}
+    names = {state.job_id: name for state, name, _title in listed}
     assert names[named.job_id] == "paper.pdf"
     assert names[unnamed.job_id] is None
     assert named_jobs is not None
-    assert [state.job_id for state, _name in named_jobs] == [named.job_id]
+    assert [state.job_id for state, _name, _title in named_jobs] == [named.job_id]
     assert absent is None
 
 
@@ -473,12 +474,13 @@ _STATUS_FIELDS: dict[str, dict[str, object]] = {
     "extracting": {"parse_result_ref": "parsed"},
     "done": {"parse_result_ref": "parsed", "extract_result_ref": "extracted"},
     "failed": {"error_code": "invalid_pdf", "failed_stage": "parsing"},
+    "cancelled": {"parse_result_ref": "parsed", "cancelled_stage": "parsed"},
 }
 
 
 @pytest.mark.integration
 @pytest.mark.anyio
-async def test_delete_finished_removes_only_a_done_or_failed_job(database: str) -> None:
+async def test_delete_finished_removes_only_a_finished_job(database: str) -> None:
     states = {
         status: _queued(uuid.uuid4(), status=status, **fields)
         for status, fields in _STATUS_FIELDS.items()
@@ -502,11 +504,12 @@ async def test_delete_finished_removes_only_a_done_or_failed_job(database: str) 
         "extracting": "not_finished",
         "done": "deleted",
         "failed": "deleted",
+        "cancelled": "deleted",
     }
     assert missing == "missing"
     assert document is not None
     assert remaining is not None
-    assert {state.status for state, _name in remaining} == {
+    assert {state.status for state, _name, _title in remaining} == {
         "queued",
         "parsing",
         "parsed",
@@ -515,7 +518,176 @@ async def test_delete_finished_removes_only_a_done_or_failed_job(database: str) 
     # A soft delete: the rows stay, marked deleted, and the active jobs are not marked.
     for status, state in states.items():
         deleted_at = await _deleted_at(state.job_id)
-        assert (deleted_at is not None) == (status in ("done", "failed")), status
+        assert (deleted_at is not None) == (status in ("done", "failed", "cancelled")), status
+
+
+async def _cancel(job_id: uuid.UUID) -> str:
+    async with db_engine.transaction() as connection:
+        return await job_queries.cancel_unfinished(connection, job_id)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_cancel_stops_every_unfinished_job_and_refuses_a_finished_one(
+    database: str,
+) -> None:
+    states = {
+        status: _queued(uuid.uuid4(), status=status, **fields)
+        for status, fields in _STATUS_FIELDS.items()
+    }
+    for state in states.values():
+        await _create(state)
+
+    outcomes = {status: await _cancel(state.job_id) for status, state in states.items()}
+
+    assert outcomes == {
+        "queued": "cancelled",
+        "parsing": "cancelled",
+        "parsed": "cancelled",
+        "extracting": "cancelled",
+        "done": "finished",
+        "failed": "finished",
+        "cancelled": "finished",
+    }
+    for status, state in states.items():
+        stored = await _get(state.job_id)
+        assert stored is not None
+        if status in ("done", "failed", "cancelled"):
+            assert stored.status == status
+            assert stored.cancelled_stage == state.cancelled_stage
+            continue
+        assert stored.status == "cancelled"
+        assert stored.cancelled_stage == status
+        # The parser artifact stays, so running the job again can reuse it.
+        assert stored.parse_result_ref == state.parse_result_ref
+        assert stored.claims("parsing") == state.parsing_claims
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_cancel_ends_the_wait(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+
+    assert await _cancel(state.job_id) == "cancelled"
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.waiting_for is None
+    assert stored.waiting_since is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_cancel_of_a_missing_or_deleted_job_is_missing(database: str) -> None:
+    done = _queued(uuid.uuid4(), status="done", **_STATUS_FIELDS["done"])
+    await _create(done)
+    async with db_engine.transaction() as connection:
+        assert await job_queries.delete_finished(connection, done.job_id) == "deleted"
+
+    assert await _cancel(done.job_id) == "missing"
+    assert await _cancel(uuid.uuid4()) == "missing"
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_result_recorded_after_a_cancel_is_discarded(database: str) -> None:
+    parsing = _queued(uuid.uuid4(), status="parsing", parsing_claims=1)
+    extracting = _queued(
+        uuid.uuid4(), status="extracting", parse_result_ref="parsed", extracting_claims=1
+    )
+    await _create(parsing)
+    await _create(extracting)
+
+    assert await _cancel(parsing.job_id) == "cancelled"
+    assert await _cancel(extracting.job_id) == "cancelled"
+    async with db_engine.transaction() as connection:
+        assert await job_queries.record_parsed(connection, parsing.job_id, "parsed") is False
+        assert await job_queries.record_done(connection, extracting.job_id, "extracted") is False
+
+    stored_parse = await _get(parsing.job_id)
+    stored_extract = await _get(extracting.job_id)
+    assert stored_parse is not None
+    assert stored_extract is not None
+    assert (stored_parse.status, stored_parse.parse_result_ref) == ("cancelled", None)
+    assert (stored_extract.status, stored_extract.extract_result_ref) == ("cancelled", None)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_cancel_after_done_is_refused_and_keeps_the_result(database: str) -> None:
+    state = _queued(uuid.uuid4(), status="extracting", parse_result_ref="parsed")
+    await _create(state)
+    async with db_engine.transaction() as connection:
+        assert await job_queries.record_done(connection, state.job_id, "extracted") is True
+
+    assert await _cancel(state.job_id) == "finished"
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert (stored.status, stored.extract_result_ref) == ("done", "extracted")
+
+
+async def _record_result(job_id: uuid.UUID, stage: str) -> bool:
+    async with db_engine.transaction() as connection:
+        if stage == "parsing":
+            return await job_queries.record_parsed(connection, job_id, "parsed")
+        return await job_queries.record_done(connection, job_id, "extracted")
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["parsing", "extracting"])
+async def test_a_cancel_racing_a_recorded_result_leaves_one_consistent_outcome(
+    database: str, stage: str
+) -> None:
+    import asyncio
+
+    fields: dict[str, object] = {"parse_result_ref": "parsed"} if stage == "extracting" else {}
+    for _ in range(20):
+        state = _queued(uuid.uuid4(), status=stage, **fields)
+        await _create(state)
+
+        cancelled, recorded = await asyncio.gather(
+            _cancel(state.job_id), _record_result(state.job_id, stage)
+        )
+        stored = await _get(state.job_id)
+        assert stored is not None
+        if stage == "parsing":
+            # parsed is not final, so a cancel that comes second still lands.
+            assert cancelled == "cancelled"
+            assert stored.status == "cancelled"
+            assert stored.cancelled_stage == ("parsed" if recorded else "parsing")
+            assert (stored.parse_result_ref is not None) is recorded
+        else:
+            # Exactly one of the two writes lands.
+            assert (cancelled == "cancelled") is not recorded
+            assert stored.status == ("done" if recorded else "cancelled")
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "status = 'cancelled'",
+        "status = 'cancelled', cancelled_stage = 'parsed'",
+        "cancelled_stage = 'queued'",
+        "status = 'cancelled', cancelled_stage = 'done'",
+    ],
+)
+async def test_the_database_refuses_a_cancel_that_does_not_fit_the_row(
+    database: str, assignment: str
+) -> None:
+    """jobs_cancelled_stage_check holds the rule even for a write that skips cancel_unfinished."""
+    state = _queued(uuid.uuid4())
+    await _create(state)
+
+    with pytest.raises(DatabaseError):
+        async with db_engine.transaction() as connection:
+            await connection.execute(
+                text(f"UPDATE jobs SET {assignment} WHERE job_id = :job_id"),
+                {"job_id": state.job_id},
+            )
 
 
 @pytest.mark.integration
@@ -535,7 +707,7 @@ async def test_delete_finished_removes_only_the_given_job(database: str) -> None
         assert await job_queries.delete_finished(connection, deleted.job_id) == "deleted"
         listed = await job_queries.list_jobs(connection)
 
-    assert {state.job_id for state, _name in listed} == {
+    assert {state.job_id for state, _name, _title in listed} == {
         same_document.job_id,
         other_document.job_id,
     }
@@ -615,6 +787,188 @@ async def test_the_database_refuses_to_delete_an_active_job(database: str) -> No
             )
 
     assert await _deleted_at(state.job_id) is None
+
+
+_PARSE_STAGE = ("queued", "parsing")
+
+
+async def _record_waiting(job_id: uuid.UUID, from_statuses: tuple[str, ...] = _PARSE_STAGE) -> bool:
+    async with db_engine.transaction() as connection:
+        return await job_queries.record_waiting(
+            connection, job_id, "parser", from_statuses=from_statuses
+        )
+
+
+async def _claim_parse(job_id: uuid.UUID, max_claims: int = 2) -> str:
+    async with db_engine.transaction() as connection:
+        return await job_queries.claim(
+            connection,
+            job_id,
+            status="parsing",
+            from_statuses=_PARSE_STAGE,
+            max_claims=max_claims,
+        )
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_record_waiting_sets_the_wait_once_and_keeps_its_start(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+
+    assert await _record_waiting(state.job_id) is True
+    first = await _get(state.job_id)
+    assert first is not None
+    assert first.status == "queued"
+    assert first.waiting_for == "parser"
+    assert first.waiting_since is not None
+    assert first.parsing_claims == 0
+
+    # The same wait again changes nothing, not even updated_at.
+    assert await _record_waiting(state.job_id) is False
+    assert await _get(state.job_id) == first
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_record_waiting_leaves_a_job_that_moved_on(database: str) -> None:
+    state = _queued(uuid.uuid4(), status="parsed", parse_result_ref=str(uuid.uuid4()))
+    await _create(state)
+
+    assert await _record_waiting(state.job_id) is False
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.waiting_for is None
+    assert stored.waiting_since is None
+
+
+async def _clear_waiting(job_id: uuid.UUID, from_statuses: tuple[str, ...] = _PARSE_STAGE) -> bool:
+    async with db_engine.transaction() as connection:
+        return await job_queries.clear_waiting(connection, job_id, from_statuses=from_statuses)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_clear_waiting_ends_the_wait_and_the_next_one_starts_again(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+    first = await _get(state.job_id)
+    assert first is not None
+    assert first.waiting_since is not None
+
+    assert await _clear_waiting(state.job_id) is True
+    cleared = await _get(state.job_id)
+    assert cleared is not None
+    assert cleared.status == "queued"
+    assert cleared.parsing_claims == 0
+    assert cleared.waiting_for is None
+    assert cleared.waiting_since is None
+
+    # A row with no wait is not written again.
+    assert await _clear_waiting(state.job_id) is False
+    assert await _get(state.job_id) == cleared
+
+    assert await _record_waiting(state.job_id) is True
+    second = await _get(state.job_id)
+    assert second is not None
+    assert second.waiting_since is not None
+    assert second.waiting_since > first.waiting_since
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_clear_waiting_leaves_a_job_outside_the_stage(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+
+    assert await _clear_waiting(state.job_id, from_statuses=("parsed", "extracting")) is False
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.waiting_for == "parser"
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_claim_ends_the_wait(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+
+    assert await _claim_parse(state.job_id) == "claimed"
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.status == "parsing"
+    assert stored.waiting_for is None
+    assert stored.waiting_since is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_claim_at_the_cap_ends_the_wait(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    assert await _claim_parse(state.job_id, max_claims=1) == "claimed"
+    await _record_waiting(state.job_id)
+
+    assert await _claim_parse(state.job_id, max_claims=1) == "exhausted"
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.status == "failed"
+    assert stored.waiting_for is None
+    assert stored.waiting_since is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_mark_failed_ends_the_wait(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    await _record_waiting(state.job_id)
+
+    async with db_engine.transaction() as connection:
+        outcome = await job_queries.mark_failed(
+            connection, state.job_id, "deferral_expired", from_statuses=_PARSE_STAGE
+        )
+
+    assert outcome == "recorded"
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.status == "failed"
+    assert stored.failed_stage == "queued"
+    assert stored.waiting_for is None
+    assert stored.waiting_since is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "assignment"),
+    [
+        ("queued", "waiting_for = 'extractor', waiting_since = now()"),
+        ("parsed", "waiting_for = 'parser', waiting_since = now()"),
+        ("queued", "waiting_for = 'parser'"),
+        ("queued", "waiting_since = now()"),
+        ("queued", "waiting_for = 'vllm', waiting_since = now()"),
+    ],
+)
+async def test_the_database_refuses_a_wait_that_does_not_fit_the_status(
+    database: str, status: str, assignment: str
+) -> None:
+    """jobs_waiting_check holds the rule even for a write that skips record_waiting."""
+    fields: dict[str, object] = {"status": status}
+    if status == "parsed":
+        fields["parse_result_ref"] = str(uuid.uuid4())
+    state = _queued(uuid.uuid4(), **fields)
+    await _create(state)
+
+    with pytest.raises(DatabaseError):
+        async with db_engine.transaction() as connection:
+            await connection.execute(
+                text(f"UPDATE jobs SET {assignment} WHERE job_id = :job_id"),
+                {"job_id": state.job_id},
+            )
 
 
 @pytest.mark.integration
@@ -703,6 +1057,72 @@ async def test_concurrent_jobs_remain_independent(database: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.anyio
+async def test_list_jobs_loads_a_retired_default_parser(database: str) -> None:
+    legacy_id = uuid.uuid4()
+    current_id = uuid.uuid4()
+    await _create(_queued(current_id))
+    parse_ref = str(uuid.uuid4())
+    extract_ref = str(uuid.uuid4())
+    engine = create_engine(sync_database_url(database))
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
+                "document_checksum, parse_result_ref, extract_result_ref) "
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'done', 'default', 'default', :checksum, :parse_ref, :extract_ref)"
+            ),
+            {
+                "job_id": legacy_id,
+                "checksum": CHECKSUM,
+                "parse_ref": parse_ref,
+                "extract_ref": extract_ref,
+            },
+        )
+    engine.dispose()
+
+    async with db_engine.transaction() as connection:
+        listed = await job_queries.list_jobs(connection)
+    by_id = {state.job_id: state for state, _, _ in listed}
+    assert current_id in by_id
+    assert legacy_id in by_id
+    assert by_id[legacy_id].parser == "default"
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_list_jobs_loads_a_retired_mendel_extractor(database: str) -> None:
+    mendel_id = uuid.uuid4()
+    current_id = uuid.uuid4()
+    await _create(_queued(current_id))
+    parse_ref = str(uuid.uuid4())
+    extract_ref = str(uuid.uuid4())
+    engine = create_engine(sync_database_url(database))
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
+                "document_checksum, parse_result_ref, extract_result_ref) "
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'done', 'default', 'mendel', :checksum, :parse_ref, :extract_ref)"
+            ),
+            {
+                "job_id": mendel_id,
+                "checksum": CHECKSUM,
+                "parse_ref": parse_ref,
+                "extract_ref": extract_ref,
+            },
+        )
+    engine.dispose()
+
+    async with db_engine.transaction() as connection:
+        listed = await job_queries.list_jobs(connection)
+    by_id = {state.job_id: state for state, _, _ in listed}
+    assert current_id in by_id
+    assert mendel_id in by_id
+    assert by_id[mendel_id].extractor == "mendel"
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
 async def test_corrupt_stored_state_raises(database: str) -> None:
     job_id = uuid.uuid4()
     engine = create_engine(sync_database_url(database))
@@ -718,7 +1138,7 @@ async def test_corrupt_stored_state_raises(database: str) -> None:
             text(
                 "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, "
                 "document_checksum) "
-                "VALUES (:job_id, 1, 'queued', 'default', 'default', :checksum)"
+                f"VALUES (:job_id, {JOB_STATE_SCHEMA_VERSION}, 'queued', 'unknown-parser', 'default', :checksum)"
             ),
             {"job_id": job_id, "checksum": CHECKSUM},
         )
@@ -909,8 +1329,9 @@ async def test_migrated_status_check_accepts_exactly_the_job_statuses(database: 
         "VALUES (:checksum, NULL, 0) ON CONFLICT (checksum) DO NOTHING"
     )
     job_insert = text(
-        "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, document_checksum) "
-        "VALUES (:job_id, 2, :status, 'default', 'default', :checksum)"
+        "INSERT INTO jobs (job_id, schema_version, status, parser, extractor, document_checksum, "
+        "cancelled_stage) "
+        "VALUES (:job_id, 2, :status, 'default', 'default', :checksum, :cancelled_stage)"
     )
     engine = create_engine(sync_database_url(database))
     try:
@@ -920,12 +1341,227 @@ async def test_migrated_status_check_accepts_exactly_the_job_statuses(database: 
             with engine.begin() as connection:
                 connection.execute(
                     job_insert,
-                    {"job_id": uuid.uuid4(), "status": status, "checksum": CHECKSUM},
+                    {
+                        "job_id": uuid.uuid4(),
+                        "status": status,
+                        "checksum": CHECKSUM,
+                        # A cancelled row must say where it stopped (jobs_cancelled_stage_check).
+                        "cancelled_stage": "queued" if status == "cancelled" else None,
+                    },
                 )
         with pytest.raises(IntegrityError), engine.begin() as connection:
             connection.execute(
                 job_insert,
-                {"job_id": uuid.uuid4(), "status": "not_a_status", "checksum": CHECKSUM},
+                {
+                    "job_id": uuid.uuid4(),
+                    "status": "not_a_status",
+                    "checksum": CHECKSUM,
+                    "cancelled_stage": None,
+                },
             )
     finally:
         engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_release_claim_decrements_only_matching_active_stage(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    assert await _claim_parse(state.job_id, max_claims=1) == "claimed"
+
+    async with db_engine.transaction() as connection:
+        # Wrong stage status leaves the claim untouched.
+        assert (
+            await job_queries.release_claim(connection, state.job_id, status="extracting") is False
+        )
+        assert await job_queries.release_claim(connection, state.job_id, status="parsing") is True
+        # Already at 0: does not go negative.
+        assert await job_queries.release_claim(connection, state.job_id, status="parsing") is False
+
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.status == "parsing"
+    assert stored.parsing_claims == 0
+    # Re-claiming with max_claims=1 succeeds instead of marking retries_exhausted.
+    assert await _claim_parse(state.job_id, max_claims=1) == "claimed"
+
+
+# --- stage times -------------------------------------------------------
+
+_PARSE_FROM = ("queued", "parsing")
+_EXTRACT_FROM = ("parsed", "extracting")
+LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
+
+
+async def _claim(job_id: uuid.UUID, status: JobStatus, *, max_claims: int = 3) -> str:
+    async with db_engine.transaction() as connection:
+        return await job_queries.claim(
+            connection,
+            job_id,
+            status=status,
+            from_statuses=_PARSE_FROM if status == "parsing" else _EXTRACT_FROM,
+            max_claims=max_claims,
+        )
+
+
+async def _backdate(job_id: uuid.UUID, column: str) -> None:
+    """Move one stage time far back, so a later write is told apart from it."""
+    async with db_engine.transaction() as connection:
+        await connection.execute(
+            text(f"UPDATE jobs SET {column} = :at WHERE job_id = :job_id"),
+            {"at": LONG_AGO, "job_id": job_id},
+        )
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_job_records_each_stage_time_on_its_way_to_done(database: str) -> None:
+    created = await _create(_queued(uuid.uuid4()))
+    job_id = created.job_id
+
+    assert await _claim(job_id, "parsing") == "claimed"
+    async with db_engine.transaction() as connection:
+        assert await job_queries.record_parsed(connection, job_id, "parsed")
+    parsed = await _get(job_id)
+    assert parsed is not None
+    assert parsed.extracting_started_at is None
+    assert parsed.finished_at is None
+
+    assert await _claim(job_id, "extracting") == "claimed"
+    async with db_engine.transaction() as connection:
+        assert await job_queries.record_done(connection, job_id, "extracted")
+
+    done = await _get(job_id)
+    assert done is not None
+    times = [
+        done.created_at,
+        done.parsing_started_at,
+        done.parsed_at,
+        done.extracting_started_at,
+        done.finished_at,
+    ]
+    assert None not in times
+    assert times == sorted(times)  # type: ignore[type-var]
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "column"),
+    [("parsing", "parsing_started_at"), ("extracting", "extracting_started_at")],
+)
+async def test_a_retried_claim_restarts_its_stage_time(
+    database: str, status: JobStatus, column: str
+) -> None:
+    """Only the attempt that runs last, and so the one that succeeds, is timed."""
+    fields = _STATUS_FIELDS["queued" if status == "parsing" else "parsed"]
+    state = _queued(uuid.uuid4(), status="queued" if status == "parsing" else "parsed", **fields)
+    if status == "extracting":
+        state = state.with_changes(parsed_at=CREATED_AT)
+    await _create(state)
+
+    assert await _claim(state.job_id, status) == "claimed"
+    await _backdate(state.job_id, column)
+    assert await _claim(state.job_id, status) == "claimed"
+
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.claims(status) == 2
+    started = getattr(stored, column)
+    assert started is not None
+    assert started > LONG_AGO
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_failure_records_when_the_job_ended(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    assert await _claim(state.job_id, "parsing") == "claimed"
+    async with db_engine.transaction() as connection:
+        outcome = await job_queries.mark_failed(
+            connection, state.job_id, "parse_failed", from_statuses=_PARSE_FROM
+        )
+    assert outcome == "recorded"
+
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.parsing_started_at is not None
+    assert stored.parsed_at is None
+    assert stored.finished_at is not None
+    assert stored.finished_at >= stored.parsing_started_at
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_claim_past_the_cap_records_when_the_job_ended(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    assert await _claim(state.job_id, "parsing", max_claims=1) == "claimed"
+    await _backdate(state.job_id, "parsing_started_at")
+    assert await _claim(state.job_id, "parsing", max_claims=1) == "exhausted"
+
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.status == "failed"
+    assert stored.finished_at is not None
+    # The refused claim did not start an attempt.
+    assert stored.parsing_started_at == LONG_AGO
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_cancel_records_when_the_job_ended(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+
+    assert await _cancel(state.job_id) == "cancelled"
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.finished_at is not None
+    assert stored.parsing_started_at is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_a_skipped_write_leaves_the_stage_times(database: str) -> None:
+    """A late result for a cancelled job, or a claim of a finished one, writes no time."""
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    assert await _cancel(state.job_id) == "cancelled"
+    await _backdate(state.job_id, "finished_at")
+
+    assert await _claim(state.job_id, "parsing") == "skipped"
+    async with db_engine.transaction() as connection:
+        assert not await job_queries.record_parsed(connection, state.job_id, "parsed")
+        assert await job_queries.cancel_unfinished(connection, state.job_id) == "finished"
+
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.parsing_started_at is None
+    assert stored.parsed_at is None
+    assert stored.finished_at == LONG_AGO
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "column", "check"),
+    [
+        ("queued", "parsing_started_at", "jobs_parsing_started_at_check"),
+        ("parsing", "parsed_at", "jobs_parsed_at_check"),
+        ("parsed", "extracting_started_at", "jobs_extracting_started_at_check"),
+        ("extracting", "finished_at", "jobs_finished_at_check"),
+    ],
+)
+async def test_the_database_refuses_a_stage_time_before_its_status(
+    database: str, status: str, column: str, check: str
+) -> None:
+    state = _queued(uuid.uuid4(), status=status, **_STATUS_FIELDS[status])
+    await _create(state)
+
+    with pytest.raises(DatabaseError) as raised:
+        await _backdate(state.job_id, column)
+    assert isinstance(raised.value.__cause__, IntegrityError)
+    assert check in str(raised.value.__cause__)

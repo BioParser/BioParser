@@ -8,10 +8,15 @@ import { JobDetailPage } from "./JobDetailPage";
 const metadata = {
   job_id: "abc",
   display_name: "study.pdf",
+  title: null,
   parser: "mineru",
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
 };
 const clients: QueryClient[] = [];
 afterEach(() => {
@@ -41,7 +46,13 @@ function renderPage() {
 
 // A done job's page also loads its results, so /ets answers with an empty result.
 function answer(path: RequestInfo | URL, job: object): Response {
-  return String(path).endsWith("/ets") ? Response.json({ rows: [] }) : Response.json(job);
+  return String(path).endsWith("/ets")
+    ? Response.json({
+        bibliographicCitation: metadata.document_checksum,
+        author: "BioParser",
+        rows: [],
+      })
+    : Response.json(job);
 }
 
 function stubJob(status: JobStatusResponse["status"]) {
@@ -57,6 +68,34 @@ async function tick(ms = 10) {
 }
 
 describe("JobDetailPage", () => {
+  it.each([
+    { title: "A paper title", display_name: "paper.pdf", expected: "A paper title" },
+    { title: "A paper title", display_name: null, expected: "A paper title" },
+    { title: null, display_name: "paper.pdf", expected: "paper.pdf" },
+    { title: "", display_name: "paper.pdf", expected: "paper.pdf" },
+    { title: null, display_name: null, expected: "Unnamed PDF" },
+    { title: null, display_name: "", expected: "Unnamed PDF" },
+  ])(
+    "shows $expected for title=$title and filename=$display_name",
+    async ({ title, display_name, expected }) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({
+            ...metadata,
+            title,
+            display_name,
+            status: "queued",
+          }),
+        ),
+      );
+      renderPage();
+      const heading = await screen.findByRole("heading", { name: expected });
+      const filename = heading.parentElement?.querySelector(".document-filename");
+      expect(filename?.textContent ?? null).toBe(title && display_name ? display_name : null);
+    },
+  );
+
   it.each(["queued", "parsing", "parsed", "extracting", "done"] as const)(
     "shows %s and all five stages",
     async (status) => {
@@ -76,6 +115,79 @@ describe("JobDetailPage", () => {
     },
   );
 
+  // The value beside a label in the job's details.
+  function detail(label: string): string | null | undefined {
+    return screen.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+  }
+
+  it("shows how long the parse, the extraction and the whole job took", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: RequestInfo | URL) =>
+        answer(path, {
+          ...metadata,
+          status: "done",
+          waiting_for: null,
+          waiting_since: null,
+          parsing_started_at: "2026-11-10T10:01:00Z",
+          parsed_at: "2026-11-10T10:03:00Z",
+          extracting_started_at: "2026-11-10T10:04:00Z",
+          finished_at: "2026-11-10T10:09:30Z",
+        }),
+      ),
+    );
+    renderPage();
+    await screen.findByText("Status: done");
+    expect(detail("Parse time")).toBe("2 min");
+    expect(detail("Extraction time")).toBe("5 min 30 s");
+    // From the upload to the result: the queue and any wait count too.
+    expect(detail("Total time")).toBe("9 min 30 s");
+    const total = screen.getByText("9 min 30 s");
+    expect(total.tagName).toBe("TIME");
+    expect(total.getAttribute("datetime")).toBe("PT570S");
+  });
+
+  it("counts a running job's time up while the page is open", async () => {
+    vi.useFakeTimers({ now: new Date("2026-11-10T10:00:40Z") });
+    stubJob("parsing");
+    renderPage();
+    await tick();
+    expect(detail("Parse time")).toBe("—");
+    expect(detail("Total time")).toBe("40 s so far");
+    await tick(2000);
+    expect(detail("Total time")).toBe("42 s so far");
+  });
+
+  it("says a failed job's time ran until it failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          ...metadata,
+          status: "failed",
+          error: { code: "parse_failed" },
+          failed_stage: "parsing",
+          parsing_started_at: "2026-11-10T10:00:05Z",
+          finished_at: "2026-11-10T10:01:00Z",
+        }),
+      ),
+    );
+    renderPage();
+    await screen.findByText("Status: failed");
+    expect(detail("Parse time")).toBe("—");
+    expect(detail("Extraction time")).toBe("—");
+    expect(detail("Total time")).toBe("1 min, until it failed");
+  });
+
+  it("shows no times for a job older than the stage times", async () => {
+    stubJob("done");
+    renderPage();
+    await screen.findByText("Status: done");
+    expect(detail("Parse time")).toBe("—");
+    expect(detail("Extraction time")).toBe("—");
+    expect(detail("Total time")).toBe("—");
+  });
+
   it("shows the file, job ID, parser, extractor and creation time", async () => {
     stubJob("queued");
     renderPage();
@@ -84,6 +196,39 @@ describe("JobDetailPage", () => {
     expect(screen.getByText("mineru")).toBeDefined();
     expect(screen.getByText("default")).toBeDefined();
     expect(document.querySelector("time")?.dateTime).toBe(metadata.created_at);
+  });
+
+  it.each([
+    ["queued", "parser", "MinerU"],
+    ["parsing", "parser", "MinerU"],
+    ["parsed", "extractor", "the extraction model"],
+  ] as const)(
+    "shows that a %s job waits for the %s and since when",
+    async (status, waiting, service) => {
+      const since = "2026-11-21T08:49:00Z";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({ ...metadata, status, waiting_for: waiting, waiting_since: since }),
+        ),
+      );
+      renderPage();
+      await screen.findByText(`Status: ${status}`);
+      const time = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const line = document.querySelector(".job-waiting");
+      expect(line?.textContent).toBe(
+        `Waiting for ${service} since ${time}. The job fails if ${service} isn't able to start it within an hour.`,
+      );
+      expect(line?.querySelector("time")?.dateTime).toBe(since);
+    },
+  );
+
+  it("says nothing about waiting when the job is not waiting", async () => {
+    stubJob("queued");
+    renderPage();
+    await screen.findByText("Status: queued");
+    expect(document.querySelector(".job-waiting")).toBeNull();
+    expect(screen.queryByText(/Waiting for/)).toBeNull();
   });
 
   it("asks for the stored record with detail=full", async () => {

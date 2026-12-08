@@ -17,6 +17,8 @@ from bioparser.parser.models import (
     Page,
     ParserArtifact,
     ParserInfo,
+    TableCell,
+    TableContent,
     TextContent,
 )
 
@@ -42,7 +44,7 @@ def _paper(*texts: str) -> ParserArtifact:
     return ParserArtifact(
         schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
         checksum="a" * 64,
-        parser=ParserInfo(name="default", version="1", configuration={}),
+        parser=ParserInfo(name="mineru", version="1", configuration={}),
         pages=[
             Page(
                 page_number=1,
@@ -152,3 +154,119 @@ def test_a_correction_checks_the_narrow_citation() -> None:
 
     with pytest.raises(ExtractionFailedError):
         reject_mismatched_ranges([observation], _paper())
+
+
+def _table_paper() -> ParserArtifact:
+    return ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="a" * 64,
+        parser=ParserInfo(name="mineru", version="5", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="t0",
+                        order=0,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Taxon"),
+                                TableCell(row=0, column=1, text="Body mass (g)"),
+                                TableCell(row=1, column=0, text="Mus musculus"),
+                                TableCell(row=1, column=1, text="12.5 ± 0.4"),
+                            ]
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+
+
+def _cell_cite(text: str, row: int, column: int, start: int = 0) -> Citation:
+    return Citation(
+        text=text,
+        evidence=[
+            TextRange(block_id="t0", row=row, column=column, start=start, end=start + len(text))
+        ],
+    )
+
+
+def test_table_cell_ranges_are_verified_against_cell_text() -> None:
+    obs = Observation(
+        verbatimTraitName=_cell_cite("Body mass", 0, 1, 0),
+        verbatimScientificName=_cell_cite("Mus musculus", 1, 0, 0),
+        verbatimTraitValue=_cell_cite("12.5", 1, 1, 0),
+        verbatimTraitUnit=_cell_cite("g", 0, 1, 11),
+        dispersion=_cell_cite("0.4", 1, 1, 7),
+    )
+    reject_mismatched_ranges([obs], _table_paper())
+
+
+def test_table_cell_mismatches_and_wrong_block_kinds_are_rejected() -> None:
+    valid = Observation(
+        verbatimTraitName=_cell_cite("Body mass", 0, 1, 0),
+        verbatimTraitValue=_cell_cite("12.5", 1, 1, 0),
+    )
+    # Missing cell coordinate
+    with pytest.raises(ExtractionFailedError):
+        reject_mismatched_ranges(
+            [valid.model_copy(update={"verbatimTraitValue": _cell_cite("12.5", 9, 9, 0)})],
+            _table_paper(),
+        )
+    # Text-style range targeting a table block
+    with pytest.raises(ExtractionFailedError):
+        reject_mismatched_ranges(
+            [valid.model_copy(update={"verbatimTraitValue": _range("12.5", "t0", 0)})],
+            _table_paper(),
+        )
+    # Table-style range targeting a text block
+    with pytest.raises(ExtractionFailedError):
+        reject_mismatched_ranges(
+            [
+                _observation(
+                    verbatimTraitValue=Citation(
+                        text="12.5",
+                        evidence=[TextRange(block_id="b0", row=0, column=0, start=13, end=17)],
+                    )
+                )
+            ],
+            _paper(),
+        )
+    # Out-of-order multi-cell passage
+    with pytest.raises(ExtractionFailedError):
+        reject_mismatched_ranges(
+            [
+                valid.model_copy(
+                    update={
+                        "individualCount": Interpretation(
+                            value="2",
+                            passage=Citation(
+                                text="12.5Taxon",
+                                evidence=[
+                                    TextRange(block_id="t0", row=1, column=1, start=0, end=4),
+                                    TextRange(block_id="t0", row=0, column=0, start=0, end=5),
+                                ],
+                            ),
+                        )
+                    }
+                )
+            ],
+            _table_paper(),
+        )
+
+
+def test_observation_references_range_is_checked() -> None:
+    text = "Mus musculus 12.5 g (Smith 2020)"
+    paper = _paper(text)
+    start = text.index("Smith 2020")
+    valid = _observation(references=_range("Smith 2020", "b0", start))
+    reject_mismatched_ranges([valid], paper)
+
+    invalid = _observation(references=_range("Wrong", "b0", start))
+    with pytest.raises(ExtractionFailedError):
+        reject_mismatched_ranges([invalid], paper)

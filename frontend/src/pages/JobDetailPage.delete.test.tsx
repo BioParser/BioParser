@@ -9,17 +9,24 @@ import { JobDetailPage } from "./JobDetailPage";
 const metadata = {
   job_id: "abc",
   display_name: "study.pdf",
+  title: null,
   parser: "mineru",
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
 };
 
 function job(status: JobStatus, jobId = "abc"): JobList[number] {
   const record = { ...metadata, job_id: jobId, display_name: `${jobId}.pdf` };
-  return status === "failed"
-    ? { ...record, status, error: { code: "parse_failed" }, failed_stage: "parsing" }
-    : { ...record, status };
+  if (status === "failed") {
+    return { ...record, status, error: { code: "parse_failed" }, failed_stage: "parsing" };
+  }
+  if (status === "cancelled") return { ...record, status, cancelled_stage: "queued" };
+  return { ...record, status, waiting_for: null, waiting_since: null };
 }
 
 const clients: QueryClient[] = [];
@@ -60,7 +67,13 @@ function stubApi(stored: JobList[number], deleted: () => Response | Promise<Resp
     if (init?.method === "DELETE") return deleted();
     if (url === "/ready") return Response.json({ status: "ready" });
     if (url.startsWith("/api/jobs?")) return new Promise<Response>(() => {});
-    if (url.endsWith("/ets")) return Response.json({ rows: [] });
+    if (url.endsWith("/ets")) {
+      return Response.json({
+        bibliographicCitation: metadata.document_checksum,
+        author: "BioParser",
+        rows: [],
+      });
+    }
     // Each job answers as itself: the stored one, or a done job with the requested id.
     const jobId = /^\/api\/jobs\/([^/?]+)/.exec(url)?.[1];
     return Response.json(jobId === stored.job_id ? stored : job("done", jobId));
@@ -88,18 +101,21 @@ describe("Deleting a job", () => {
     },
   );
 
-  it.each(["done", "failed"] as const)("asks before it deletes a %s job", async (status) => {
-    const fetchMock = stubApi(job(status), () => new Response(null, { status: 204 }));
-    renderPage(job(status));
+  it.each(["done", "failed", "cancelled"] as const)(
+    "asks before it deletes a %s job",
+    async (status) => {
+      const fetchMock = stubApi(job(status), () => new Response(null, { status: 204 }));
+      renderPage(job(status));
 
-    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
 
-    const cancel = screen.getByRole("button", { name: "Cancel" });
-    expect(document.activeElement).toBe(cancel);
-    expect(cancel.getAttribute("aria-describedby")).toBe("job-delete-question");
-    expect(screen.getByText(/The PDF and its stored results are kept/)).toBeDefined();
-    expect(deleteCalls(fetchMock)).toHaveLength(0);
-  });
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(document.activeElement).toBe(cancel);
+      expect(cancel.getAttribute("aria-describedby")).toBe("job-delete-question");
+      expect(screen.getByText(/The PDF and its stored results are kept/)).toBeDefined();
+      expect(deleteCalls(fetchMock)).toHaveLength(0);
+    },
+  );
 
   it("keeps the job when the question is cancelled", async () => {
     const fetchMock = stubApi(job("done"), () => new Response(null, { status: 204 }));
@@ -149,6 +165,18 @@ describe("Deleting a job", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it("shows the document title in the dashboard message when the job has a title", async () => {
+    const titled = { ...job("done"), title: "Darwin's finches" };
+    stubApi(titled, () => new Response(null, { status: 204 }));
+    const { router } = renderPage(titled, [titled]);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete job" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
+
+    expect(await screen.findByText("Deleted the job for Darwin's finches.")).toBeDefined();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
   it("stays on the job when the API refuses", async () => {
     stubApi(job("done"), () => errorBody(409, "job_not_finished"));
     const { router } = renderPage(job("done"));
@@ -157,7 +185,7 @@ describe("Deleting a job", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete job" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Only a done or failed job can be deleted.",
+      "Only a done, failed or cancelled job can be deleted.",
     );
     expect(router.state.location.pathname).toBe("/jobs/abc");
   });

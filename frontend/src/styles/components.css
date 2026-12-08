@@ -1,7 +1,17 @@
 /* Pieces more than one page uses: the job status badge and the progress steps. */
 
-/* One badge per job status, on the dashboard and the job page. The word is always shown;
-   the dot and the color only repeat it. */
+/* A document title is primary; its upload filename stays visible as secondary text. */
+.document-filename {
+  display: block;
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* One badge per job status, on the dashboard and the job page, and one for a waiting job
+   on the dashboard. The word is always shown; the dot and the color only repeat it. Queued
+   and cancelled use these neutral colors. */
 .status-badge {
   display: inline-flex;
   align-items: center;
@@ -34,6 +44,11 @@
 .status-badge.status-parsed {
   background: var(--color-status-parsed-bg);
   color: var(--color-status-parsed);
+}
+
+.status-badge.status-waiting {
+  background: var(--color-status-waiting-bg);
+  color: var(--color-status-waiting);
 }
 
 .status-badge.status-done {
@@ -147,6 +162,14 @@
   content: "!";
   border-color: var(--color-step-failed);
   background: var(--color-step-failed);
+  color: var(--color-surface);
+}
+
+/* The step a cancelled job stopped at. */
+.job-detail-progress .cancelled::before {
+  content: "×";
+  border-color: var(--color-text-muted);
+  background: var(--color-text-muted);
   color: var(--color-surface);
 }
 

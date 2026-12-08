@@ -8,12 +8,10 @@ LOGGER = logging.getLogger(__name__)
 
 
 def install_shutdown(stop: Event) -> None:
-    """Stop the consumer on SIGINT and SIGTERM. The queue joins in-flight work."""
+    """Stop the consumer on SIGINT and SIGTERM. In-flight work finishes or is requeued."""
 
     def _request_stop(signum: int, _frame: object) -> None:
-        LOGGER.info(
-            f"received {signal.Signals(signum).name}. Finishing the current job, then shutting down"
-        )
+        LOGGER.info(f"received {signal.Signals(signum).name}. Shutting down")
         stop.set()
 
     signal.signal(signal.SIGINT, _request_stop)

@@ -188,7 +188,6 @@ activemq-data/
 *.secret
 *.token
 *.credentials
-bioparser-configmap.yaml
 bioparser-secret.yaml
 # Docker secrets for Compose: src/bioparser/scripts/generate_secrets.py makes them.
 /secrets/
@@ -260,3 +259,6 @@ frontend/dist/
 # Traefik Basic Auth users hold password hashes. See docker/traefik/users.example.
 docker/traefik/users
 .artifacts/
+
+# MinerU parity harness output.
+parity-out/

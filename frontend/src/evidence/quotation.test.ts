@@ -3,6 +3,7 @@ import {
   buildQuotation,
   codePointOffsets,
   EvidenceMismatchError,
+  evidenceKey,
   indexTextBlocks,
   type Observation,
   type ParserArtifact,
@@ -13,7 +14,7 @@ const BOX = { x0: 0.1, y0: 0.2, x1: 0.9, y1: 0.3 };
 const PARSER: ParserArtifact = {
   schema_version: "2",
   checksum: "abc",
-  parser: { name: "default", version: "1", configuration: {} },
+  parser: { name: "mineru", version: "1", configuration: {} },
   problems: [],
   pages: [
     {
@@ -110,6 +111,167 @@ describe("indexTextBlocks", () => {
 
   it("leaves out table blocks", () => {
     expect(BLOCKS.has("b2")).toBe(false);
+  });
+
+  it("indexes table cells using cell bbox when present and table bbox as fallback", () => {
+    const cellBox = { x0: 0.2, y0: 0.4, x1: 0.4, y1: 0.45 };
+    const tablePaper: ParserArtifact = {
+      ...PARSER,
+      pages: [
+        {
+          page_number: 1,
+          width: 612,
+          height: 792,
+          blocks: [
+            {
+              block_id: "t0",
+              order: 0,
+              kind: "table",
+              role: "body",
+              bbox: BOX,
+              content: {
+                type: "table",
+                cells: [
+                  { row: 0, column: 0, text: "12.5 g", rowspan: 1, colspan: 1, bbox: cellBox },
+                  { row: 1, column: 0, text: "14.2 g", rowspan: 1, colspan: 1, bbox: null },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const indexed = indexTextBlocks(tablePaper);
+    expect(indexed.get(evidenceKey("t0", 0, 0))).toEqual({
+      blockId: "t0#r0c0",
+      pageNumber: 1,
+      text: "12.5 g",
+      bbox: cellBox,
+      lines: [],
+    });
+    expect(indexed.get(evidenceKey("t0", 1, 0))?.bbox).toEqual(BOX);
+
+    const obs: Observation = {
+      verbatimTraitName: {
+        kind: "citation",
+        text: "12.5",
+        evidence: [{ block_id: "t0", row: 0, column: 0, start: 0, end: 4 }],
+      },
+      verbatimTraitValue: {
+        kind: "citation",
+        text: "12.5",
+        evidence: [{ block_id: "t0", row: 0, column: 0, start: 0, end: 4 }],
+      },
+      verbatimTraitUnit: {
+        kind: "citation",
+        text: "g",
+        evidence: [{ block_id: "t0", row: 0, column: 0, start: 5, end: 6 }],
+      },
+    };
+    const [quoted] = buildQuotation(obs, indexed);
+    expect(quoted?.bbox).toEqual(cellBox);
+    expect(quoted?.segments).toEqual([
+      { text: "12.5", mark: "value" },
+      { text: " ", mark: null },
+      { text: "g", mark: "unit" },
+    ]);
+    const [fieldQuoted] = buildQuotation(obs, indexed, "verbatimTraitUnit");
+    expect(fieldQuoted?.blockId).toBe("t0#r0c0");
+    expect(fieldQuoted?.segments).toEqual([
+      { text: "12.5 ", mark: null },
+      { text: "g", mark: "field" },
+    ]);
+    // Two sources in the same table must still select their respective cells.
+    obs.genus = {
+      kind: "correction",
+      citation: obs.verbatimTraitName,
+      interpretation: {
+        kind: "interpretation",
+        value: "corrected",
+        passage: {
+          kind: "citation",
+          text: "14.2",
+          evidence: [{ block_id: "t0", row: 1, column: 0, start: 0, end: 4 }],
+        },
+      },
+    };
+    expect(
+      buildQuotation(obs, indexed, "genus").map((block) => [block.blockId, block.segments]),
+    ).toEqual([
+      [
+        "t0#r0c0",
+        [
+          { text: "12.5", mark: "field" },
+          { text: " g", mark: null },
+        ],
+      ],
+      [
+        "t0#r1c0",
+        [
+          { text: "14.2", mark: "passage" },
+          { text: " g", mark: null },
+        ],
+      ],
+    ]);
+  });
+
+  it("highlights a hit inside a cell from that cell's glyph lines", () => {
+    const cellBox = { x0: 0.2, y0: 0.4, x1: 0.5, y1: 0.5 };
+    const tablePaper: ParserArtifact = {
+      ...PARSER,
+      pages: [
+        {
+          page_number: 1,
+          width: 612,
+          height: 792,
+          blocks: [
+            {
+              block_id: "t0",
+              order: 0,
+              kind: "table",
+              role: "body",
+              bbox: BOX,
+              content: {
+                type: "table",
+                cells: [
+                  {
+                    row: 0,
+                    column: 0,
+                    text: "12.5 g",
+                    rowspan: 1,
+                    colspan: 1,
+                    bbox: cellBox,
+                    lines: [
+                      {
+                        start: 0,
+                        end: 6,
+                        y0: 0.41,
+                        y1: 0.46,
+                        x0: [0.2, 0.24, 0.28, 0.32, null, 0.4],
+                        x1: [0.24, 0.28, 0.32, 0.36, null, 0.44],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const value = {
+      kind: "citation" as const,
+      text: "12.5",
+      evidence: [{ block_id: "t0", row: 0, column: 0, start: 0, end: 4 }],
+    };
+    const obs: Observation = {
+      verbatimTraitName: value,
+      verbatimTraitValue: value,
+    };
+    const [quoted] = buildQuotation(obs, indexTextBlocks(tablePaper));
+    expect(quoted?.highlights).toEqual([
+      { mark: "value", bbox: { x0: 0.2, y0: 0.41, x1: 0.36, y1: 0.46 } },
+    ]);
   });
 });
 
@@ -263,7 +425,7 @@ const NON_BMP = "\u{1d440} = 12.5 kg";
 const GLYPHS = indexTextBlocks({
   schema_version: "2",
   checksum: "abc",
-  parser: { name: "default", version: "2", configuration: {} },
+  parser: { name: "mineru", version: "2", configuration: {} },
   pages: [
     {
       page_number: 1,

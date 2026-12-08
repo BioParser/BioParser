@@ -17,7 +17,9 @@ from sqlalchemy import (
     Text,
     Uuid,
     and_,
+    func,
     insert,
+    or_,
     select,
     text,
 )
@@ -31,10 +33,12 @@ from bioparser.db.documents import Document
 from bioparser.hashing import Sha256Hex
 from bioparser.jobs.state import (
     ALLOWED_TRANSITIONS,
+    CANCELLABLE_STATUSES,
     CorruptJobStateError,
     JobState,
     JobStatus,
     SafeErrorCode,
+    WaitingService,
 )
 
 # The same status list the column check uses. Schema version, parser names,
@@ -49,6 +53,10 @@ class Job(Base):
     refreshes updated_at lives in the migration; a column cannot express it.
     deleted_at is set when a finished job is deleted: the row stays, and the API
     reads leave it out.
+
+    The stage times come from the database clock in the statement that changes the
+    status. A claim overwrites its stage's start time, so after a retry it is the start
+    of the attempt that ran last: for a stage that ended, the one that succeeded.
     """
 
     __tablename__ = "jobs"
@@ -69,7 +77,7 @@ class Job(Base):
         CheckConstraint("parsing_claims >= 0", name="jobs_parsing_claims_check"),
         CheckConstraint("extracting_claims >= 0", name="jobs_extracting_claims_check"),
         CheckConstraint(
-            "deleted_at IS NULL OR status IN ('done', 'failed')",
+            "deleted_at IS NULL OR status IN ('done', 'failed', 'cancelled')",
             name="jobs_deleted_at_check",
         ),
         CheckConstraint(
@@ -82,6 +90,40 @@ class Job(Base):
             ")"
             ")",
             name="jobs_failed_stage_check",
+        ),
+        CheckConstraint(
+            "(waiting_for IS NULL) = (waiting_since IS NULL) AND ("
+            "waiting_for IS NULL"
+            " OR (waiting_for = 'parser' AND status IN ('queued', 'parsing'))"
+            " OR (waiting_for = 'extractor' AND status IN ('parsed', 'extracting'))"
+            ")",
+            name="jobs_waiting_check",
+        ),
+        CheckConstraint(
+            "(status = 'cancelled') = (cancelled_stage IS NOT NULL) AND ("
+            "cancelled_stage IS NULL"
+            " OR (cancelled_stage IN ('queued', 'parsing') AND parse_result_ref IS NULL)"
+            " OR (cancelled_stage IN ('parsed', 'extracting') AND parse_result_ref IS NOT NULL)"
+            ")",
+            name="jobs_cancelled_stage_check",
+        ),
+        # Each stage time is written by the status change that starts or ends it, so it
+        # cannot be set before that status. Jobs older than these columns have them empty.
+        CheckConstraint(
+            "parsing_started_at IS NULL OR status <> 'queued'",
+            name="jobs_parsing_started_at_check",
+        ),
+        CheckConstraint(
+            "parsed_at IS NULL OR status NOT IN ('queued', 'parsing')",
+            name="jobs_parsed_at_check",
+        ),
+        CheckConstraint(
+            "extracting_started_at IS NULL OR status NOT IN ('queued', 'parsing', 'parsed')",
+            name="jobs_extracting_started_at_check",
+        ),
+        CheckConstraint(
+            "finished_at IS NULL OR status IN ('done', 'failed', 'cancelled')",
+            name="jobs_finished_at_check",
         ),
     )
 
@@ -98,8 +140,15 @@ class Job(Base):
     extract_result_ref: Mapped[str | None] = mapped_column(String(ARTIFACT_PATH_MAX_LENGTH))
     error_code: Mapped[str | None] = mapped_column(Text)
     failed_stage: Mapped[str | None] = mapped_column(Text)
+    cancelled_stage: Mapped[str | None] = mapped_column(Text)
+    waiting_for: Mapped[str | None] = mapped_column(Text)
+    waiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     parsing_claims: Mapped[int] = mapped_column(server_default=text("0"))
     extracting_claims: Mapped[int] = mapped_column(server_default=text("0"))
+    parsing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    parsed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    extracting_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
@@ -127,9 +176,13 @@ def _row_to_job_state(row: Mapping[str, object]) -> JobState:
         raise CorruptJobStateError(str(row["job_id"])) from exc
 
 
-def _job_and_name(row: Mapping[str, object]) -> tuple[JobState, str | None]:
-    """The stored job and the display name from the joined document row."""
-    return _row_to_job_state(row), cast(str | None, row["display_name"])
+def _job_and_name(row: Mapping[str, object]) -> tuple[JobState, str | None, str | None]:
+    """The stored job, filename and current title from the joined document row."""
+    return (
+        _row_to_job_state(row),
+        cast(str | None, row["display_name"]),
+        cast(str | None, row["title"]),
+    )
 
 
 async def create(connection: AsyncConnection, state: JobState) -> JobState:
@@ -165,10 +218,10 @@ async def list_jobs(
     job_id: UUID | None = None,
     status: JobStatus | None = None,
     parser: str | None = None,
-) -> list[tuple[JobState, str | None]]:
+) -> list[tuple[JobState, str | None, str | None]]:
     """Jobs joined to their document names, newest first. Deleted jobs are left out."""
     stmt = (
-        select(Job.__table__, Document.display_name)
+        select(Job.__table__, Document.display_name, Document.title)
         .join(Document, Document.checksum == Job.document_checksum)
         .where(Job.deleted_at.is_(None))
     )
@@ -186,13 +239,13 @@ async def list_jobs(
 async def list_jobs_for_document(
     connection: AsyncConnection,
     checksum: Sha256Hex,
-) -> list[tuple[JobState, str | None]] | None:
+) -> list[tuple[JobState, str | None, str | None]] | None:
     """Jobs for one document, newest first. None when that document does not exist.
 
     Deleted jobs are left out. A document whose jobs are all deleted has an empty list.
     """
     stmt = (
-        select(Document.display_name, Job.__table__)
+        select(Document.display_name, Document.title, Job.__table__)
         .select_from(Document)
         .outerjoin(Job, and_(Job.document_checksum == Document.checksum, Job.deleted_at.is_(None)))
         .where(Document.checksum == checksum)
@@ -209,7 +262,7 @@ async def list_jobs_for_document(
 # Only a finished job can be deleted. A queued or running job still has a queue
 # message and a worker that moves it on. The jobs_deleted_at_check constraint
 # holds the same rule in the database.
-DELETABLE_STATUSES: tuple[JobStatus, ...] = ("done", "failed")
+DELETABLE_STATUSES: tuple[JobStatus, ...] = ("done", "failed", "cancelled")
 
 DeleteOutcome = Literal["deleted", "not_finished", "missing"]
 
@@ -242,6 +295,43 @@ async def delete_finished(connection: AsyncConnection, job_id: UUID) -> DeleteOu
     return "not_finished"
 
 
+# A claim, a failure and a cancel end any wait. Each writes these in the same statement.
+# `clear_waiting` writes them when a retry ends the wait.
+_NOT_WAITING: dict[str, object] = {"waiting_for": None, "waiting_since": None}
+# Done, failed and cancelled each record when the job ended, in the statement that sets them.
+_FINISHED_NOW: dict[str, object] = {"finished_at": func.now()}
+
+CancelOutcome = Literal["cancelled", "finished", "missing"]
+
+
+async def cancel_unfinished(connection: AsyncConnection, job_id: UUID) -> CancelOutcome:
+    """Set `cancelled` while the job's status is in `CANCELLABLE_STATUSES`.
+
+    The status check and the write are one statement, so a worker that records a
+    result at the same moment either lands first, and the job keeps that status if it
+    is final, or matches no row afterwards. `cancelled_stage` keeps the status the job
+    had, the wait ends, and `finished_at` records the cancel. The parser artifact stays. `finished` means the row is
+    there, not deleted, with a final status. `missing` means no row, or a deleted one.
+    """
+    result = await connection.execute(
+        sql_update(Job)
+        .where(
+            Job.job_id == job_id,
+            Job.status.in_(CANCELLABLE_STATUSES),
+            Job.deleted_at.is_(None),
+        )
+        .values(status="cancelled", cancelled_stage=Job.status, **_NOT_WAITING, **_FINISHED_NOW)
+    )
+    if result.rowcount == 1:
+        return "cancelled"
+    row = (
+        await connection.execute(select(Job.deleted_at).where(Job.job_id == job_id))
+    ).one_or_none()
+    if row is None or row.deleted_at is not None:
+        return "missing"
+    return "finished"
+
+
 ClaimOutcome = Literal["claimed", "exhausted", "skipped", "missing"]
 MarkOutcome = Literal["recorded", "not_allowed", "skipped", "missing"]
 
@@ -256,16 +346,24 @@ async def claim(
 ) -> ClaimOutcome:
     """Start one stage when the row is still in it and under the claim limit.
 
-    The count increases in the same statement as the status change. At the
-    limit the row is marked failed when that status may become `failed`, and
-    the count stays. `skipped` means the row is still there with another
-    status, or the status cannot become `failed`. `missing` means no row.
+    The count increases in the same statement as the status change, and the
+    stage's start time is set to now. A retried claim overwrites it, so it is
+    the start of the latest attempt. At the limit the row is marked failed when
+    that status may become `failed`, and the count stays. Both writes clear
+    `waiting_for` and `waiting_since`, and a failure records `finished_at`.
+    `skipped` means the row is still there with another status, or the status
+    cannot become `failed`. `missing` means no row.
     """
     count = _claim_count(status)
+    started_at = _claim_started_at(status)
     claimed = await connection.execute(
         sql_update(Job)
         .where(Job.job_id == job_id, Job.status.in_(from_statuses), count < max_claims)
-        .values(status=status, **{count.key: count + 1})
+        .values(
+            status=status,
+            **{count.key: count + 1, started_at.key: func.now()},
+            **_NOT_WAITING,
+        )
     )
     if claimed.rowcount == 1:
         return "claimed"
@@ -274,7 +372,13 @@ async def claim(
         exhausted = await connection.execute(
             sql_update(Job)
             .where(Job.job_id == job_id, Job.status.in_(failable), count >= max_claims)
-            .values(status="failed", error_code="retries_exhausted", failed_stage=Job.status)
+            .values(
+                status="failed",
+                error_code="retries_exhausted",
+                failed_stage=Job.status,
+                **_NOT_WAITING,
+                **_FINISHED_NOW,
+            )
         )
         if exhausted.rowcount == 1:
             return "exhausted"
@@ -284,22 +388,93 @@ async def claim(
     return "skipped"
 
 
+async def release_claim(
+    connection: AsyncConnection,
+    job_id: UUID,
+    *,
+    status: JobStatus,
+) -> bool:
+    """Return one stage claim when a worker shuts down before finishing the stage.
+
+    Only decrements when the row is still in `status` with a positive claim count,
+    so a completed, failed, or cancelled job is left untouched.
+    """
+    count = _claim_count(status)
+    result = await connection.execute(
+        sql_update(Job)
+        .where(Job.job_id == job_id, Job.status == status, count > 0)
+        .values(**{count.key: count - 1})
+    )
+    return result.rowcount == 1
+
+
+async def record_waiting(
+    connection: AsyncConnection,
+    job_id: UUID,
+    waiting_for: WaitingService,
+    *,
+    from_statuses: Collection[str],
+) -> bool:
+    """Record that the job waits for `waiting_for` while its status is in `from_statuses`.
+
+    `waiting_since` keeps the time of the first deferral of this wait. A retry
+    clears the wait first (`clear_waiting`), so the deferral after it starts a new
+    one. Only these two columns change. A row that already records the same wait is
+    not written, so `updated_at` stays too. True when the row changed.
+    """
+    result = await connection.execute(
+        sql_update(Job)
+        .where(
+            Job.job_id == job_id,
+            Job.status.in_(from_statuses),
+            or_(Job.waiting_for.is_distinct_from(waiting_for), Job.waiting_since.is_(None)),
+        )
+        .values(
+            waiting_for=waiting_for,
+            waiting_since=func.coalesce(Job.waiting_since, func.now()),
+        )
+    )
+    return result.rowcount == 1
+
+
+async def clear_waiting(
+    connection: AsyncConnection,
+    job_id: UUID,
+    *,
+    from_statuses: Collection[str],
+) -> bool:
+    """Clear `waiting_for` and `waiting_since` while the status is in `from_statuses`.
+
+    A row that records no wait is not written. True when the row changed.
+    """
+    result = await connection.execute(
+        sql_update(Job)
+        .where(
+            Job.job_id == job_id,
+            Job.status.in_(from_statuses),
+            Job.waiting_for.is_not(None),
+        )
+        .values(**_NOT_WAITING)
+    )
+    return result.rowcount == 1
+
+
 async def record_parsed(connection: AsyncConnection, job_id: UUID, artifact_path: str) -> bool:
-    """Set `parsed` and the parser artifact while the job is still `parsing`."""
+    """Set `parsed`, the parser artifact and `parsed_at` while the job is still `parsing`."""
     result = await connection.execute(
         sql_update(Job)
         .where(Job.job_id == job_id, Job.status == "parsing")
-        .values(status="parsed", parse_result_ref=artifact_path)
+        .values(status="parsed", parse_result_ref=artifact_path, parsed_at=func.now())
     )
     return result.rowcount == 1
 
 
 async def record_done(connection: AsyncConnection, job_id: UUID, artifact_path: str) -> bool:
-    """Set `done` and the extraction artifact while the job is still `extracting`."""
+    """Set `done`, the extraction artifact and `finished_at` while the job is still `extracting`."""
     result = await connection.execute(
         sql_update(Job)
         .where(Job.job_id == job_id, Job.status == "extracting")
-        .values(status="done", extract_result_ref=artifact_path)
+        .values(status="done", extract_result_ref=artifact_path, **_FINISHED_NOW)
     )
     return result.rowcount == 1
 
@@ -313,6 +488,7 @@ async def mark_failed(
 ) -> MarkOutcome:
     """Set `failed` when one of `from_statuses` may move there.
 
+    The same statement clears `waiting_for` and `waiting_since` and records `finished_at`.
     `recorded` means the row changed. `not_allowed` means the stored status is
     one of `from_statuses` but cannot become `failed`. `skipped` means the row
     has another status. `missing` means no row.
@@ -322,7 +498,13 @@ async def mark_failed(
         result = await connection.execute(
             sql_update(Job)
             .where(Job.job_id == job_id, Job.status.in_(failable))
-            .values(status="failed", error_code=code, failed_stage=Job.status)
+            .values(
+                status="failed",
+                error_code=code,
+                failed_stage=Job.status,
+                **_NOT_WAITING,
+                **_FINISHED_NOW,
+            )
         )
         if result.rowcount == 1:
             return "recorded"
@@ -352,4 +534,12 @@ def _claim_count(status: JobStatus) -> InstrumentedAttribute[int]:
         return Job.parsing_claims
     if status == "extracting":
         return Job.extracting_claims
+    raise ValueError(f"status={status!r} cannot be claimed")
+
+
+def _claim_started_at(status: JobStatus) -> InstrumentedAttribute[datetime | None]:
+    if status == "parsing":
+        return Job.parsing_started_at
+    if status == "extracting":
+        return Job.extracting_started_at
     raise ValueError(f"status={status!r} cannot be claimed")

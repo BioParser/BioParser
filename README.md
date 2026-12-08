@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/BioParser/BioParser/actions/workflows/ci.yml/badge.svg)](https://github.com/BioParser/BioParser/actions/workflows/ci.yml)
 
-BioParser extracts mammal trait data (for example body length and weight) from born-digital scientific PDFs. Everything runs locally: a PDF parser (pdfplumber or MinerU) splits the article into traceable blocks, and a local LLM served by vLLM extracts observations with evidence.
+BioParser extracts mammal trait data (for example body length and weight) from born-digital scientific PDFs. Everything runs locally: MinerU splits the article into traceable blocks, and a local LLM served by vLLM extracts observations with evidence.
 
 > **Status: early development.** `POST /api/extractions` stores a PDF and creates a job. The parser and extractor workers advance it. When the job is `done`, `GET /api/jobs/{job_id}/ets` returns the ETS rows, and the web UI shows them at `/ui/jobs/{job_id}` with CSV and JSON downloads. Details: [docs/api.md](docs/api.md).
 
@@ -30,6 +30,10 @@ Prerequisites: Docker with Compose v2. The default stack uses an NVIDIA GPU and 
    python3 src/bioparser/scripts/generate_secrets.py
 ```
 
+   Write a Hugging Face **read** token with access to the private default model
+   `bioparser/bioparser-qwen3.5-4b-b4v6` into `secrets/hf_token` (or set `VLLM_MODEL=Qwen/Qwen3.5-4B`
+   in `.env` for public smoke testing without access).
+
    The `COMPOSE_FILE` line in `.env` selects the GPU stack. For CPU, change it to:
 
 ```sh
@@ -44,7 +48,7 @@ Prerequisites: Docker with Compose v2. The default stack uses an NVIDIA GPU and 
 
    `bash bioparser-compose up` starts this same stack plus a hot-reload overlay. It does not change `.env`. Port 8080 still serves the UI built into the API image, and that copy does not pick up frontend edits. Open `http://localhost:5173/ui/` for UI work. Details: [docs/docker-compose.md](docs/docker-compose.md#dev-overlay).
 
-   The first run is slow: the MinerU service downloads its models during its image build, and vLLM downloads the model set in `VLLM_MODEL` (default `Qwen/Qwen3-0.6B`). The extractor image does not download a model; it calls the vLLM service. The API starts after `redis` and `postgres` are healthy and `migrate` has created the `bioparser_app` login and the `jobs` table. `migrate` waits for `postgres`. The parser worker starts after `mineru` and Redis do. The extractor worker starts after `vllm` and Redis do. The API and both workers log in as `bioparser_app` with `secrets/postgres_app_password`. `migrate` logs in as the `bioparser` superuser with `secrets/postgres_password` and sets the `bioparser_app` password. An existing `postgres-data` volume picks up `bioparser_app` on the next start. Removing that volume recreates the cluster.
+   The first run is slow: the MinerU service downloads its models during its image build, and vLLM downloads the model set in `VLLM_MODEL` (default `bioparser/bioparser-qwen3.5-4b-b4v6`). The extractor image does not download a model; it calls the vLLM service. The API starts after `redis` and `postgres` are healthy and `migrate` has created the `bioparser_app` login and the `jobs` table. `migrate` waits for `postgres`. The parser worker starts after `mineru` and Redis do. The extractor worker starts after `vllm` and Redis do. The API and both workers log in as `bioparser_app` with `secrets/postgres_app_password`. `migrate` logs in as the `bioparser` superuser with `secrets/postgres_password` and sets the `bioparser_app` password. An existing `postgres-data` volume picks up `bioparser_app` on the next start. Removing that volume recreates the cluster.
 
 3. Check the API:
 
@@ -71,6 +75,14 @@ Stop with `Ctrl+C` or `docker compose down`.
 | MinerU, Redis, Postgres, Loki, Alloy, docker-api | not published (internal network only) |
 
 Published ports bind to `127.0.0.1` only. Ports, environment variables, log queries, and `test_prompt`: [docs/docker-compose.md](docs/docker-compose.md).
+
+## Default extraction path
+
+`POST /api/extractions` uses the `default` extraction path (`extractor="default"`, artifact version `4`, stored at `<parse_ref>/extracted/default/4/<job_id>`). It runs the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` model served by vLLM and outputs grounded observations targeting the 20 ETS columns defined in [docs/annotation.md](docs/annotation.md):
+
+- **Document blocking & gating:** Renders MinerU text and HTML tables into cleaned document blocks (36,000-character budget with `<context>` headers for multi-part papers) and skips non-measurement blocks using a 1-token `P("no")` abstention gate (`BIOPARSER_EXTRACT_DECISION_THRESHOLD=0.50`).
+- **GPU vs CPU mode:** The GPU Compose stack (`docker-compose.gpu.yml`) runs 8 sampled passes with 5-vote value and context consensus (`BIOPARSER_EXTRACT_SAMPLES=8`, `BIOPARSER_EXTRACT_MIN_VOTES=5`, `temperature=1.0`, `min_p=0.2`). The CPU Compose stack (`docker-compose.cpu.yml`) and OKD CPU ConfigMap default to `BIOPARSER_EXTRACT_SAMPLES=0` (single-pass greedy fast path).
+- **Deterministic grounding:** Links each extracted record back to exact table cells (`row`, `column`) or text spans in the `ParserArtifact`, resolves abbreviated taxa and table headers, discards ungrounded values, and maps verified observations to ETS v0.10 rows via the [ETS adapter](docs/ets-adapter.md).
 
 ## Running on an OKD-cluster (kubernetes)
 
@@ -109,6 +121,8 @@ Open `http://localhost:5173/ui/`. The page reloads when you save a file. The dev
 
 > The UI asks for the API key (in Compose, the content of `secrets/bioparser_api_key`) when it first opens and sends it with every request. "Remember on this device" keeps the key after the tab is closed; the **API key** page forgets it. With `BIOPARSER_AUTH_DISABLED=true` the API accepts any key, so run it with a real key to check the key screen.
 
+To review the UI without the backend, run `npm run dev:mock` instead of `npm run dev`, then open `http://127.0.0.1:5173/ui/`. There is no generate step. The dashboard lists about sixteen fixture jobs whose names are lowercase and name the state they mock (queued, parsing, waiting, failed, done, …). Done jobs are the oldest. The showcase job with the table-cell walk is `22222222-2222-4222-8222-222222222222` (`done, table cells, showcase.pdf`). The other done jobs use different row sets; `12121212-1212-4212-8212-121212121212` (`done, full results.pdf`) serves the combined extraction for manual browsing. The mock sets a session API key so the key screen does not block the page. The browser layout tests use the same mock. Replacing `frontend/mock/fixtures/plos-biology-1002000.mineru.json` is a maintainer step when MinerU's output changes; it is not part of running the UI.
+
 The dashboard lists jobs in pages of ten, with status and parser filters in the URL. It refreshes unfinished jobs every five seconds and pauses polling in hidden tabs. The services panel checks `/ready` on the same interval.
 
 To show a Grafana link, set `VITE_GRAFANA_URL` in `frontend/.env.local` before building (see `frontend/.env.example`). For the API image, pass `--build-arg VITE_GRAFANA_URL=http://localhost:3000` to `docker build`. This is a build-time setting; without it, the link is hidden.
@@ -133,7 +147,7 @@ BIOPARSER_UI_DIST_PATH=frontend/dist uv run bioparser
 uv run pdf-parse tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
 ```
 
-Omit `-o` to print the artifact JSON to stdout. This uses the default backend. For the PDF viewer (`pdf-view`), the MinerU backend, or building the worker image, see [docs/parser.md](docs/parser.md).
+Omit `-o` to print the artifact JSON to stdout. Parsing uses the MinerU backend (a running MinerU service or Compose stack). For the PDF viewer (`pdf-view`), CLI options, or building the worker image, see [docs/parser.md](docs/parser.md).
 
 ### Send a prompt to vLLM
 
@@ -153,8 +167,8 @@ Same commands as CI:
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy .
-uv run pytest -m "not integration and not image and not compose"
-uv run pytest -m image
+uv run pytest -m "not integration and not network and not compose"
+uv run pytest -m network
 uv run pytest -m compose  # the secrets in the Compose config, needs the Docker CLI
 BIOPARSER_TEST_COMPOSE_STACK=1 uv run pytest tests/test_compose_stack.py  # starts containers
 ```
@@ -188,7 +202,10 @@ Run them on all files: `uv run pre-commit run --all-files`.
 
 ## Documentation
 
+- [Annotation guide](docs/annotation.md): 20 ETS columns, annotation rules, and default extraction path
 - [Architecture](docs/architecture.md): target design, components, data contracts
+- [Extraction artifact](docs/extraction-artifact.md): grounded observation schema and table-cell citations
+- [ETS adapter](docs/ets-adapter.md): mapping grounded observations to ETS v0.10 rows
 - [API](docs/api.md): HTTP contract, current scope, module layout
 - [Docker Compose](docs/docker-compose.md): services, environment variables, logs, `test_prompt`
 - [Local PDF parser](docs/parser.md): parser backends and the dev viewer

@@ -8,10 +8,11 @@ _CONFIG = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class TextRange(BaseModel):
-    """Half-open character range in one parser block.
+    """Half-open character range in one parser block or table cell.
 
     ``start`` and ``end`` are Unicode code points, the same indexes as a Python
-    ``str``. ``end`` is greater than ``start``.
+    ``str``. ``end`` is greater than ``start``. When ``row`` and ``column`` are
+    set, the range slices the matching cell of a ``TableContent`` block.
     """
 
     model_config = _CONFIG
@@ -19,11 +20,17 @@ class TextRange(BaseModel):
     block_id: str = Field(min_length=1)
     start: int
     end: int
+    row: int | None = None
+    column: int | None = None
 
     @model_validator(mode="after")
     def _ordered(self) -> "TextRange":
         if self.start < 0 or self.end <= self.start:
             raise ValueError("evidence range is empty or out of order")
+        if (self.row is None) != (self.column is None):
+            raise ValueError("row and column must both be set or both omitted")
+        if self.row is not None and (self.row < 0 or self.column is None or self.column < 0):
+            raise ValueError("table cell row and column must be non-negative")
         return self
 
 
@@ -149,6 +156,7 @@ class Observation(BaseModel):
     measurementAccuracy: CitationOrCorrection | None = None
 
     occurrenceID: CitationOrInterpretation | None = None
+    references: CitationOrCorrection | None = None
 
     eventID: CitationOrCorrection | None = None
     preparations: CitationOrCorrection | None = None

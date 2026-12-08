@@ -9,7 +9,7 @@ from bioparser.storage.models import StoredArtifact
 from bioparser.worker.json_artifact import store_json_artifact
 from bioparser.worker.stage import PermanentJobFailure
 
-PATH = "pdf/abc/parsed/default/1/extracted/default/0"
+PATH = "pdf/abc/parsed/mineru/8/standard/1/extracted/default/0"
 WINNER = b'{"schema_version":"1"}'
 OURS = b'{"schema_version":"1","observations":[]}'
 
@@ -24,6 +24,9 @@ class _LostStore:
     async def store(self, content: bytes, metadata: ArtifactMetadata) -> str:
         self.stores += 1
         raise ArtifactAlreadyExistsError(metadata.artifact_path)
+
+    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
+        raise NotImplementedError
 
     async def retrieve(self, artifact_path: str) -> bytes:
         if self.existing is None:

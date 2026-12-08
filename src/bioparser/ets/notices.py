@@ -10,7 +10,6 @@ TextField = Literal[
     "verbatimTraitValue",
     "verbatimTraitUnit",
     "verbatimTraitName",
-    "taxonRank",
     "kingdom",
     "phylum",
     "class",
@@ -35,6 +34,7 @@ TextField = Literal[
     "verbatimLocality",
     "country",
     "occurrenceRemarks",
+    "references",
 ]
 NumericField = Literal[
     "individualCount",
@@ -79,12 +79,12 @@ class NotNumeric(BaseModel):
 
 
 class NotVerified(BaseModel):
-    """A scientific name the model read. A taxonomy hit has not confirmed it."""
+    """A model-read scientific name or inferred rank without taxonomy confirmation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["not_verified"] = "not_verified"
-    field: Literal["scientificName"] = "scientificName"
+    field: Literal["scientificName", "taxonRank"] = "scientificName"
 
 
 class NotInVocabulary(BaseModel):
@@ -139,6 +139,15 @@ class AmbiguousDate(BaseModel):
     field: DateField
 
 
+class DateMismatch(BaseModel):
+    """A stored date part disagrees with eventDate. The stored value is kept."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["date_mismatch"] = "date_mismatch"
+    field: Literal["year", "month", "day"]
+
+
 Notice = (
     NotNumeric
     | OutOfRange
@@ -148,6 +157,7 @@ Notice = (
     | AmbiguousDate
     | NotACalendarDay
     | BoundsReversed
+    | DateMismatch
 )
 
 

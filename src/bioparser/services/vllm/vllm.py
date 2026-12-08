@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Sequence
+from dataclasses import dataclass
 
 from httpx2 import AsyncClient, HTTPError
 from openai import (
@@ -13,6 +15,7 @@ from openai import (
     UnprocessableEntityError,
     omit,
 )
+from openai.types import Completion
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from openai.types.model import Model
 from openai.types.shared_params.response_format_json_schema import ResponseFormatJSONSchema
@@ -43,6 +46,14 @@ class VLLMContextLengthError(VLLMRequestRejectedError):
 
 class VLLMSchemaError(VLLMError):
     """The response body did not match the model. The server did accept the request."""
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionSample:
+    """One sampled completion returned by vLLM's ``/v1/completions`` endpoint."""
+
+    text: str
+    truncated: bool
 
 
 class VLLMService:
@@ -121,6 +132,30 @@ class VLLMService:
                 raise VLLMError("vLLM did not report max_model_len")
             return reported
 
+    async def _tokenize(self, payload: dict[str, object]) -> dict[str, object]:
+        """POST ``/tokenize`` on the server root, forgetting cached model on 404."""
+        model = await self.get_model()
+        try:
+            response = await self._http.post("/tokenize", json={"model": model, **payload})
+        except HTTPError as exc:
+            raise VLLMError(f"vLLM tokenize failed: {type(exc).__name__}") from exc
+        if response.status_code == 404:
+            async with self._lock:
+                if self.model == model:
+                    self._forget_model()
+            raise VLLMError("vLLM tokenize failed: 404")
+        if response.status_code in (400, 422):
+            raise VLLMRequestRejectedError(f"vLLM tokenize rejected: {response.status_code}")
+        if response.status_code >= 400:
+            raise VLLMError(f"vLLM tokenize failed: {response.status_code}")
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise VLLMError("vLLM tokenize response was not valid JSON") from exc
+        if not isinstance(body, dict):
+            raise VLLMError("vLLM tokenize response was not an object")
+        return body
+
     async def count_chat_tokens(
         self,
         prompt: str,
@@ -132,33 +167,38 @@ class VLLMService:
 
         A 404 forgets the model id that was sent, as a chat completion does.
         """
-        model = await self.get_model()
-        try:
-            response = await self._http.post(
-                "/tokenize",
-                json={
-                    "model": model,
-                    "messages": _messages(prompt, system_prompt),
-                    "chat_template_kwargs": {"enable_thinking": enable_thinking},
-                },
-            )
-        except HTTPError as exc:
-            raise VLLMError(f"vLLM tokenize failed: {type(exc).__name__}") from exc
-        if response.status_code == 404:
-            async with self._lock:
-                if self.model == model:
-                    self._forget_model()
-            raise VLLMError("vLLM tokenize failed: 404")
-        if response.status_code >= 400:
-            raise VLLMError(f"vLLM tokenize failed: {response.status_code}")
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
-        count = body.get("count") if isinstance(body, dict) else None
+        body = await self._tokenize(
+            {
+                "messages": _messages(prompt, system_prompt),
+                "chat_template_kwargs": {"enable_thinking": enable_thinking},
+            }
+        )
+        count = body.get("count")
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise VLLMError("vLLM tokenize response did not include a count")
         return count
+
+    async def tokenize_chat(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        enable_thinking: bool = False,
+    ) -> list[int]:
+        """Token IDs of a chat prompt with generation prompt appended."""
+        body = await self._tokenize(
+            {
+                "messages": _messages(prompt, system_prompt),
+                "add_generation_prompt": True,
+                "chat_template_kwargs": {"enable_thinking": enable_thinking},
+            }
+        )
+        return _token_ids(body)
+
+    async def tokenize_text(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
+        """Token IDs for a plain text fragment via vLLM's ``/tokenize`` endpoint."""
+        body = await self._tokenize({"prompt": text, "add_special_tokens": add_special_tokens})
+        return _token_ids(body)
 
     async def fit_prefix(
         self,
@@ -236,8 +276,10 @@ class VLLMService:
         await self.client.close()
         await self._http.aclose()
 
-    async def _logged(self, request: Awaitable[ChatCompletion]) -> ChatCompletion:
-        """Await one chat completion and log one record for it, whatever the outcome.
+    async def _logged[ResponseT: (ChatCompletion, Completion)](
+        self, request: Awaitable[ResponseT]
+    ) -> ResponseT:
+        """Await one completion and log one record for it, whatever the outcome.
 
         Numbers only: latency, finish_reason and token usage. Never the prompt or
         the generated text.
@@ -251,7 +293,14 @@ class VLLMService:
                 extra={"latency_ms": elapsed_ms(), "error": type(exc).__name__},
             )
             raise
-        finish_reason = response.choices[0].finish_reason if response.choices else None
+        finish_reason = (
+            next(
+                (c.finish_reason for c in response.choices if c.finish_reason != "stop"),
+                "stop",
+            )
+            if response.choices
+            else None
+        )
         usage = response.usage
         LOGGER.log(
             # "length" means max_tokens cut the answer off; _chat_completion raises on it
@@ -268,6 +317,33 @@ class VLLMService:
         if not response.choices:  # indexing it later would be an IndexError: HTTP 500, not 502
             raise VLLMError("vLLM returned no choices")
         return response
+
+    async def _execute[ResponseT: (ChatCompletion, Completion)](
+        self, requested_model: str, request: Awaitable[ResponseT]
+    ) -> ResponseT:
+        """Run a completion request with shared 404/400/422/APIError handling."""
+        try:
+            return await self._logged(request)
+        except NotFoundError as exc:
+            async with self._lock:
+                if self.model == requested_model:
+                    self._forget_model()
+            raise VLLMError(f"vLLM request failed: {type(exc).__name__}") from exc
+        except BadRequestError as exc:
+            if "maximum context length" in str(exc):
+                raise VLLMContextLengthError(
+                    "the prompt does not fit in the context window"
+                ) from exc
+            raise VLLMRequestRejectedError(
+                f"vLLM rejected the request: {type(exc).__name__}"
+            ) from exc
+        except UnprocessableEntityError as exc:
+            raise VLLMRequestRejectedError(
+                f"vLLM rejected the request: {type(exc).__name__}"
+            ) from exc
+        except APIError as exc:
+            # Connection refused, read timeout, 5xx
+            raise VLLMError(f"vLLM request failed: {type(exc).__name__}") from exc
 
     async def _chat_completion(
         self,
@@ -293,28 +369,7 @@ class VLLMService:
             timeout=_request_timeout(timeout),
             response_format=omit if response_format is None else response_format,
         )
-        try:
-            response = await self._logged(request)
-        except NotFoundError as exc:
-            async with self._lock:
-                if self.model == requested_model:
-                    self._forget_model()
-            raise VLLMError(f"vLLM request failed: {type(exc).__name__}") from exc
-        except BadRequestError as exc:
-            if "maximum context length" in str(exc):
-                raise VLLMContextLengthError(
-                    "the prompt does not fit in the context window"
-                ) from exc
-            raise VLLMRequestRejectedError(
-                f"vLLM rejected the request: {type(exc).__name__}"
-            ) from exc
-        except UnprocessableEntityError as exc:
-            raise VLLMRequestRejectedError(
-                f"vLLM rejected the request: {type(exc).__name__}"
-            ) from exc
-        except APIError as exc:
-            # Connection refused, read timeout, 5xx
-            raise VLLMError(f"vLLM request failed: {type(exc).__name__}") from exc
+        response = await self._execute(requested_model, request)
 
         choice = response.choices[0]
         if choice.finish_reason == "length":
@@ -325,6 +380,73 @@ class VLLMService:
         if content is None:
             raise VLLMError("vLLM returned an empty response")
         return content
+
+    async def first_token_probability(
+        self,
+        prompt_tokens: Sequence[int],
+        token: str,
+        *,
+        timeout: float | None = None,
+    ) -> float:
+        """Probability of ``token`` as the next generated token from top-20 logprobs."""
+        requested_model = await self.get_model()
+        request = self.client.completions.create(
+            model=requested_model,
+            prompt=list(prompt_tokens),
+            max_tokens=1,
+            temperature=0.0,
+            logprobs=20,
+            timeout=_request_timeout(timeout),
+        )
+        response = await self._execute(requested_model, request)
+        logprobs = response.choices[0].logprobs
+        top_list = logprobs.top_logprobs if logprobs is not None else None
+        if not top_list:
+            return 0.0
+        top = top_list[0]
+        return math.exp(top[token]) if token in top else 0.0
+
+    async def sample_completions(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        n: int = 1,
+        temperature: float = 0.0,
+        max_tokens: int = 20_000,
+        seed: int = 0,
+        min_p: float = 0.0,
+        top_p: float = 1.0,
+        timeout: float | None = None,
+    ) -> list[CompletionSample]:
+        """Generate ``n`` completions from token IDs via ``/v1/completions``."""
+        if n < 1:
+            raise VLLMError("n must be at least 1")
+        if max_tokens < 1:
+            raise VLLMError("max_tokens must be at least 1")
+        requested_model = await self.get_model()
+        extra_body: dict[str, object] = {"skip_special_tokens": True}
+        if min_p > 0:
+            extra_body["min_p"] = min_p
+        request = self.client.completions.create(
+            model=requested_model,
+            prompt=list(prompt_tokens),
+            n=n,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            seed=seed,
+            extra_body=extra_body,
+            timeout=_request_timeout(timeout),
+        )
+        response = await self._execute(requested_model, request)
+        ordered = sorted(response.choices, key=lambda choice: choice.index)
+        return [
+            CompletionSample(
+                text=choice.text,
+                truncated=choice.finish_reason == "length",
+            )
+            for choice in ordered
+        ]
 
     async def generate(
         self,
@@ -378,6 +500,16 @@ class VLLMService:
         except ValidationError as exc:
             codes = sorted({error["type"] for error in exc.errors(include_input=False)})
             raise VLLMSchemaError(f"response did not match the schema: {', '.join(codes)}") from exc
+
+
+def _token_ids(body: dict[str, object]) -> list[int]:
+    """Validate and return ``tokens`` from a vLLM ``/tokenize`` response."""
+    raw = body.get("tokens")
+    if not isinstance(raw, list) or any(
+        isinstance(tok, bool) or not isinstance(tok, int) for tok in raw
+    ):
+        raise VLLMError("vLLM tokenize response did not include integer tokens")
+    return list(raw)
 
 
 def _reported_max_model_len(card: object) -> int | None:
