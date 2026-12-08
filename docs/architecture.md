@@ -292,7 +292,7 @@ Convention:
   of that parse, including a MinerU tier. The extractor worker runs the extractor named
   on the job and checks the artifact's recorded version against
   `bioparser.extractor_names.EXTRACTOR_VERSIONS` when the extraction runs. The job does not
-  store that version. New jobs name the extractor `default`, whose version is `4`. A version bump changes that job's
+  store that version. New jobs name the extractor `default`, whose version is `6`. A version bump changes that job's
   path, so a retry does not reuse the result stored under the old version. The builders
   live in `bioparser.artifact_paths`.
 - Build paths with the builders, never by string formatting. Each builder argument must be

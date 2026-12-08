@@ -78,7 +78,7 @@ Published ports bind to `127.0.0.1` only. Ports, environment variables, log quer
 
 ## Default extraction path
 
-`POST /api/extractions` uses the `default` extraction path (`extractor="default"`, artifact version `4`, stored at `<parse_ref>/extracted/default/4/<job_id>`). It runs the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` model served by vLLM and outputs grounded observations targeting the 20 ETS columns defined in [docs/annotation.md](docs/annotation.md):
+`POST /api/extractions` uses the `default` extraction path (`extractor="default"`, artifact version `6`, stored at `<parse_ref>/extracted/default/6/<job_id>`). It runs the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` model served by vLLM and outputs grounded observations targeting the 20 ETS columns defined in [docs/annotation.md](docs/annotation.md):
 
 - **Document blocking & gating:** Renders MinerU text and HTML tables into cleaned document blocks (36,000-character budget with `<context>` headers for multi-part papers) and skips non-measurement blocks using a 1-token `P("no")` abstention gate (`BIOPARSER_EXTRACT_DECISION_THRESHOLD=0.50`).
 - **GPU vs CPU mode:** The GPU Compose stack (`docker-compose.gpu.yml`) runs 8 sampled passes with 5-vote value and context consensus (`BIOPARSER_EXTRACT_SAMPLES=8`, `BIOPARSER_EXTRACT_MIN_VOTES=5`, `temperature=1.0`, `min_p=0.2`). The CPU Compose stack (`docker-compose.cpu.yml`) and OKD CPU ConfigMap default to `BIOPARSER_EXTRACT_SAMPLES=0` (single-pass greedy fast path).
