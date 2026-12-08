@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CancelledJobResponse, JobList, JobStatus } from "../api/client";
+import type { CancelledJobFullResponse, JobList, JobStatus } from "../api/client";
 import { jobQueryKey } from "../api/keys";
 import { JobDetailPage } from "./JobDetailPage";
 
@@ -14,6 +14,10 @@ const metadata = {
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
 };
 
 type Stage = "queued" | "parsing" | "parsed" | "extracting";
@@ -30,9 +34,14 @@ function cancelled(stage: Stage): JobList[number] {
   return { ...metadata, status: "cancelled", cancelled_stage: stage };
 }
 
-// The cancel's body: the short job, without the stored record.
-function cancelBody(stage: Stage): CancelledJobResponse {
-  return { job_id: metadata.job_id, status: "cancelled", cancelled_stage: stage };
+// The cancel's body: the full job as the cancel left it, with the time it ended.
+function cancelBody(stage: Stage): CancelledJobFullResponse {
+  return {
+    ...metadata,
+    status: "cancelled",
+    cancelled_stage: stage,
+    finished_at: "2026-11-10T10:02:00Z",
+  };
 }
 
 const clients: QueryClient[] = [];
@@ -193,10 +202,9 @@ describe("Cancelling a job", () => {
     const current = stages.find((li) => li.getAttribute("aria-current") === "step");
     expect(current?.textContent).toBe("Parsing, cancelled");
     expect(current?.className).toBe("cancelled");
-    // The short body: the page keeps the record it loaded, such as the document name.
-    expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual(["/api/jobs/abc/cancel"]);
+    expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual(["/api/jobs/abc/cancel?detail=full"]);
     expect(screen.getByRole("heading", { name: "study.pdf" })).toBeDefined();
-    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelled("parsing"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("parsing"));
     const reads = fetchMock.mock.calls.filter(
       ([path, init]) => path === "/api/jobs/abc?detail=full" && init?.method !== "POST",
     );
@@ -220,7 +228,7 @@ describe("Cancelling a job", () => {
 
     await chip("Cancelled");
     expect(screen.queryByText(/Waiting for/)).toBeNull();
-    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelled("queued"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("queued"));
   });
 
   it("keeps the cancel when a poll that was in flight answers after it", async () => {
@@ -258,7 +266,7 @@ describe("Cancelling a job", () => {
     expect(screen.getByText("Cancelled", { selector: ".insp-chip" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     expect(screen.queryByRole("menuitem", { name: "Cancel job" })).toBeNull();
-    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelled("parsing"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("parsing"));
   });
 
   it("says the job finished first when the cancel comes too late", async () => {

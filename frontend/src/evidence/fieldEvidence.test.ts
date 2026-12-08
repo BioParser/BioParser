@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fieldEvidence, parseEvidenceField } from "./fieldEvidence";
-import type { Observation } from "./quotation";
+import type { components } from "../api/schema";
+
+type Observation = components["schemas"]["Observation"];
 
 const citation = {
   kind: "citation" as const,

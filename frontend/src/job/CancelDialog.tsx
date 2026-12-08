@@ -1,7 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ApiError, cancelJob, type JobStatusFullResponse } from "../api/client";
+import { ApiError, cancelJob } from "../api/client";
 import { jobQueryKey, jobsKey } from "../api/keys";
-import { cancelledJob } from "../jobStatus";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 // An unfinished job can be cancelled. Work that is already running is not stopped, but its
@@ -25,12 +24,9 @@ export function CancelDialog({
       // The page polls the job. A read already in flight began before the cancel and would put
       // the earlier status back after the write below, so it is dropped first.
       await queryClient.cancelQueries({ queryKey: jobQueryKey(id), exact: true });
-      // The response is the short job. The record does not change on a cancel, so the page
-      // applies the response to the job it has and shows it without a reload. With no job in
-      // the cache, it loads the job again.
-      const job = queryClient.getQueryData<JobStatusFullResponse>(jobQueryKey(id));
-      if (job) queryClient.setQueryData(jobQueryKey(id), cancelledJob(job, result));
-      else void queryClient.invalidateQueries({ queryKey: jobQueryKey(id), exact: true });
+      // The response is the full cancelled job. Put it in the cache so the page updates without
+      // a reload. With no job cached yet, fetch it again.
+      queryClient.setQueryData(jobQueryKey(id), result);
       void queryClient.invalidateQueries({ queryKey: jobsKey });
     },
     onError: (error, id) => {
