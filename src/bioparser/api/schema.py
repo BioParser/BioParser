@@ -13,7 +13,13 @@ from bioparser.parser_names import DEFAULT_PARSER_NAME, ParserName
 
 
 class JobRecord(BaseModel):
-    """Fields a `detail=full` body adds."""
+    """Fields a `detail=full` body adds.
+
+    The stage times are null until the stage reaches them, and on jobs created before
+    they were recorded. A retried stage keeps the start of its latest attempt, so the
+    parse time and the extraction time count only the attempt that succeeded. The
+    total time is ``finished_at - created_at``.
+    """
 
     created_at: AwareDatetime
     display_name: str | None
@@ -21,6 +27,16 @@ class JobRecord(BaseModel):
     parser: str
     extractor: str
     document_checksum: str
+    parsing_started_at: AwareDatetime | None = Field(
+        description="When the latest parse attempt started"
+    )
+    parsed_at: AwareDatetime | None = Field(description="When the parse finished")
+    extracting_started_at: AwareDatetime | None = Field(
+        description="When the latest extraction attempt started"
+    )
+    finished_at: AwareDatetime | None = Field(
+        description="When the job became done, failed or cancelled"
+    )
 
 
 class HealthResponse(BaseModel):

@@ -14,6 +14,10 @@ const metadata = {
   extractor: "default",
   created_at: "2026-11-10T10:00:00Z",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
 };
 
 function job(status: JobStatus, jobId = "abc"): JobList[number] {

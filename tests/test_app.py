@@ -474,6 +474,45 @@ def test_a_waiting_job_says_what_it_waits_for_and_since_when(
     assert {key: listed.json()[0][key] for key in expected} == expected
 
 
+_STAGE_TIMES = ("parsing_started_at", "parsed_at", "extracting_started_at", "finished_at")
+
+
+def test_a_full_job_carries_its_stage_times(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    """The full body has the stage times. The short body stays the id and the status."""
+    jobs = stub_api_adapters[1]
+    done = _job(
+        "done",
+        parsing_started_at=datetime(2026, 1, 1, 0, 1, tzinfo=UTC),
+        parsed_at=datetime(2026, 1, 1, 0, 3, tzinfo=UTC),
+        extracting_started_at=datetime(2026, 1, 1, 0, 4, tzinfo=UTC),
+        finished_at=datetime(2026, 1, 1, 0, 9, 30, tzinfo=UTC),
+    )
+    failed = _job("failed", finished_at=datetime(2026, 1, 1, 0, 2, tzinfo=UTC))
+    queued = _job("queued")
+    for state in (done, failed, queued):
+        jobs.states[str(state.job_id)] = state
+
+    full = client.get(f"/api/jobs/{done.job_id}?detail=full")
+    assert full.status_code == 200
+    assert {key: full.json()[key] for key in _STAGE_TIMES} == {
+        "parsing_started_at": "2026-01-01T00:01:00Z",
+        "parsed_at": "2026-01-01T00:03:00Z",
+        "extracting_started_at": "2026-01-01T00:04:00Z",
+        "finished_at": "2026-01-01T00:09:30Z",
+    }
+    assert client.get(f"/api/jobs/{done.job_id}").json() == _job_json(done)
+
+    failed_body = client.get(f"/api/jobs/{failed.job_id}?detail=full").json()
+    assert failed_body["finished_at"] == "2026-01-01T00:02:00Z"
+    assert failed_body["parsed_at"] is None
+
+    listed = {job["job_id"]: job for job in client.get("/api/jobs?detail=full").json()}
+    assert all(listed[str(queued.job_id)][key] is None for key in _STAGE_TIMES)
+
+
 def test_succeeded_job_status(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
