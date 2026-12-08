@@ -33,7 +33,9 @@ test("edited observation findings auto-save, survive reload, and appear in JSON 
   await expect(page.locator(".results-table tbody tr").first()).toContainText("99.5");
 
   await page.getByRole("button", { name: /fields of observation 1$/ }).click();
-  await expect(page.getByLabel("Measurement method", { exact: true })).toHaveValue("digital calipers");
+  await expect(page.getByLabel("Measurement method", { exact: true })).toHaveValue(
+    "digital calipers",
+  );
   await expect(page.getByLabel("Sex", { exact: true })).toHaveValue("female");
   await expect(page.getByLabel("Verbatim trait value", { exact: true })).toHaveValue("99.5");
 
