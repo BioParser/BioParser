@@ -2,6 +2,30 @@
 
 This folder includes the OKD/Kubernetes manifests (configs) for running BioParser on an OKD cluster. Docker compose can, and should be used instead, when running BioParser locally. See the project's main [README](../README.md) for more information about running BioParser using Docker Compose.
 
+## Apply and diff
+
+Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster. The script defaults to namespace `biogpt-ohtu-s2026`. It runs `oc diff` and `oc apply` on the committed manifests in a fixed order, checks that Secret `bioparser-secret` exists, and restarts Deployment `vllm-server` when the CPU patch ConfigMap changes unless the `vllm-server` pod template changed in the same apply (new pods already mount the patch). If apply updates the patch ConfigMap but fails on a later manifest, the script still restarts `vllm-server` when needed so running pods do not keep the old patch code. Set `OKD_NAMESPACE` when you use a different project.
+
+```sh
+./manifests/okd-apply.sh validate
+./manifests/okd-apply.sh diff
+./manifests/okd-apply.sh apply --wait
+./manifests/okd-apply.sh list
+```
+
+- `validate` runs local manifest checks without contacting the cluster.
+- `list` prints which manifest files would be used (whole set by default, or one `--only` phase).
+- `diff` runs `oc diff` on the same paths as `apply`. A non-zero exit code means the cluster differs.
+- `apply` runs `oc apply` on those paths. It does not create or rotate secrets. See `okd-apply.sh --help` for `--only` phases. A run that includes [api-route.yaml](api/api-route.yaml) aborts unless `spec.host` matches `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh).
+
+```sh
+./manifests/okd-apply.sh apply --only config
+```
+
+Plain `oc apply -f manifests/` does not read subfolders such as `api/` or `vllm/`. Use `okd-apply.sh` or pass explicit paths.
+
+vLLM on CPU requires the patch ConfigMap and startup verification. See [vllm/README.md](vllm/README.md).
+
 ## Configs and secrets
 
 ### Configs (ConfigMap)
@@ -9,12 +33,12 @@ This folder includes the OKD/Kubernetes manifests (configs) for running BioParse
 [bioparser-configmap.yaml](bioparser-configmap.yaml) is the ConfigMap for the OKD project `biogpt-ohtu-s2026`. Apply it with:
 
 ```sh
-oc apply -f manifests/bioparser-configmap.yaml
+./manifests/okd-apply.sh apply --only config
 ```
 
-If you still have a local untracked `manifests/bioparser-configmap.yaml` from the old copy instructions, `git pull` may refuse with untracked working tree files would be overwritten. Compare your copy with this file in git, keep anything you still need elsewhere, delete the local file, then pull again.
+Changing `bioparser-config` updates the API object in the cluster but does not restart pods. Deployments that use `envFrom` only read those values at container start. After `apply --only config`, restart `bioparser-api-dep`, `parser-worker`, `extractor-worker`, and `mineru` when keys they consume changed (for example vLLM timeouts or queue limits). vLLM itself does not use this ConfigMap.
 
-For another cluster, copy this file, set `metadata.namespace`, and apply the copy. Other manifests have no namespace in yaml: apply them with `oc apply -n <project> -f …`.
+Other manifests have no namespace in yaml: pass `-n <project>` to [okd-apply.sh](okd-apply.sh) or `oc apply -n <project> -f …` when you fork the course setup.
 
 The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files. `tests/test_manifest_secrets.py` checks this file.
 
@@ -54,7 +78,7 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
    OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
    BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
    ```
-2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The default model `bioparser/bioparser-qwen3.5-4b-b4v6` is a private Hugging Face repository and requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
+2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The OKD vLLM manifest serves `bioparser/bioparser-qwen3.5-4b-b4v6`, a private Hugging Face repository that requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
 3. Make the Secret. The command line holds the file names, not the values.
    ```sh
    oc create secret generic bioparser-secret \
@@ -72,7 +96,7 @@ Change the Secret only with `oc create secret` and `oc set data`, not with `oc a
 Before you apply a changed manifest, look at the change on the cluster. `oc diff` shows the change, and it changes nothing. The SCC examines pods, not Deployments. Run `oc policy scc-subject-review` as a project admin of the namespace: it shows the SCC that accepts the pod of a Deployment, and it must show `restricted-v2`. With other identities, the result is different: a cluster-admin sees `anyuid`, and an `edit` user receives an error.
 
 ```sh
-oc diff -f manifests/api/api-deployment.yaml
+./manifests/okd-apply.sh diff --only app
 oc policy scc-subject-review -f manifests/api/api-deployment.yaml
 ```
 
@@ -132,73 +156,6 @@ After a leak of `POSTGRES_APP_PASSWORD`, end the sessions of `bioparser_app` aft
 oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bioparser_app'"
 ```
 
-#### A cluster with the old manifests
-
-The old manifests gave the secrets to the containers as environment variables, and Redis had no password. The Secret held the two URLs with their passwords, and the API and the workers connected as the superuser. The data in Postgres and Redis stays.
-
-Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU, vLLM, the API and both workers, and a job that runs at that time fails. If your cluster does not run a Deployment, for example vLLM or MinerU, remove its file from the commands in steps 4 and 5.
-
-1. Write the values of the cluster to the directory of the cluster files. Then the directory and the Secret have the same values. `oc extract` writes one file for each key, and it shows no value.
-   ```sh
-   OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
-   mkdir -p -m 700 "$OKD_SECRETS_DIR"
-   oc extract secret/bioparser-secret --to="$OKD_SECRETS_DIR" --keys=POSTGRES_PASSWORD,POSTGRES_APP_PASSWORD,BIOPARSER_API_KEY,HF_TOKEN
-   mv "$OKD_SECRETS_DIR/POSTGRES_PASSWORD" "$OKD_SECRETS_DIR/postgres_password"
-   mv "$OKD_SECRETS_DIR/POSTGRES_APP_PASSWORD" "$OKD_SECRETS_DIR/postgres_app_password"
-   mv "$OKD_SECRETS_DIR/BIOPARSER_API_KEY" "$OKD_SECRETS_DIR/bioparser_api_key"
-   mv "$OKD_SECRETS_DIR/HF_TOKEN" "$OKD_SECRETS_DIR/hf_token"
-   ```
-2. Make a password for Redis, and put it in the Secret. The script makes only the files that do not exist. The new value replaces the old value of the `REDIS_PASSWORD` key. No pod used the old value, because Redis had no password. The script also makes `grafana_admin_password`, which the cluster does not use.
-   ```sh
-   BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
-   oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password"
-   ```
-3. Make sure `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` in `manifests/bioparser-configmap.yaml` hold no password (as in git). Then run `oc apply -f manifests/bioparser-configmap.yaml`.
-4. Look at the change of each Deployment. Each line that the command below shows must start with `-`. A line that starts with a space or `+` is an old `secretKeyRef` that stays. Then the Deployment has no `last-applied-configuration` annotation: use `oc replace -f` instead of `oc apply -f` for that file.
-   ```sh
-   oc diff -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml | grep secretKeyRef
-   ```
-5. Apply each Deployment, but not Redis. The chain shows "all rollouts are complete" only when each command in it is successful. Each `oc rollout status` waits 10 minutes at most. If the chain stops with an error, stop and go back (see below). vLLM loads its model again, and this takes some minutes.
-   ```sh
-   oc apply -f manifests/postgres/postgres-deployment.yaml -f manifests/vllm/vllm-deployment.yaml -f manifests/mineru/mineru-deployment.yaml
-   oc rollout status deployment/postgres --timeout=10m \
-     && oc apply -f manifests/api/api-deployment.yaml -f manifests/parser-worker/parser-worker-deployment.yaml -f manifests/extractor-worker/extractor-worker-deployment.yaml \
-     && oc rollout status deployment/bioparser-api-dep --timeout=10m \
-     && oc rollout status deployment/parser-worker --timeout=10m \
-     && oc rollout status deployment/extractor-worker --timeout=10m \
-     && echo "all rollouts are complete"
-   ```
-6. Do this step only after the message "all rollouts are complete". If a rollout fails, stop and go back (see below). The clients already send the password. `redis-py` sends it with `HELLO 3 AUTH`, and Redis without a password accepts each password. While Redis restarts, the workers log `CRITICAL` errors, for example `Error 111 connecting to redis:6379`, for some seconds. Then they connect again.
-   ```sh
-   oc apply -f manifests/redis/redis-deployment.yaml
-   oc rollout status deployment/redis --timeout=10m
-   ```
-7. Do the tests in "Test the cluster". If a test fails, go back.
-8. Remove the old values. After this step, you cannot go back to the old manifests. The two URLs in the Secret hold the passwords. If the Secret came from `oc apply`, its annotation holds a copy of all old values. Your old local copy `manifests/bioparser-secret.yaml` holds them too.
-   ```sh
-   oc set data secret/bioparser-secret BIOPARSER_REDIS_URL- BIOPARSER_DATABASE_URL-
-   oc annotate secret/bioparser-secret kubectl.kubernetes.io/last-applied-configuration-
-   rm -f manifests/bioparser-secret.yaml
-   ```
-9. The old manifests gave the superuser password to the API and the workers, and the parser worker opens PDF files from users. Give the superuser a new password: do the steps for `POSTGRES_PASSWORD` in "Rotate a secret".
-10. Look for roles and rights that you do not know. In the first command, only `bioparser` has `t` in the five columns. Each other role, for example `bioparser_app`, must have `f` in all five columns. The second command must show no row: `bioparser_app` must be a member of no role.
-    ```sh
-    oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname NOT LIKE 'pg\_%'"
-    oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles a ON a.oid = m.member WHERE a.rolname = 'bioparser_app'"
-    ```
-
-**Go back.** Before step 8, you can go back to the old manifests. Undo only the Deployments that you applied. If you did step 6, undo Redis first: then Redis has no password again, and the old clients can connect.
-
-```sh
-oc rollout undo deployment/redis
-oc rollout undo deployment/bioparser-api-dep
-oc rollout undo deployment/parser-worker
-oc rollout undo deployment/extractor-worker
-oc rollout undo deployment/postgres
-oc rollout undo deployment/vllm-server
-oc rollout undo deployment/mineru
-```
-
 #### Test the cluster
 
 These commands show no secret value. Redis must reply `NOAUTH Authentication required.`:
@@ -256,4 +213,4 @@ oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.open
 ```
 
 ## Other variables that need to be manually set/changed
-In [api-route.yaml](/manifests/api/api-route.yaml), update `spec.host` to the public URL of the BioParser API. Apply with `oc apply -n <project> -f manifests/api/api-route.yaml`.
+If the public API hostname changes, edit `spec.host` in [api-route.yaml](api/api-route.yaml) and `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh) together. Until both match, `apply` and `diff` that include the Route will fail the host check.
