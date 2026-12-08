@@ -1,7 +1,7 @@
 import copy
 from typing import Any
 
-from .compare import (
+from scripts.mineru_parity_lib.compare import (
     compare_documents,
     length_jitter_paths,
     line_errors,
@@ -150,7 +150,7 @@ def test_percent_change_is_none_when_the_baseline_is_zero() -> None:
 
 
 def test_batches_stay_near_thirty_parses_and_keep_a_cell_whole() -> None:
-    from .run import batch_cell_counts
+    from scripts.mineru_parity_lib.run import batch_cell_counts
 
     assert batch_cell_counts(2, 4) == [4]
     assert batch_cell_counts(2, 16) == [16]
@@ -160,7 +160,7 @@ def test_batches_stay_near_thirty_parses_and_keep_a_cell_whole() -> None:
 
 
 def test_memory_samples_parse_docker_and_gpu_units() -> None:
-    from .run import _gpu_rise, _parse_memory
+    from scripts.mineru_parity_lib.run import _gpu_rise, _parse_memory
 
     assert _parse_memory("1.5GiB / 16GiB") == int(1.5 * 1024**3)
     assert _gpu_rise(100, [150, 120]) == 50 * 1024 * 1024

@@ -52,7 +52,7 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
 1. Set the directory of the cluster files. Then make a random value for each password and for the API key.
    ```sh
    OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
-   BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
+   BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
    ```
 2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The default model `bioparser/bioparser-qwen3.5-4b-b4v6` is a private Hugging Face repository and requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
 3. Make the Secret. The command line holds the file names, not the values.
@@ -93,7 +93,7 @@ For example, for `REDIS_PASSWORD`:
 ```sh
 OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
 rm "$OKD_SECRETS_DIR/redis_password"
-BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
+BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
 oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password"
 oc rollout restart deployment/redis deployment/bioparser-api-dep deployment/parser-worker deployment/extractor-worker
 ```
@@ -107,7 +107,7 @@ For `POSTGRES_PASSWORD`, set the new password in Postgres. These steps do not re
 ```sh
 OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
 rm "$OKD_SECRETS_DIR/postgres_password"
-BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
+BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
 oc set data secret/bioparser-secret --from-file=POSTGRES_PASSWORD="$OKD_SECRETS_DIR/postgres_password"
 until oc exec -i deployment/postgres -- sh -c 'test "$(cat /etc/bioparser/secrets/postgres_password)" = "$(cat)"' < "$OKD_SECRETS_DIR/postgres_password"; do sleep 10; done
 oc exec -i deployment/postgres -- psql -U bioparser -d bioparser -v ON_ERROR_STOP=1 <<'SQL'
@@ -150,7 +150,7 @@ Do these steps in this order, when no job runs. Step 5 restarts Postgres, MinerU
    ```
 2. Make a password for Redis, and put it in the Secret. The script makes only the files that do not exist. The new value replaces the old value of the `REDIS_PASSWORD` key. No pod used the old value, because Redis had no password. The script also makes `grafana_admin_password`, which the cluster does not use.
    ```sh
-   BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 src/bioparser/scripts/generate_secrets.py
+   BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
    oc set data secret/bioparser-secret --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password"
    ```
 3. Make sure `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` in `manifests/bioparser-configmap.yaml` hold no password (as in git). Then run `oc apply -f manifests/bioparser-configmap.yaml`.

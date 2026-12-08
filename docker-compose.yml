@@ -6,7 +6,7 @@ networks:
     internal: true
 
 # Docker secrets: a service reads only the secrets it lists, in /run/secrets. Make the
-# files with src/bioparser/scripts/generate_secrets.py (docs/docker-compose.md, "Secrets").
+# files with scripts/generate_secrets.py (docs/docker-compose.md, "Secrets").
 secrets:
   redis_password:
     file: ${BIOPARSER_SECRETS_DIR:-./secrets}/redis_password

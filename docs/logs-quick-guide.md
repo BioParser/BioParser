@@ -9,7 +9,7 @@ Alloy, Loki and Grafana share the `logs` network, so the app containers cannot r
 ## Quick Start
 
 1. Make your config file, if you do not have one yet: `cp .env.example .env`
-2. Make the secret files, if you do not have them yet: `python3 src/bioparser/scripts/generate_secrets.py`. The Grafana password is in `secrets/grafana_admin_password`.
+2. Make the secret files, if you do not have them yet: `python3 scripts/generate_secrets.py`. The Grafana password is in `secrets/grafana_admin_password`.
 3. Check that `COMPOSE_FILE` in `.env` ends with `:docker-compose.logging.yml`. An `.env` made before this change does not: add it to the end of your line, and copy the `GRAFANA_*` and `LOKI_*` lines from `.env.example`.
 4. Start everything: `docker compose up -d --build`
 5. Check the state with `docker compose ps`. After 1 to 2 minutes, the STATUS of `loki` and `grafana` shows `(healthy)`, and `alloy` shows `Up`.
@@ -98,7 +98,7 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 
 | What you see | What to do |
 | --- | --- |
-| `bind source path does not exist` for a secret | Make the secret files: `python3 src/bioparser/scripts/generate_secrets.py`. |
+| `bind source path does not exist` for a secret | Make the secret files: `python3 scripts/generate_secrets.py`. |
 | Login fails after you changed `secrets/grafana_admin_password` | Grafana reads it only on its first start. Use the old password, or reset it (Everyday tasks). |
 | Grafana shows no logs | Check the time range (top right). Run `docker compose ps`: `loki` must show `(healthy)` and `alloy` must show `Up`. Then read `docker compose logs alloy` for errors. |
 | A new container has no logs yet | Wait 15 seconds. Alloy looks for new containers every 15 seconds. |

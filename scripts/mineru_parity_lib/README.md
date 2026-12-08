@@ -18,7 +18,7 @@ docker build -f docker/mineru.Dockerfile --target cpu -t bioparser-mineru:cpu .
 The command binds `127.0.0.1:8001`. Stop any container already using that port. A GPU run also needs the card to itself. GPU memory is sampled only for `--device gpu`. A CPU run does not call `nvidia-smi`.
 
 ```sh
-uv run python -m tests.mineru.parity \
+uv run python scripts/mineru_parity.py \
   --device gpu \
   --baseline-image bioparser-mineru:gpu-baseline \
   --patched-image bioparser-mineru:gpu \
@@ -31,7 +31,7 @@ uv run python -m tests.mineru.parity \
 `--device cpu` uses the CPU images. When `--tiers` is omitted, a CPU run uses `flash` and `basic`, and a GPU run uses every tier. A tier the service does not advertise fails the run with the tier name.
 
 ```sh
-uv run python -m tests.mineru.parity \
+uv run python scripts/mineru_parity.py \
   --device cpu \
   --baseline-image bioparser-mineru:cpu-baseline \
   --patched-image bioparser-mineru:cpu \

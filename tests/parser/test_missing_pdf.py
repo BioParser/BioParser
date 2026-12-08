@@ -4,10 +4,10 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from scripts import pdfparse
 
 from bioparser.parser import PARSER_BACKENDS
 from bioparser.parser.backend.factory import get_parser
-from bioparser.scripts import pdfparse
 
 PLANTED_DIR = "planted-secret-dir"
 

@@ -7,8 +7,9 @@ from pathlib import Path
 import uvicorn
 
 from bioparser.parser import DEFAULT_PARSER_NAME, PARSER_BACKENDS, ParserBackendUnavailableError
-from bioparser.scripts.pdfviewer.server import create_app
 from bioparser.services.mineru.client import MINERU_TIERS
+
+from .server import create_app
 
 
 def build_parser() -> argparse.ArgumentParser:

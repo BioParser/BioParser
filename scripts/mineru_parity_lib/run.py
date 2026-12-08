@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-_PATCHES = Path(__file__).resolve().parents[3] / "docker" / "patches"
+_PATCHES = Path(__file__).resolve().parents[2] / "docker" / "patches"
 if str(_PATCHES) not in sys.path:
     sys.path.insert(0, str(_PATCHES))
 
@@ -44,7 +44,7 @@ from .compare import (
 
 BASE_URL = "http://127.0.0.1:8001"
 CONTAINER = "mineru-parity"
-_REPO = Path(__file__).resolve().parents[3]
+_REPO = Path(__file__).resolve().parents[2]
 NOISE_PDF = _REPO / "tests" / "parser" / "fixtures" / "plos-biology-3000248.pdf"
 _HEALTH_WAIT_S = 900.0
 _CONNECT_TIMEOUT_S = 10.0

@@ -28,18 +28,18 @@ Tests are under `tests/patches/`, mirroring this layout. The backend side, which
 
 The patch adds character boxes. These hooks also change what MinerU runs. Each one is deliberate.
 
-**Standard and advanced OCR.** MinerU runs the recognizer only at medium effort. The patch runs it for every OCR effort, so standard and advanced recognize each detected line too. When the vision model already wrote the block, that text stays. The recognizer's own string is what the character columns were measured against, and the two are aligned where they differ. The extra pass should be small next to the vision model. The [parity harness](../../tests/mineru/parity/README.md) measures it.
+**Standard and advanced OCR.** MinerU runs the recognizer only at medium effort. The patch runs it for every OCR effort, so standard and advanced recognize each detected line too. When the vision model already wrote the block, that text stays. The recognizer's own string is what the character columns were measured against, and the two are aligned where they differ. The extra pass should be small next to the vision model. The [parity harness](../../scripts/mineru_parity_lib/README.md) measures it.
 
 ### What table_cells changes on purpose
 
 The patch adds cell boxes. These hooks also change what MinerU runs. Each one is deliberate.
 
-**Table OCR resolution.** MinerU shrinks a table crop until its long side is 960. The patch leaves table OCR crops as large as 4000, so a wide table of small digits is read from a larger image. That is what made dense tables agree more closely with the vision model. Body text OCR and the orientation model stay at 960. Table HTML can differ. The [parity harness](../../tests/mineru/parity/README.md) lists those differences on their own and measures the extra OCR.
+**Table OCR resolution.** MinerU shrinks a table crop until its long side is 960. The patch leaves table OCR crops as large as 4000, so a wide table of small digits is read from a larger image. That is what made dense tables agree more closely with the vision model. Body text OCR and the orientation model stay at 960. Table HTML can differ. The [parity harness](../../scripts/mineru_parity_lib/README.md) lists those differences on their own and measures the extra OCR.
 
 **Native tables.** MinerU skips a table that already has HTML. The patch still OCRs that crop and reads the cell boxes from it. The structure models do not run, and the HTML stays. The extra cost is that OCR.
 
-**Standard and advanced.** The vision model returns the table as HTML and no cell boxes. A second pass OCRs the crop and reads each cell from it. The vision HTML stays, and no structure model runs on that pass. The [parity harness](../../tests/mineru/parity/README.md) measures the pass.
+**Standard and advanced.** The vision model returns the table as HTML and no cell boxes. A second pass OCRs the crop and reads each cell from it. The vision HTML stays, and no structure model runs on that pass. The [parity harness](../../scripts/mineru_parity_lib/README.md) measures the pass.
 
 ### A patch failure
 
-A hook entry point in either patch that raises is logged once under its function name and returns a neutral value. The parse continues. The document counts those failures on `bioparser_lines` as `errors`, including a failure from a stage MinerU runs on another thread. A glyph failure still returns the recognizer text, and `attach_lines` clears its saved state before it returns the document. A table failure returns no cells, and the table keeps the HTML MinerU already wrote. The vision cell pass is the same: a bad crop is logged and the parse moves on. The [parity harness](../../tests/mineru/parity/README.md) treats a log line that says a patch function failed as a failure.
+A hook entry point in either patch that raises is logged once under its function name and returns a neutral value. The parse continues. The document counts those failures on `bioparser_lines` as `errors`, including a failure from a stage MinerU runs on another thread. A glyph failure still returns the recognizer text, and `attach_lines` clears its saved state before it returns the document. A table failure returns no cells, and the table keeps the HTML MinerU already wrote. The vision cell pass is the same: a bad crop is logged and the parse moves on. The [parity harness](../../scripts/mineru_parity_lib/README.md) treats a log line that says a patch function failed as a failure.

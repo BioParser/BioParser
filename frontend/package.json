@@ -10,7 +10,7 @@
     "typecheck": "tsc -b",
     "lint": "biome ci .",
     "test": "vitest run",
-    "gen:api": "uv run --project .. python -m bioparser.scripts.openapi openapi.json && openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "gen:api": "uv run --project .. python ../scripts/openapi.py openapi.json && openapi-typescript openapi.json -o src/api/schema.d.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {
