@@ -2913,6 +2913,58 @@
             "type": "string",
             "title": "Document Checksum"
           },
+          "parsing_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsing Started At",
+            "description": "When the latest parse attempt started"
+          },
+          "parsed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsed At",
+            "description": "When the parse finished"
+          },
+          "extracting_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracting Started At",
+            "description": "When the latest extraction attempt started"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At",
+            "description": "When the job became done, failed or cancelled"
+          },
           "job_id": {
             "type": "string",
             "format": "uuid",
@@ -2943,6 +2995,10 @@
           "parser",
           "extractor",
           "document_checksum",
+          "parsing_started_at",
+          "parsed_at",
+          "extracting_started_at",
+          "finished_at",
           "job_id",
           "status",
           "cancelled_stage"
@@ -3966,6 +4022,58 @@
             "type": "string",
             "title": "Document Checksum"
           },
+          "parsing_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsing Started At",
+            "description": "When the latest parse attempt started"
+          },
+          "parsed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsed At",
+            "description": "When the parse finished"
+          },
+          "extracting_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracting Started At",
+            "description": "When the latest extraction attempt started"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At",
+            "description": "When the job became done, failed or cancelled"
+          },
           "job_id": {
             "type": "string",
             "format": "uuid",
@@ -3999,6 +4107,10 @@
           "parser",
           "extractor",
           "document_checksum",
+          "parsing_started_at",
+          "parsed_at",
+          "extracting_started_at",
+          "finished_at",
           "job_id",
           "status",
           "error",
@@ -4186,6 +4298,58 @@
             "type": "string",
             "title": "Document Checksum"
           },
+          "parsing_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsing Started At",
+            "description": "When the latest parse attempt started"
+          },
+          "parsed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parsed At",
+            "description": "When the parse finished"
+          },
+          "extracting_started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracting Started At",
+            "description": "When the latest extraction attempt started"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At",
+            "description": "When the job became done, failed or cancelled"
+          },
           "job_id": {
             "type": "string",
             "format": "uuid",
@@ -4239,6 +4403,10 @@
           "parser",
           "extractor",
           "document_checksum",
+          "parsing_started_at",
+          "parsed_at",
+          "extracting_started_at",
+          "finished_at",
           "job_id",
           "status",
           "waiting_for",

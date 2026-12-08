@@ -570,8 +570,6 @@ describe("Inspector", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText(/edited by hand/i)).toBeTruthy();
-    expect(
-      screen.getByText(/evidence below is still the extracted text/i),
-    ).toBeTruthy();
+    expect(screen.getByText(/evidence below is still the extracted text/i)).toBeTruthy();
   });
 });

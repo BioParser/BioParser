@@ -1,7 +1,7 @@
 import type { EtsRow } from "../api/client";
 import type { components } from "../api/schema";
-import { wireCellText } from "./editVocab";
 import { sanitizeEditValue } from "./editValue";
+import { wireCellText } from "./editVocab";
 import { ETS_COLUMNS } from "./etsColumns";
 import type { EtsColumn } from "./fieldLabels";
 import { rowCellText } from "./fields";

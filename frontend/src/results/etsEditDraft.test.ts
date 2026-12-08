@@ -231,15 +231,7 @@ describe("draftFromRow", () => {
       warnings: "",
       aggregateMeasure: true,
     };
-    const draft = draftFromRow(row, [
-      {
-        column: "aggregateMeasure",
-        label: "Aggregate measure",
-        value: "Yes",
-        codes: [],
-        clickable: false,
-      },
-    ]);
+    const draft = draftFromRow(row, [{ column: "aggregateMeasure" }]);
     expect(draft.values.aggregateMeasure).toBe("TRUE");
     expect(wireCellText(row, "aggregateMeasure")).toBe("TRUE");
   });

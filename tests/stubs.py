@@ -15,6 +15,7 @@ from bioparser.db import documents as document_queries
 from bioparser.db import engine as database
 from bioparser.db import jobs as job_queries
 from bioparser.db.documents import DocumentRecord
+from bioparser.ets.edits import CellEdit, StoredEdit
 from bioparser.jobs import ALLOWED_TRANSITIONS, JobState, JobStatus
 from bioparser.jobs.queue import JobQueueError, JobSubmitter, ParseJobMessage
 from bioparser.parser.models import (
@@ -681,9 +682,7 @@ class StubJobs:
         docs.sort(key=lambda d: d.created_at, reverse=True)
         return docs
 
-    async def list_job_ets_edits(self, connection: object, job_id: object) -> list:
-        from bioparser.ets.edits import StoredEdit
-
+    async def list_job_ets_edits(self, connection: object, job_id: object) -> list[StoredEdit]:
         self.events.append("job_ets_edits.list")
         job_key = str(job_id)
         edits = [
@@ -695,7 +694,7 @@ class StubJobs:
         return edits
 
     async def apply_job_ets_edits(
-        self, connection: object, job_id: object, edits: list
+        self, connection: object, job_id: object, edits: list[CellEdit]
     ) -> None:
         from bioparser.ets.edits import storage_column_name
 
@@ -874,11 +873,12 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(document_queries, "create", create_document)
     monkeypatch.setattr(document_queries, "list_documents", list_documents)
     monkeypatch.setattr(document_queries, "update_title", update_document_title)
-    async def list_job_ets_edits(connection: object, job_id: object) -> list:
+
+    async def list_job_ets_edits(connection: object, job_id: object) -> list[StoredEdit]:
         return await tables[-1].list_job_ets_edits(connection, job_id)
 
     async def apply_job_ets_edits(
-        connection: object, job_id: object, edits: list
+        connection: object, job_id: object, edits: list[CellEdit]
     ) -> None:
         await tables[-1].apply_job_ets_edits(connection, job_id, edits)
 

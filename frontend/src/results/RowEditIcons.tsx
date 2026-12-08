@@ -18,4 +18,3 @@ export function RevertIcon({ className = iconClass }: { className?: string }) {
     </svg>
   );
 }
-

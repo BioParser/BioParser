@@ -6,6 +6,7 @@ import { FIELD_LABELS } from "./fieldLabels";
 import { otherCodes, rowFields } from "./fields";
 import { reportedText, taxonText } from "./format";
 import { Flag } from "./ResultMarks";
+
 type Entry = {
   row: EtsRow;
   index: number;

@@ -7,15 +7,11 @@ import { expect, test } from "./fixtures.ts";
 test.use({ viewport: { width: 1280, height: 800 } });
 
 function fieldsRoot(page: Page, observationNumber: number) {
-  return page.locator(
-    `[data-results-fields][data-observation-number="${observationNumber}"]`,
-  );
+  return page.locator(`[data-results-fields][data-observation-number="${observationNumber}"]`);
 }
 
 function editPanel(page: Page, observationNumber: number) {
-  return page.locator(
-    `[data-results-fields-edit][data-observation-number="${observationNumber}"]`,
-  );
+  return page.locator(`[data-results-fields-edit][data-observation-number="${observationNumber}"]`);
 }
 
 async function openObservationFields(page: Page, observationNumber: number) {
@@ -177,9 +173,7 @@ test("unsaved edits auto-save on blur without Stop editing", async ({ page }) =>
   const edited = "autosaved on blur";
   const patch = waitForEditsPatch(page);
   await setEtsColumn(page, observationNumber, "verbatimTraitName", edited);
-  await editPanel(page, observationNumber)
-    .locator('[data-ets-column="verbatimTraitName"]')
-    .blur();
+  await editPanel(page, observationNumber).locator('[data-ets-column="verbatimTraitName"]').blur();
   await patch;
 
   await page.reload();
@@ -196,8 +190,7 @@ test("unsaved edits flush on pagehide while still in edit mode", async ({ page }
 
   const edited = "saved on pagehide";
   const patch = page.waitForRequest(
-    (request) =>
-      request.method() === "PATCH" && request.url().includes("/ets/edits"),
+    (request) => request.method() === "PATCH" && request.url().includes("/ets/edits"),
   );
   await setEtsColumn(page, observationNumber, "verbatimTraitName", edited);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));

@@ -205,7 +205,10 @@
   color: var(--color-text-muted);
 }
 
-.results-fields-editing .results-field-edit-line select.results-field-select option:not([value=""]) {
+.results-fields-editing
+  .results-field-edit-line
+  select.results-field-select
+  option:not([value=""]) {
   color: var(--color-text);
 }
 

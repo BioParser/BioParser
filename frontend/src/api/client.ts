@@ -1,5 +1,5 @@
-import { clearApiKey, getApiKey } from "./apiKey";
-import type { components, paths } from "./schema";
+import { clearApiKey, getApiKey } from "./apiKey.ts";
+import type { components, paths } from "./schema.ts";
 
 type Schemas = components["schemas"];
 
@@ -229,7 +229,6 @@ export function getJobEts(
     signal: options?.signal,
   });
 }
-
 
 // The largest PDF the API accepts (BIOPARSER_MAX_UPLOAD_BYTES), so the browser checks
 // against the limit the API really runs with.

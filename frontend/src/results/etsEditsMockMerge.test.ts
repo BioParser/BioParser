@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { components } from "../api/schema";
 import {
   applyEtsEditPatch,
-  mergeEtsResponse,
   MockEtsEditError,
+  mergeEtsResponse,
   resetEtsEdits,
 } from "../../mock/etsEdits";
+import type { components } from "../api/schema";
 import { parseWarnings } from "./warnings";
 
 type EtsRow = components["schemas"]["EtsRow"];
@@ -157,9 +157,7 @@ describe("mock mergeEtsResponse", () => {
     applyEtsEditPatch(
       jobId,
       {
-        edits: [
-          { observation_index: 0, column: "taxonClass", action: "set", value: "Aves" },
-        ],
+        edits: [{ observation_index: 0, column: "taxonClass", action: "set", value: "Aves" }],
       },
       rows,
     );

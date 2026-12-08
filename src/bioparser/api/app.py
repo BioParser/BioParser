@@ -921,9 +921,7 @@ async def job_ets(
     try:
         async with database.transaction() as connection:
             edits = (
-                []
-                if source
-                else await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
+                [] if source else await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
             )
     except DatabaseError as exc:
         LOGGER.warning(

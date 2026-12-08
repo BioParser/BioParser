@@ -105,7 +105,10 @@ function normalizeOp(op: JobEtsEditOp, sourceRow: EtsRow | undefined): JobEtsEdi
 }
 
 function etsColumnFromStorage(stored: string): EtsColumn {
-  return stored === "class" ? "taxonClass" : (stored as EtsColumn);
+  if (stored === "class") {
+    return "taxonClass" as EtsColumn;
+  }
+  return stored as EtsColumn;
 }
 
 function applyStoredEdit(row: EtsRow, storedColumn: string, raw: string): EtsRow {

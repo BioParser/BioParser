@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../tests/fixtures/ets_edit_vocab.json";
-import {
-  EDIT_VOCAB,
-  parseWireCellValue,
-  wireSetMatchesExtraction,
-} from "./editVocab";
+import { EDIT_VOCAB, parseWireCellValue, wireSetMatchesExtraction } from "./editVocab";
 
 describe("editVocab fixture parity", () => {
   it("matches tests/fixtures/ets_edit_vocab.json", () => {

@@ -1,5 +1,5 @@
-import type { EtsRow } from "../api/client";
-import type { EtsColumn } from "./fieldLabels";
+import type { EtsRow } from "../api/client.ts";
+import type { EtsColumn } from "./fieldLabels.ts";
 
 // Controlled values the API accepts on PATCH. Display uses rowCellText (e.g. Yes/No for booleans).
 // Keep lists in sync with src/bioparser/ets/vocab.py via tests/fixtures/ets_edit_vocab.json.

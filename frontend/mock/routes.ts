@@ -422,12 +422,12 @@ const ROUTES: Route[] = [
         const sourceBody = resolveEtsBody(item);
         try {
           send(response, 200, applyEtsEditPatch(item.id, body, sourceBody?.rows));
-        } catch (error) {
-          if (error instanceof MockEtsEditError) {
-            send(response, 422, error("invalid_ets_edit", error.message));
+        } catch (caught) {
+          if (caught instanceof MockEtsEditError) {
+            send(response, 422, error("invalid_ets_edit", caught.message));
             return;
           }
-          throw error;
+          throw caught;
         }
       });
     },

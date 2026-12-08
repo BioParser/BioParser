@@ -202,7 +202,9 @@ describe("Cancelling a job", () => {
     const current = stages.find((li) => li.getAttribute("aria-current") === "step");
     expect(current?.textContent).toBe("Parsing, cancelled");
     expect(current?.className).toBe("cancelled");
-    expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual(["/api/jobs/abc/cancel?detail=full"]);
+    expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual([
+      "/api/jobs/abc/cancel?detail=full",
+    ]);
     expect(screen.getByRole("heading", { name: "study.pdf" })).toBeDefined();
     expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("parsing"));
     const reads = fetchMock.mock.calls.filter(

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fieldEvidence, parseEvidenceField } from "./fieldEvidence";
 import type { components } from "../api/schema";
+import { fieldEvidence, parseEvidenceField } from "./fieldEvidence";
 
 type Observation = components["schemas"]["Observation"];
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_EDIT_VALUE_LENGTH, editValueTooLong, sanitizeEditValue } from "./editValue";
+import { editValueTooLong, MAX_EDIT_VALUE_LENGTH, sanitizeEditValue } from "./editValue";
 
 describe("sanitizeEditValue", () => {
   it("strips control characters and collapses line breaks", () => {

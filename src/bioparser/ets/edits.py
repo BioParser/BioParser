@@ -14,9 +14,7 @@ from bioparser.ets.vocab import match_aggregate, match_basis, match_sex
 
 MAX_EDIT_VALUE_LENGTH: Final = 4000
 
-_ZERO_WIDTH = re.compile(
-    "[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u061c\u180e\u17b4\u17b5]"
-)
+_ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u061c\u180e\u17b4\u17b5]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _LINE_BREAK = re.compile(r"[\r\n\u2028\u2029]")
 _INLINE_WS = re.compile(r"\s+")
@@ -26,9 +24,7 @@ _LIST_SEPARATOR = " | "
 _COLUMN_ALIASES: dict[str, str] = {"class": "taxonClass"}
 
 _EDITABLE = frozenset(
-    name
-    for name in EtsRow.model_fields
-    if name not in ("measurementID", "warnings")
+    name for name in EtsRow.model_fields if name not in ("measurementID", "warnings")
 )
 
 
@@ -101,9 +97,7 @@ def _named_columns_in_warning(code: str) -> frozenset[str]:
     if separator < 0:
         return frozenset()
     return frozenset(
-        part.strip()
-        for part in code[separator + 1 :].split(",")
-        if part.strip() != ""
+        part.strip() for part in code[separator + 1 :].split(",") if part.strip() != ""
     )
 
 
@@ -165,20 +159,20 @@ def storage_column_name(column: str) -> str:
 
 def _parse_cell(field: str, raw: str) -> object:
     if field == "aggregateMeasure":
-        parsed = match_aggregate(raw.strip())
-        if parsed is None:
+        aggregate = match_aggregate(raw.strip())
+        if aggregate is None:
             raise ValueError("aggregateMeasure must be TRUE or FALSE")
-        return parsed
+        return aggregate
     if field == "basisOfRecord":
-        parsed = match_basis(raw.strip())
-        if parsed is None:
+        basis = match_basis(raw.strip())
+        if basis is None:
             raise ValueError("basisOfRecord is not a recognized value")
-        return parsed
+        return basis
     if field == "sex":
-        parsed = match_sex(raw.strip())
-        if parsed is None:
+        sex = match_sex(raw.strip())
+        if sex is None:
             raise ValueError("sex is not a recognized value")
-        return parsed
+        return sex
     return raw
 
 
@@ -212,33 +206,29 @@ def normalize_cell_edit(edit: CellEdit, extractor_rows: list[EtsRow]) -> CellEdi
     if edit.action == "set":
         raw = edit.value or ""
         if field == "aggregateMeasure":
-            parsed = match_aggregate(raw.strip())
-            if parsed is not None and extracted == ("TRUE" if parsed else "FALSE"):
+            aggregate = match_aggregate(raw.strip())
+            if aggregate is not None and extracted == ("TRUE" if aggregate else "FALSE"):
                 return CellEdit(edit.observation_index, edit.column, "revert", None)
-        if field == "sex":
-            parsed = match_sex(raw.strip())
-            if parsed is not None and parsed == extracted:
+        elif field == "sex":
+            sex = match_sex(raw.strip())
+            if sex is not None and sex == extracted:
                 return CellEdit(edit.observation_index, edit.column, "revert", None)
-        if field == "basisOfRecord":
-            parsed = match_basis(raw.strip())
-            if parsed is not None and parsed == extracted:
+        elif field == "basisOfRecord":
+            basis = match_basis(raw.strip())
+            if basis is not None and basis == extracted:
                 return CellEdit(edit.observation_index, edit.column, "revert", None)
-        if raw == extracted:
+        elif raw == extracted:
             return CellEdit(edit.observation_index, edit.column, "revert", None)
     if edit.action == "clear" and extracted == "":
         return CellEdit(edit.observation_index, edit.column, "revert", None)
     return edit
 
 
-def normalize_cell_edits(
-    batch: list[CellEdit], extractor_rows: list[EtsRow]
-) -> list[CellEdit]:
+def normalize_cell_edits(batch: list[CellEdit], extractor_rows: list[EtsRow]) -> list[CellEdit]:
     return [normalize_cell_edit(edit, extractor_rows) for edit in batch]
 
 
-def project_stored_edits(
-    existing: list[StoredEdit], batch: list[CellEdit]
-) -> list[StoredEdit]:
+def project_stored_edits(existing: list[StoredEdit], batch: list[CellEdit]) -> list[StoredEdit]:
     """Apply ``batch`` on top of ``existing`` without touching the database."""
     by_key: dict[tuple[int, str], str] = {
         (edit.observation_index, edit.column): edit.value for edit in existing
@@ -266,9 +256,7 @@ def apply_job_edits(rows: list[EtsRow], edits: list[StoredEdit]) -> list[EtsRow]
         return list(rows)
     by_index: dict[int, dict[str, str]] = {}
     for edit in edits:
-        by_index.setdefault(edit.observation_index, {})[_serialize_column(edit.column)] = (
-            edit.value
-        )
+        by_index.setdefault(edit.observation_index, {})[_serialize_column(edit.column)] = edit.value
     out: list[EtsRow] = []
     for index, row in enumerate(rows):
         overrides = by_index.get(index)

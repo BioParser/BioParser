@@ -402,6 +402,26 @@ export interface components {
             /** Document Checksum */
             document_checksum: string;
             /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
+            /**
              * Job Id
              * Format: uuid
              */
@@ -719,6 +739,26 @@ export interface components {
             /** Document Checksum */
             document_checksum: string;
             /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
+            /**
              * Job Id
              * Format: uuid
              */
@@ -826,6 +866,26 @@ export interface components {
             extractor: string;
             /** Document Checksum */
             document_checksum: string;
+            /**
+             * Parsing Started At
+             * @description When the latest parse attempt started
+             */
+            parsing_started_at: string | null;
+            /**
+             * Parsed At
+             * @description When the parse finished
+             */
+            parsed_at: string | null;
+            /**
+             * Extracting Started At
+             * @description When the latest extraction attempt started
+             */
+            extracting_started_at: string | null;
+            /**
+             * Finished At
+             * @description When the job became done, failed or cancelled
+             */
+            finished_at: string | null;
             /**
              * Job Id
              * Format: uuid
