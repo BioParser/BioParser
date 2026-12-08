@@ -216,7 +216,7 @@ export interface paths {
         };
         /**
          * Job Ets
-         * @description The ETS rows for a done job, in observation order.
+         * @description The ETS rows for a done job, in observation order, including any saved curator edits.
          *
          *     A job that is not done has no rows yet.
          */
@@ -226,7 +226,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Patch Job Ets
+         * @description Persist curator edits to one or more ETS rows of a done job and return the updated rows.
+         */
+        patch: operations["patch_job_ets_api_jobs__job_id__ets_patch"];
         trace?: never;
     };
     "/api/jobs/{job_id}/artifacts/parser": {
@@ -539,7 +543,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "missing_file" | "empty_file" | "invalid_pdf" | "unsupported_content_type" | "invalid_content_length" | "job_not_found" | "job_not_finished" | "job_already_finished" | "invalid_job_id" | "content_too_large" | "storage_unavailable" | "artifact_invalid" | "job_state_unreadable" | "database_unavailable" | "queue_unavailable" | "artifact_not_available" | "unauthorized" | "document_not_found" | "invalid_checksum" | "title_too_long";
+            code: "missing_file" | "empty_file" | "invalid_pdf" | "unsupported_content_type" | "invalid_content_length" | "job_not_found" | "job_not_finished" | "job_already_finished" | "invalid_job_id" | "content_too_large" | "storage_unavailable" | "artifact_invalid" | "job_state_unreadable" | "database_unavailable" | "queue_unavailable" | "artifact_not_available" | "unauthorized" | "document_not_found" | "invalid_checksum" | "invalid_ets_edit" | "title_too_long";
             /** Message */
             message: string;
         };
@@ -667,6 +671,24 @@ export interface components {
             countryCode?: string | null;
             /** Occurrenceremarks */
             occurrenceRemarks?: string | null;
+        };
+        /**
+         * EtsRowPatch
+         * @description Editable ETS field changes for one observation row.
+         */
+        EtsRowPatch: {
+            /**
+             * Row Index
+             * @description Zero-based observation index
+             */
+            row_index: number;
+            /**
+             * Fields
+             * @description Editable ETS column values to set; null or blank clears optional columns
+             */
+            fields: {
+                [key: string]: string | null;
+            };
         };
         /**
          * EtsRowsResponse
@@ -1223,6 +1245,14 @@ export interface components {
              * @description Document title; null or blank clears it
              */
             title: string | null;
+        };
+        /**
+         * UpdateEtsRowsRequest
+         * @description Persist curator edits to one or more ETS rows of a done job.
+         */
+        UpdateEtsRowsRequest: {
+            /** Edits */
+            edits: components["schemas"]["EtsRowPatch"][];
         };
         /**
          * UploadLimitsResponse
@@ -2109,6 +2139,86 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EtsRowsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    patch_job_ets_api_jobs__job_id__ets_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEtsRowsRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

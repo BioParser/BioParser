@@ -9,6 +9,7 @@ Status: **draft** — document and job management routes (`POST /api/documents`,
 `GET /api/documents/{checksum}/file`,
 `POST /api/extractions`, `POST /api/documents/{checksum}/jobs`, `GET /api/documents/{checksum}/jobs`, `GET /api/jobs`,
 `GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
+`PATCH /api/jobs/{job_id}/ets`,
 `GET /api/jobs/{job_id}/artifacts/parser`, `GET /api/jobs/{job_id}/artifacts/extraction`, `GET /health`, `GET /ready`)
 are implemented, along with upload validation and a configurable size limit. A done job's
 ETS rows are `GET /api/jobs/{job_id}/ets`.
@@ -506,9 +507,10 @@ or `GET /api/documents/{checksum}/jobs`, and `GET /api/jobs/{job_id}` and the jo
 
 - It is a soft delete. The job row stays in the database with `deleted_at` set, so a
   later undo or trash view can bring it back. No route does that yet.
-- The document, its PDF and the parser and extraction artifacts stay. Artifacts are
-  keyed by the PDF checksum and the parser and extractor versions, so other jobs of the
-  same PDF can share them.
+- The document, its PDF, the parser and extraction artifacts, and any job-scoped
+  `ets-edits` overlay stay in storage. Parser and extraction artifacts are keyed by the
+  PDF checksum and the parser and extractor versions, so other jobs of the same PDF can
+  share them.
 - The status check and the write are one statement, so a job that moves to another
   status in between is not deleted. The `jobs_deleted_at_check` constraint also keeps
   `deleted_at` off a job that is not `done`, `failed`, or `cancelled`.
@@ -525,7 +527,8 @@ or `GET /api/documents/{checksum}/jobs`, and `GET /api/jobs/{job_id}` and the jo
 
 ### `GET /api/jobs/{job_id}/ets`
 
-The ETS dataset metadata and rows for a done job, in observation order.
+The ETS dataset metadata and rows for a done job, in observation order, with any saved
+curator edits applied. Returned with `Cache-Control: no-store`.
 
 **Success — `200 OK`:**
 
@@ -544,10 +547,63 @@ The ETS dataset metadata and rows for a done job, in observation order.
 | 404 | no job with that id |
 | 409 | the job is not done (`artifact_not_available`) |
 | 422 | `job_id` is not a version 4 UUID |
-| 500 | stored job state is unreadable, or the extraction artifact is missing or invalid (`artifact_invalid`) |
+| 500 | stored job state is unreadable, or the extraction artifact or stored edits artifact is missing or invalid (`artifact_invalid`) |
 | 503 | the database is unavailable, or artifact storage is unavailable |
 
 The file read and the mapping run off the event loop.
+
+### `PATCH /api/jobs/{job_id}/ets`
+
+Persist curator edits to one or more editable ETS columns of a done job and return the
+updated `EtsRowsResponse` (`Cache-Control: no-store`).
+
+**Request Body (JSON):**
+
+```json
+{
+  "edits": [
+    {
+      "row_index": 0,
+      "fields": {
+        "measurementMethod": "digital calipers",
+        "sex": "female",
+        "verbatimTraitValue": "22.0"
+      }
+    }
+  ]
+}
+```
+
+- `edits` is a non-empty list (up to 1000 items) of row patches.
+- `row_index` is the zero-based observation index in `GET /api/jobs/{job_id}/ets`.
+- `fields` is a non-empty object mapping editable annotation columns (`verbatimTraitName`,
+  `scientificName`, `verbatimScientificName`, `verbatimTraitValue`, `verbatimTraitUnit`,
+  `taxonRank`, `sex`, `lifeStage`, `measurementMethod`, `measurementRemarks`,
+  `measurementDeterminedBy`, `statisticalMethod`, `individualCount`, `dispersion`,
+  `measurementValue_min`, `measurementValue_max`, `measurementAccuracy`, `references`,
+  `verbatimLocality`) to a string (up to 4000 UTF-16 code units, matching HTML `maxLength`) or `null`.
+- Blank strings clear optional columns to `null`. `verbatimTraitName` cannot be `null` or
+  blank. Unknown columns, non-string/non-null values, and extra fields are rejected with `422`.
+- Edits are stored in artifact storage at `jobs/<job_id>/ets-edits` (`schema_version = "1"`,
+  keyed by 1-based `measurementID`) via atomic replacement; the original immutable extraction
+  artifact and its PDF evidence spans remain unchanged. Reverting a field to the original
+  extracted value removes that override from the stored edits file.
+- Editing `scientificName` clears any previously linked `taxonID`. Row `warnings` reflect the
+  original extraction assessment and are not overwritten by curator edits.
+
+**Success — `200 OK`:** the updated `EtsRowsResponse`, with the same shape as
+`GET /api/jobs/{job_id}/ets`.
+
+**Failure:**
+
+| Status | When |
+|--------|------|
+| 401 | missing or invalid API key (`unauthorized`) |
+| 404 | no job with that id (`job_not_found`) |
+| 409 | the job is not done (`artifact_not_available`) |
+| 422 | invalid `job_id` (`invalid_job_id`), out-of-range `row_index`, blank `verbatimTraitName`, over-length value (`invalid_ets_edit`), or invalid request body schema |
+| 500 | stored job state, extraction artifact, or stored edits artifact is missing or unreadable (`job_state_unreadable`, `artifact_invalid`) |
+| 503 | database or artifact storage is unavailable (`database_unavailable`, `storage_unavailable`) |
 
 **Error body:**
 
@@ -575,8 +631,9 @@ change.
 
 - The route loads the stored bytes through async storage and does not parse them: the worker
   validated them before it recorded the ref, and a parser artifact can be several MB.
-- `Cache-Control: private, max-age=31536000, immutable`. A job's artifact never changes:
-  storage cannot replace an artifact, and the job keeps the same ref.
+- `Cache-Control: private, max-age=31536000, immutable`. A job's parser and extraction
+  artifacts never change: workers write them once via `store()`, and the job keeps the
+  same ref.
 - The PDF itself is not served here. A viewer gets it from the document file route that
   #197 adds.
 

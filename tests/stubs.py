@@ -294,6 +294,12 @@ class MemoryStorage:
         self.stores += 1
         return metadata.artifact_path
 
+    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
+        self.payloads[metadata.artifact_path] = content
+        self.metadata[metadata.artifact_path] = metadata
+        self.stores += 1
+        return metadata.artifact_path
+
     async def retrieve(self, artifact_path: str) -> bytes:
         try:
             return self.payloads[artifact_path]
@@ -336,6 +342,19 @@ class StubArtifactStorage:
         self.artifacts[metadata.artifact_path] = (content, metadata)
         return metadata.artifact_path
 
+    async def replace(self, content: bytes, metadata: ArtifactMetadata) -> str:
+        self.events.append("artifact.replace")
+        if self.store_error is not None:
+            raise self.store_error
+        if metadata.size_bytes is None:
+            metadata = metadata.model_copy(update={"size_bytes": len(content)})
+        if metadata.checksum is None:
+            from bioparser.hashing import sha256_bytes
+
+            metadata = metadata.model_copy(update={"checksum": sha256_bytes(content)})
+        self.artifacts[metadata.artifact_path] = (content, metadata)
+        return metadata.artifact_path
+
     async def retrieve(self, artifact_path: str) -> bytes:
         self.events.append("artifact.retrieve")
         if self.retrieve_error is not None:
@@ -364,7 +383,7 @@ class StubArtifactStorage:
         except KeyError as exc:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_path}") from exc
 
-    def exists(self, artifact_path: str) -> bool:
+    async def exists(self, artifact_path: str) -> bool:
         self.events.append("artifact.exists")
         return artifact_path in self.artifacts
 

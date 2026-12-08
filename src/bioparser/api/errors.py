@@ -23,6 +23,7 @@ ErrorCode = Literal[
     "unauthorized",
     "document_not_found",
     "invalid_checksum",
+    "invalid_ets_edit",
     "title_too_long",
 ]
 
@@ -78,6 +79,10 @@ DOCUMENT_NOT_FOUND = ErrorDetail(
 INVALID_CHECKSUM = ErrorDetail(
     code="invalid_checksum",
     message="checksum must be a 64-character lowercase SHA-256 hex digest",
+)
+INVALID_ETS_EDIT = ErrorDetail(
+    code="invalid_ets_edit",
+    message="Invalid ETS field edit",
 )
 TITLE_TOO_LONG = ErrorDetail(
     code="title_too_long",

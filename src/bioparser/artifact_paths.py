@@ -16,6 +16,8 @@ Convention (build paths with the functions below, never by string formatting):
   extractor includes ``<job-id>`` so each job stores its own extraction result; segments are
   hashed into one sha256 hex digest if the combined path exceeds
   ``ARTIFACT_PATH_MAX_LENGTH``).
+- ``jobs/<job-id>/ets-edits``: curator ETS field edits for one job, applied on top of its
+  immutable extraction artifact when serving ``GET /api/jobs/{job_id}/ets``.
 
 This module only defines what a well-formed path looks like and how to build one. It has no
 dependency on storage, so the job modules can use it without importing the storage package.
@@ -27,6 +29,7 @@ import json
 import re
 from collections.abc import Sequence
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import AfterValidator
 
@@ -170,3 +173,8 @@ def extract_result_path(parse_result_ref: str, segments: Sequence[str]) -> str:
     """
     parsed = validate_artifact_path(parse_result_ref)
     return _append_segments(f"{parsed}/extracted", segments, max_length=ARTIFACT_PATH_MAX_LENGTH)
+
+
+def ets_edits_path(job_id: UUID | str) -> str:
+    """Return the artifact path of curator ETS edits for one job: ``jobs/<job_id>/ets-edits``."""
+    return validate_artifact_path(f"jobs/{validate_path_segment(str(job_id))}/ets-edits")

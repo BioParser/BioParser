@@ -11,6 +11,7 @@ from bioparser.artifact_paths import (
     ArtifactPath,
     ArtifactPathError,
     ArtifactPathTraversalError,
+    ets_edits_path,
     extract_result_path,
     parse_result_path,
     pdf_path,
@@ -146,6 +147,16 @@ def test_pydantic_field_round_trips_json() -> None:
 
 def test_pdf_path_follows_the_convention() -> None:
     assert pdf_path(CHECKSUM) == f"pdf/{CHECKSUM}"
+
+
+def test_ets_edits_path_follows_the_convention() -> None:
+    job_id = UUID("3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34")
+    assert ets_edits_path(job_id) == f"jobs/{job_id}/ets-edits"
+    assert ets_edits_path(str(job_id)) == f"jobs/{job_id}/ets-edits"
+    with pytest.raises(ArtifactPathTraversalError):
+        ets_edits_path("..")
+    with pytest.raises(ArtifactPathError):
+        ets_edits_path("bad/segment")
 
 
 def test_parse_result_path_follows_the_convention() -> None:

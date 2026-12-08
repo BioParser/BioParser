@@ -72,6 +72,9 @@ export function applyRowEdits(row: EtsRow, edits: RowEdits | undefined): EtsRow 
     } else {
       updated[column] = next ?? null;
     }
+    if (column === "scientificName" && updated.scientificName !== row.scientificName) {
+      updated.taxonID = null;
+    }
   }
   return updated;
 }

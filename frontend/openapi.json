@@ -1949,7 +1949,7 @@
     "/api/jobs/{job_id}/ets": {
       "get": {
         "summary": "Job Ets",
-        "description": "The ETS rows for a done job, in observation order.\n\nA job that is not done has no rows yet.",
+        "description": "The ETS rows for a done job, in observation order, including any saved curator edits.\n\nA job that is not done has no rows yet.",
         "operationId": "job_ets_api_jobs__job_id__ets_get",
         "security": [
           {
@@ -2051,6 +2051,202 @@
                       "detail": {
                         "code": "invalid_job_id",
                         "message": "job_id must be a version 4 UUID"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "job_state_unreadable": {
+                    "summary": "Stored job state is unreadable",
+                    "value": {
+                      "detail": {
+                        "code": "job_state_unreadable",
+                        "message": "Stored job state is unreadable"
+                      }
+                    }
+                  },
+                  "artifact_invalid": {
+                    "summary": "Stored artifact is missing or invalid",
+                    "value": {
+                      "detail": {
+                        "code": "artifact_invalid",
+                        "message": "Stored artifact is missing or invalid"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "database_unavailable": {
+                    "summary": "Database is unavailable",
+                    "value": {
+                      "detail": {
+                        "code": "database_unavailable",
+                        "message": "Database is unavailable"
+                      }
+                    }
+                  },
+                  "storage_unavailable": {
+                    "summary": "Artifact storage is unavailable",
+                    "value": {
+                      "detail": {
+                        "code": "storage_unavailable",
+                        "message": "Artifact storage is unavailable"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Patch Job Ets",
+        "description": "Persist curator edits to one or more ETS rows of a done job and return the updated rows.",
+        "operationId": "patch_job_ets_api_jobs__job_id__ets_patch",
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEtsRowsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EtsRowsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unauthorized": {
+                    "summary": "Invalid or missing API key",
+                    "value": {
+                      "detail": {
+                        "code": "unauthorized",
+                        "message": "Invalid or missing API key"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "job_not_found": {
+                    "summary": "Job not found",
+                    "value": {
+                      "detail": {
+                        "code": "job_not_found",
+                        "message": "Job not found"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "artifact_not_available": {
+                    "summary": "The job has no such artifact. GET /api/jobs/{job_id} shows the job status",
+                    "value": {
+                      "detail": {
+                        "code": "artifact_not_available",
+                        "message": "The job has no such artifact. GET /api/jobs/{job_id} shows the job status"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_job_id": {
+                    "summary": "job_id must be a version 4 UUID",
+                    "value": {
+                      "detail": {
+                        "code": "invalid_job_id",
+                        "message": "job_id must be a version 4 UUID"
+                      }
+                    }
+                  },
+                  "invalid_ets_edit": {
+                    "summary": "Invalid ETS field edit",
+                    "value": {
+                      "detail": {
+                        "code": "invalid_ets_edit",
+                        "message": "Invalid ETS field edit"
                       }
                     }
                   }
@@ -3067,6 +3263,7 @@
               "unauthorized",
               "document_not_found",
               "invalid_checksum",
+              "invalid_ets_edit",
               "title_too_long"
             ],
             "title": "Code"
@@ -3713,6 +3910,63 @@
         ],
         "title": "EtsRow",
         "description": "ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns.\n\nThe order follows the stored observation. Columns the artifact does not\nstore sit beside the field they belong with."
+      },
+      "EtsRowPatch": {
+        "properties": {
+          "row_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Row Index",
+            "description": "Zero-based observation index"
+          },
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "verbatimTraitName",
+                "scientificName",
+                "verbatimScientificName",
+                "verbatimTraitValue",
+                "verbatimTraitUnit",
+                "taxonRank",
+                "sex",
+                "lifeStage",
+                "measurementMethod",
+                "measurementRemarks",
+                "measurementDeterminedBy",
+                "statisticalMethod",
+                "individualCount",
+                "dispersion",
+                "measurementValue_min",
+                "measurementValue_max",
+                "measurementAccuracy",
+                "references",
+                "verbatimLocality"
+              ]
+            },
+            "type": "object",
+            "minProperties": 1,
+            "title": "Fields",
+            "description": "Editable ETS column values to set; null or blank clears optional columns"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row_index",
+          "fields"
+        ],
+        "title": "EtsRowPatch",
+        "description": "Editable ETS field changes for one observation row."
       },
       "EtsRowsResponse": {
         "properties": {
@@ -5871,6 +6125,26 @@
         ],
         "title": "UpdateDocumentRequest",
         "description": "Set or clear the title shared by all jobs of a document."
+      },
+      "UpdateEtsRowsRequest": {
+        "properties": {
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/EtsRowPatch"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Edits"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "edits"
+        ],
+        "title": "UpdateEtsRowsRequest",
+        "description": "Persist curator edits to one or more ETS rows of a done job."
       },
       "UploadLimitsResponse": {
         "properties": {

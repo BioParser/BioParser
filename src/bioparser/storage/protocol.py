@@ -34,6 +34,30 @@ class ArtifactStorage(Protocol):
         """
         ...
 
+    async def replace(
+        self,
+        content: bytes,
+        metadata: ArtifactMetadata,
+    ) -> str:
+        """Atomically create or replace an artifact's content payload and metadata.
+
+        Use ``store`` for immutable write-once artifacts. ``replace`` is for mutable
+        artifacts (such as curator ETS edits) that need atomic updates.
+
+        A missing ``size_bytes`` or ``checksum`` is filled in from ``content``.
+
+        Args:
+            content: The binary payload of the artifact.
+            metadata: Metadata describing the artifact.
+
+        Returns:
+            The Artifact path string.
+
+        Raises:
+            StoragePayloadError: If ``size_bytes`` or ``checksum`` does not match ``content``.
+        """
+        ...
+
     async def retrieve(self, artifact_path: str) -> bytes:
         """Retrieve the binary payload of an artifact.
 
