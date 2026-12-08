@@ -55,15 +55,39 @@ export function job(
 const parsed = { parserArtifact: true };
 const done = { status: "done" as const, parserArtifact: true };
 
+function atOffset(createdAt: string, seconds: number) {
+  return new Date(Date.parse(createdAt) + seconds * 1000).toISOString().replace(".000Z", "Z");
+}
+
 // The stage times of a job that ran to the end: offsets in seconds from its creation.
 function ran(createdAt: string, parse: number, wait: number, extraction: number) {
-  const at = (seconds: number) =>
-    new Date(Date.parse(createdAt) + seconds * 1000).toISOString().replace(".000Z", "Z");
+  const at = (seconds: number) => atOffset(createdAt, seconds);
   return {
     parsingStartedAt: at(5),
     parsedAt: at(5 + parse),
     extractingStartedAt: at(5 + parse + wait),
     finishedAt: at(5 + parse + wait + extraction),
+  };
+}
+
+// Failed in queue: only finished_at is set.
+function failedInQueue(createdAt: string, delay = 3) {
+  return { finishedAt: atOffset(createdAt, delay) };
+}
+
+// Failed during parsing: started parsing, never reached parsed_at.
+function failedDuringParse(createdAt: string, elapsed = 45) {
+  const at = (seconds: number) => atOffset(createdAt, seconds);
+  return { parsingStartedAt: at(5), finishedAt: at(5 + elapsed) };
+}
+
+// Parse succeeded, then failed before extraction started.
+function failedBeforeExtract(createdAt: string, parse: number, afterParse = 12) {
+  const at = (seconds: number) => atOffset(createdAt, seconds);
+  return {
+    parsingStartedAt: at(5),
+    parsedAt: at(5 + parse),
+    finishedAt: at(5 + parse + afterParse),
   };
 }
 
@@ -75,7 +99,10 @@ export const INITIAL_JOBS: MockJob[] = [
     waitingFor: "parser",
     waitingSince: "2026-12-04T18:50:00Z",
   }),
-  job(IDS.parsing, "parsing.pdf", "2026-12-04T18:35:00Z", { status: "parsing" }),
+  job(IDS.parsing, "parsing.pdf", "2026-12-04T18:35:00Z", {
+    status: "parsing",
+    parsingStartedAt: "2026-12-04T18:35:08Z",
+  }),
   job(IDS.parsed, "parsed.pdf", "2026-12-04T18:20:00Z", { status: "parsed", ...parsed }),
   job(IDS.waitingExtractor, "waiting for extractor.pdf", "2026-12-04T18:10:00Z", {
     status: "parsed",
@@ -86,24 +113,31 @@ export const INITIAL_JOBS: MockJob[] = [
   job(IDS.extracting, "extracting, parse ready.pdf", "2026-12-04T17:55:00Z", {
     status: "extracting",
     ...parsed,
+    parsingStartedAt: "2026-12-04T17:55:10Z",
+    parsedAt: "2026-12-04T17:56:45Z",
+    extractingStartedAt: "2026-12-04T17:56:50Z",
   }),
   job(IDS.failedQueued, "failed in queue.pdf", "2026-12-04T17:30:00Z", {
     status: "failed",
     failedStage: "queued",
+    ...failedInQueue("2026-12-04T17:30:00Z"),
   }),
   job(IDS.failedParsing, "failed while parsing.pdf", "2026-12-04T17:10:00Z", {
     status: "failed",
     failedStage: "parsing",
+    ...failedDuringParse("2026-12-04T17:10:00Z", 52),
   }),
   job(IDS.failedParsed, "failed before extracting.pdf", "2026-12-04T16:50:00Z", {
     status: "failed",
     failedStage: "parsed",
     ...parsed,
+    ...failedBeforeExtract("2026-12-04T16:50:00Z", 88, 15),
   }),
   job(IDS.failedExtracting, "failed while extracting, parse ready.pdf", "2026-12-04T16:25:00Z", {
     status: "failed",
     failedStage: "extracting",
     ...parsed,
+    ...ran("2026-12-04T16:25:00Z", 90, 5, 400),
   }),
   job(IDS.noObservations, "done, no observations.pdf", "2026-12-04T16:00:00Z", {
     ...done,

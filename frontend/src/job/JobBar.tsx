@@ -7,6 +7,7 @@ import { CancelDialog } from "./CancelDialog";
 import { DeleteDialog } from "./DeleteDialog";
 import { DownloadIcon, DownloadMenu } from "./DownloadMenu";
 import { JobSteps } from "./JobSteps";
+import { JobTimesLine } from "./JobTimesLine";
 import { Caret, Menu } from "./Menu";
 
 // The top bar of the job page. The job's name and state, the page's actions, the job's facts,
@@ -199,6 +200,7 @@ export function JobBar({
           </span>
         </p>
       )}
+      {job && <JobTimesLine job={job} />}
       {job && moving && <JobSteps job={job} />}
       {job && cancelling && !finished && (
         <CancelDialog
