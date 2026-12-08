@@ -68,6 +68,10 @@ def _record(state: JobState, display_name: str | None, title: str | None) -> dic
         "parser": state.parser,
         "extractor": state.extractor,
         "document_checksum": state.document_checksum,
+        "parsing_started_at": state.parsing_started_at,
+        "parsed_at": state.parsed_at,
+        "extracting_started_at": state.extracting_started_at,
+        "finished_at": state.finished_at,
     }
 
 
