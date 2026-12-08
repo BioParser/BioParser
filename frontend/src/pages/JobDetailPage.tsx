@@ -12,7 +12,8 @@ import {
 import { EvidenceView } from "../evidence/EvidenceView";
 import { artifactQueryKey } from "../evidence/useEvidenceArtifacts";
 import { jobQueryKey } from "../evidence/usePdfDocument";
-import { cancelledJob, isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
+import { isFinished, JOB_STATUS_LABELS, waitingFor } from "../jobStatus";
+import { formatDuration, isoDuration, jobTimes } from "../jobTiming";
 import { JobResults } from "../results/JobResults";
 import { resultsQueryKey } from "../results/useJobResults";
 import { EditDocumentTitle } from "./EditDocumentTitle";
@@ -182,6 +183,7 @@ function JobStatus({
           <dd>
             <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
           </dd>
+          <StageTimes job={job} />
         </dl>
         {isFinished(job.status) ? (
           // key: another job's page starts with the question closed and no delete of its own.
@@ -263,6 +265,55 @@ function JobStatus({
   );
 }
 
+// The time now, once a second while `ticking`, so a running job's time counts up.
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+const ENDED: Record<string, string> = {
+  failed: "until it failed",
+  cancelled: "until it was cancelled",
+};
+
+function Duration({ ms }: { ms: number | null }) {
+  // No time: the stage has not ended, or the job is older than its stage times.
+  if (ms === null) return <>—</>;
+  return <time dateTime={isoDuration(ms)}>{formatDuration(ms)}</time>;
+}
+
+// How long the parse and the extraction took, and the job in all: from its creation to its
+// result. A retried stage counts only the attempt that succeeded.
+function StageTimes({ job }: { job: JobStatusFullResponse }) {
+  const now = useNow(!isFinished(job.status));
+  const times = jobTimes(job, now);
+  const ending = ENDED[job.status];
+  return (
+    <>
+      <dt>Parse time</dt>
+      <dd>
+        <Duration ms={times.parse} />
+      </dd>
+      <dt>Extraction time</dt>
+      <dd>
+        <Duration ms={times.extraction} />
+      </dd>
+      <dt>Total time</dt>
+      <dd>
+        <Duration ms={times.total} />
+        {times.total !== null && times.running && " so far"}
+        {times.total !== null && ending && `, ${ending}`}
+      </dd>
+    </>
+  );
+}
+
 // An unfinished job can be cancelled. Work that is already running is not stopped, but its
 // result is not recorded.
 function CancelJob({
@@ -290,12 +341,9 @@ function CancelJob({
       // The page polls the job. A read already in flight began before the cancel and would put
       // the earlier status back after the write below, so it is dropped first.
       await queryClient.cancelQueries({ queryKey: jobQueryKey(id), exact: true });
-      // The response is the short job. The record does not change on a cancel, so the page
-      // applies the response to the job it has and shows it without a reload. With no job in
-      // the cache, it loads the job again.
-      const job = queryClient.getQueryData<JobStatusFullResponse>(jobQueryKey(id));
-      if (job) queryClient.setQueryData(jobQueryKey(id), cancelledJob(job, cancel));
-      else void queryClient.invalidateQueries({ queryKey: jobQueryKey(id), exact: true });
+      // The response is the full job as the cancel left it, with the time it ended, so the
+      // page shows it without loading it again.
+      queryClient.setQueryData<JobStatusFullResponse>(jobQueryKey(id), cancel);
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
     },
     onError: (error, id) => {

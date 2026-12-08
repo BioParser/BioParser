@@ -366,13 +366,11 @@ const ROUTES: Route[] = [
         ...item,
         status: "cancelled" as const,
         cancelledStage: item.status,
+        finishedAt: new Date().toISOString(),
       };
       jobs[index] = cancelled;
-      send(response, 200, {
-        job_id: item.id,
-        status: "cancelled",
-        cancelled_stage: item.status,
-      });
+      // The UI cancels with detail=full; the mock answers every job read with the full body.
+      send(response, 200, jobJson(cancelled));
     },
     "POST",
   ),

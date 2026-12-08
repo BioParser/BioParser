@@ -310,7 +310,7 @@ If omitted or `{}` is sent, parameters default to `parser: "mineru"` and `extrac
 
 ### `GET /api/documents/{checksum}/jobs`
 
-List all jobs for `{checksum}`. The default row is the body of [`GET /api/jobs/{job_id}`](#get-apijobsjob_id). `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and `document_checksum`. `display_name` is null when the document has no name. `title` is null when no title is set. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
+List all jobs for `{checksum}`. The default row is the body of [`GET /api/jobs/{job_id}`](#get-apijobsjob_id). `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, `document_checksum`, and the [stage times](#stage-times). `display_name` is null when the document has no name. `title` is null when no title is set. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
 
 **Success — `200 OK`:**
 
@@ -396,8 +396,9 @@ Poll a job.
   `document_checksum` until bibliographic metadata is available) and `author` (defaulting
   to `BioParser`). Each row's `references` is the source the paper cites for that value,
   or `null` when the paper produced the measurement itself.
-- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and
-  `document_checksum`. That read is one query, the job joined to its document.
+- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`,
+  `document_checksum`, and the [stage times](#stage-times). That read is one query, the
+  job joined to its document.
   `display_name` is null when the document has no name. `title` is the document's current title, or null when no title is set. The full body has no rows.
 - `error.code` is `invalid_pdf`, `parse_failed`, `extraction_failed`, `timeout`,
   `deferral_expired`, `retries_exhausted`, or `internal_error`. `deferral_expired`
@@ -406,6 +407,39 @@ Poll a job.
   its attempt limit.
 - The response holds no storage paths. The UI reads the internal artifacts from the
   [job artifact routes](#get-apijobsjob_idartifactsparser-and-artifactsextraction).
+
+#### Stage times
+
+A `?detail=full` body has four timestamps. Each is set by the database in the same
+statement as the status change it belongs to, and is null until then:
+
+| Field | Set when |
+|---|---|
+| `parsing_started_at` | a parse attempt claims the job. A retry overwrites it. |
+| `parsed_at` | the job becomes `parsed` |
+| `extracting_started_at` | an extraction attempt claims the job. A retry overwrites it. |
+| `finished_at` | the job becomes `done`, `failed`, or `cancelled` |
+
+- **Parse time** is `parsed_at - parsing_started_at`, and **extraction time** is
+  `finished_at - extracting_started_at` on a `done` job. A retried stage keeps the start
+  of its latest attempt, so these count only the attempt that succeeded.
+- **Total time** is `finished_at - created_at` on a `done` job: from the upload to the
+  result. It includes the queue, any wait for MinerU or vLLM, and failed attempts.
+  `created_at` is when the job was created, so a job started from a PDF already in
+  BioParser counts from then, not from the PDF's first upload.
+- Jobs created before these fields were added have all four null.
+
+Example, a done job:
+
+```json
+{
+  "created_at": "2026-12-07T09:58:12Z",
+  "parsing_started_at": "2026-12-07T09:58:13Z",
+  "parsed_at": "2026-12-07T10:00:27Z",
+  "extracting_started_at": "2026-12-07T10:00:28Z",
+  "finished_at": "2026-12-07T10:05:51Z"
+}
+```
 
 **Failure:**
 
@@ -434,11 +468,12 @@ becomes `cancelled`. Nothing can follow `cancelled`, and the job can be deleted 
 }
 ```
 
-- `cancelled_stage` is the status the job had when it was cancelled. The stored record
-  does not change on a cancel, so a client that has already read the job can apply
-  `status` and `cancelled_stage` to it.
-- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, and
-  `document_checksum`, as on `GET /api/jobs/{job_id}?detail=full`.
+- `cancelled_stage` is the status the job had when it was cancelled. Apart from
+  `finished_at`, the stored record does not change on a cancel, so a client that has
+  already read the job can apply `status` and `cancelled_stage` to it.
+- `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`,
+  `document_checksum`, and the [stage times](#stage-times), as on
+  `GET /api/jobs/{job_id}?detail=full`.
 - The status check and the write are one statement. A worker that records a result at
   the same moment either lands first, and a `done` or `failed` job then gets `409`, or
   finds the job cancelled and does not record its result.

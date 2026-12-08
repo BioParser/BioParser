@@ -447,3 +447,49 @@ def test_job_state_loads_retired_default_parser() -> None:
 def test_unknown_parser_is_rejected() -> None:
     with pytest.raises(ValidationError):
         _queued(parser="missing")
+
+
+# --- stage times -------------------------------------------------------
+
+
+def test_stage_times_default_to_empty() -> None:
+    state = _queued()
+    assert state.parsing_started_at is None
+    assert state.parsed_at is None
+    assert state.extracting_started_at is None
+    assert state.finished_at is None
+
+
+@pytest.mark.parametrize(
+    ("status", "fields", "time"),
+    [
+        ("queued", {}, "parsing_started_at"),
+        ("parsing", {}, "parsed_at"),
+        ("parsed", {"parse_result_ref": RESULT_REF}, "extracting_started_at"),
+        ("extracting", {"parse_result_ref": RESULT_REF}, "finished_at"),
+    ],
+)
+def test_a_stage_time_before_its_status_is_rejected(
+    status: str, fields: dict[str, object], time: str
+) -> None:
+    with pytest.raises(ValidationError, match=f"cannot have {time} set"):
+        _queued(status=status, **fields, **{time: CREATED_AT})
+
+
+def test_a_done_job_round_trips_its_stage_times() -> None:
+    state = _queued(
+        status="done",
+        parse_result_ref=RESULT_REF,
+        extract_result_ref=EXTRACT_REF,
+        parsing_started_at=CREATED_AT,
+        parsed_at=CREATED_AT,
+        extracting_started_at=CREATED_AT,
+        finished_at=CREATED_AT,
+    )
+    assert JobState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_a_job_older_than_the_stage_times_is_still_valid() -> None:
+    """Jobs created before the times were recorded are done with none of them set."""
+    state = _queued(status="done", parse_result_ref=RESULT_REF, extract_result_ref=EXTRACT_REF)
+    assert state.finished_at is None

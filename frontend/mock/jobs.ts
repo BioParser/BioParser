@@ -26,6 +26,11 @@ export type MockJob = {
   waitingSince?: string;
   title?: string | null;
   cancelledStage?: "queued" | "parsing" | "parsed" | "extracting";
+  // Stage times, as the API records them. Unset is null, as on a job older than them.
+  parsingStartedAt?: string;
+  parsedAt?: string;
+  extractingStartedAt?: string;
+  finishedAt?: string;
 };
 
 // Defaults are a queued job with nothing stored yet. Pass only what differs.
@@ -49,6 +54,18 @@ export function job(
 
 const parsed = { parserArtifact: true };
 const done = { status: "done" as const, parserArtifact: true };
+
+// The stage times of a job that ran to the end: offsets in seconds from its creation.
+function ran(createdAt: string, parse: number, wait: number, extraction: number) {
+  const at = (seconds: number) =>
+    new Date(Date.parse(createdAt) + seconds * 1000).toISOString().replace(".000Z", "Z");
+  return {
+    parsingStartedAt: at(5),
+    parsedAt: at(5 + parse),
+    extractingStartedAt: at(5 + parse + wait),
+    finishedAt: at(5 + parse + wait + extraction),
+  };
+}
 
 // Newest first. Done jobs sit further back so the dashboard's first page is the live and failed ones.
 export const INITIAL_JOBS: MockJob[] = [
@@ -90,22 +107,27 @@ export const INITIAL_JOBS: MockJob[] = [
   }),
   job(IDS.noObservations, "done, no observations.pdf", "2026-12-04T16:00:00Z", {
     ...done,
+    ...ran("2026-12-04T16:00:00Z", 40, 2, 15),
     extraction: "empty",
   }),
   job(IDS.done, "done, table cells.pdf", "2026-12-04T15:40:00Z", {
     ...done,
+    ...ran("2026-12-04T15:40:00Z", 95, 3, 140),
     extraction: "tables",
   }),
   job(IDS.doneTables, "done, table cells, showcase.pdf", "2026-12-04T15:20:00Z", {
     ...done,
+    ...ran("2026-12-04T15:20:00Z", 130, 4, 210),
     extraction: "showcase",
   }),
   job(IDS.doneSecond, "done, observations.pdf", "2026-12-04T15:00:00Z", {
     ...done,
+    ...ran("2026-12-04T15:00:00Z", 70, 2, 95),
     extraction: "text",
   }),
   job(IDS.doneFull, "done, full results.pdf", "2026-12-04T14:40:00Z", {
     ...done,
+    ...ran("2026-12-04T14:40:00Z", 260, 75, 1330),
     extraction: "full",
   }),
 ];
@@ -119,6 +141,10 @@ export function jobJson(item: MockJob): JobJson {
     created_at: item.createdAt,
     document_checksum: item.documentChecksum ?? checksum,
     title: item.title ?? null,
+    parsing_started_at: item.parsingStartedAt ?? null,
+    parsed_at: item.parsedAt ?? null,
+    extracting_started_at: item.extractingStartedAt ?? null,
+    finished_at: item.finishedAt ?? null,
   };
   if (item.status === "failed") {
     return {

@@ -10,6 +10,10 @@ import { JobDetailPage } from "./JobDetailPage";
 const stored: JobStatusFullResponse = {
   job_id: "first",
   document_checksum: "a".repeat(64),
+  parsing_started_at: null,
+  parsed_at: null,
+  extracting_started_at: null,
+  finished_at: null,
   title: "Original title",
   display_name: "paper.pdf",
   parser: "default",
