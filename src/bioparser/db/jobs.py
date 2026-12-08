@@ -388,6 +388,26 @@ async def claim(
     return "skipped"
 
 
+async def release_claim(
+    connection: AsyncConnection,
+    job_id: UUID,
+    *,
+    status: JobStatus,
+) -> bool:
+    """Return one stage claim when a worker shuts down before finishing the stage.
+
+    Only decrements when the row is still in `status` with a positive claim count,
+    so a completed, failed, or cancelled job is left untouched.
+    """
+    count = _claim_count(status)
+    result = await connection.execute(
+        sql_update(Job)
+        .where(Job.job_id == job_id, Job.status == status, count > 0)
+        .values(**{count.key: count - 1})
+    )
+    return result.rowcount == 1
+
+
 async def record_waiting(
     connection: AsyncConnection,
     job_id: UUID,

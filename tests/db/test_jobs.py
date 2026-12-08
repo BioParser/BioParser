@@ -1363,6 +1363,30 @@ async def test_migrated_status_check_accepts_exactly_the_job_statuses(database: 
         engine.dispose()
 
 
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_release_claim_decrements_only_matching_active_stage(database: str) -> None:
+    state = _queued(uuid.uuid4())
+    await _create(state)
+    assert await _claim_parse(state.job_id, max_claims=1) == "claimed"
+
+    async with db_engine.transaction() as connection:
+        # Wrong stage status leaves the claim untouched.
+        assert (
+            await job_queries.release_claim(connection, state.job_id, status="extracting") is False
+        )
+        assert await job_queries.release_claim(connection, state.job_id, status="parsing") is True
+        # Already at 0: does not go negative.
+        assert await job_queries.release_claim(connection, state.job_id, status="parsing") is False
+
+    stored = await _get(state.job_id)
+    assert stored is not None
+    assert stored.status == "parsing"
+    assert stored.parsing_claims == 0
+    # Re-claiming with max_claims=1 succeeds instead of marking retries_exhausted.
+    assert await _claim_parse(state.job_id, max_claims=1) == "claimed"
+
+
 # --- stage times -------------------------------------------------------
 
 _PARSE_FROM = ("queued", "parsing")

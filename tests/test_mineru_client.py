@@ -474,6 +474,45 @@ def test_a_transport_failure_after_the_task_exists_cancels_it() -> None:
     assert fake.seen()[-1] == "POST /v1/tasks/job_1/cancel"
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [httpx2.ConnectTimeout("no route"), httpx2.ReadTimeout("slow")],
+    ids=["connect-timeout", "read-timeout"],
+)
+def test_a_per_request_timeout_while_running_before_deadline_is_retryable(
+    exc: httpx2.TimeoutException,
+) -> None:
+    # For example, mineru-api restarted while the task was running and the poll hit
+    # ConnectTimeout or ReadTimeout while plenty of time remained on the parse wait.
+    fake = FakeTasks("running", "running")
+    polls = itertools.count()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET" and request.url.path == "/v1/tasks/job_1" and next(polls) == 1:
+            raise exc
+        return fake(request)
+
+    with pytest.raises(MinerUError, match=f"unreachable: {type(exc).__name__}") as caught:
+        _parse(handler, wait_s=5.0)
+    assert type(caught.value) is MinerUError
+    assert fake.seen()[-1] == "POST /v1/tasks/job_1/cancel"
+
+
+def test_an_http_timeout_at_the_parse_deadline_is_a_timeout_error() -> None:
+    fake = FakeTasks("running", "running")
+    polls = itertools.count()
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET" and request.url.path == "/v1/tasks/job_1" and next(polls) == 1:
+            await asyncio.sleep(0.15)
+            raise httpx2.ReadTimeout("deadline hit")
+        return fake(request)
+
+    with pytest.raises(MinerUTimeoutError, match="did not finish"):
+        _parse(handler, wait_s=0.1)
+    assert fake.seen()[-1] == "POST /v1/tasks/job_1/cancel"
+
+
 # --- replies that do not hold up ---------------------------------------------------------
 
 

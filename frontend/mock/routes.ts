@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
 import type { components } from "../src/api/schema.ts";
 import {
+  checksum as defaultChecksum,
   emptyEts,
   emptyExtraction,
   fullResults,
@@ -387,7 +388,9 @@ const ROUTES: Route[] = [
         }
         const title = parsed.title?.trim() || null;
         for (const item of jobs) {
-          item.title = title;
+          if ((item.documentChecksum ?? defaultChecksum) === match[1]) {
+            item.title = title;
+          }
         }
         const document = documents.find((item) => item.checksum === match[1]);
         if (document !== undefined) {

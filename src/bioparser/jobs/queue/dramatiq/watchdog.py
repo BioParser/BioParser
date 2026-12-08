@@ -11,6 +11,7 @@ import asyncio
 import concurrent.futures
 import logging
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from threading import Event, Lock, Timer
@@ -73,6 +74,10 @@ class DeliveryGuard:
             timer.cancel()
 
 
+class ShutdownWaitExpired(Exception):
+    """A delivery cancelled for shutdown did not unwind within its cleanup grace."""
+
+
 class Watch:
     """One watched call. `stuck` is set when its own bound passes."""
 
@@ -114,13 +119,20 @@ class Watch:
         os._exit(1)
 
     def wait[R](
-        self, future: concurrent.futures.Future[R], *, ignore_injected_limit: bool = False
+        self,
+        future: concurrent.futures.Future[R],
+        *,
+        ignore_injected_limit: bool = False,
+        stop_event: Event | None = None,
+        stop_grace_s: float = 0.0,
     ) -> R:
         """Block until `future` finishes.
 
         Raises `JobTimeLimitExceeded` once this call's bound has passed.
+        Raises `ShutdownWaitExpired` when `stop_event` stays set past `stop_grace_s`.
         `TimeLimitExceeded` passes through unless `ignore_injected_limit` is set.
         """
+        stop_deadline: float | None = None
         while True:
             try:
                 done, _ = concurrent.futures.wait([future], timeout=_WAIT_POLL_S)
@@ -128,11 +140,23 @@ class Watch:
                     return future.result()
                 if self.stuck.is_set():
                     raise JobTimeLimitExceeded()
+                if stop_event is not None and stop_event.is_set():
+                    now = time.monotonic()
+                    if stop_deadline is None:
+                        stop_deadline = now + stop_grace_s
+                    if now >= stop_deadline:
+                        raise ShutdownWaitExpired()
             except TimeLimitExceeded:
                 if not ignore_injected_limit:
                     raise
 
-    def join_blocking(self, loop: asyncio.AbstractEventLoop) -> None:
+    def join_blocking(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        *,
+        stop_event: Event | None = None,
+        stop_grace_s: float = 0.0,
+    ) -> None:
         """Wait until the one blocking thread is idle.
 
         This call is queued behind the handler's, and the thread runs them in order,
@@ -140,7 +164,12 @@ class Watch:
         delivery.
         """
         idle = asyncio.run_coroutine_threadsafe(asyncio.to_thread(_idle), loop)
-        self.wait(idle, ignore_injected_limit=True)
+        self.wait(
+            idle,
+            ignore_injected_limit=True,
+            stop_event=stop_event,
+            stop_grace_s=stop_grace_s,
+        )
 
 
 class _ExitAfterRecordedAttempt(Middleware):

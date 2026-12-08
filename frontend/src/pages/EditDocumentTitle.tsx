@@ -32,14 +32,22 @@ export function EditDocumentTitle({ job }: { job: JobStatusFullResponse }) {
         stored.document_checksum === document.checksum
           ? { ...stored, title: document.title ?? null }
           : stored;
-      queryClient.setQueriesData<JobList>({ queryKey: ["jobs"] }, (jobs) => jobs?.map(update));
+      queryClient.setQueriesData<JobList>({ queryKey: ["jobs"] }, (jobs) =>
+        jobs?.some((item) => item.document_checksum === document.checksum)
+          ? jobs.map(update)
+          : undefined,
+      );
       queryClient.setQueriesData<JobStatusFullResponse>({ queryKey: ["job"] }, (stored) =>
-        stored ? update(stored) : stored,
+        stored?.document_checksum === document.checksum ? update(stored) : undefined,
       );
       // Refetch on returning to a dashboard, while showing the saved title immediately.
       void queryClient.invalidateQueries({ queryKey: ["jobs"], refetchType: "none" });
     },
   });
+
+  useEffect(() => {
+    if (saving.isError && saving.failureCount > 0) input.current?.focus();
+  }, [saving.isError, saving.failureCount]);
 
   function cancel() {
     if (saving.isPending) return;
@@ -76,7 +84,7 @@ export function EditDocumentTitle({ job }: { job: JobStatusFullResponse }) {
               type="text"
               value={title}
               maxLength={500}
-              disabled={saving.isPending}
+              readOnly={saving.isPending}
               aria-describedby="document-title-help"
               onChange={(event) => setTitle(event.currentTarget.value)}
             />
