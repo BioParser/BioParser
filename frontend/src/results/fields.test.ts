@@ -60,11 +60,27 @@ describe("rowFields", () => {
   });
 
   it("writes aggregateMeasure as Yes or No, and keeps false", () => {
-    const value = (aggregateMeasure: boolean) =>
+    const value = (aggregateMeasure: "TRUE" | "FALSE") =>
       rowFields(row({ aggregateMeasure }), []).find((field) => field.column === "aggregateMeasure")
         ?.value;
-    expect(value(true)).toBe("Yes");
-    expect(value(false)).toBe("No");
+    expect(value("TRUE")).toBe("Yes");
+    expect(value("FALSE")).toBe("No");
+  });
+
+  it("lists an empty column when a warning or hand-edit code names it", () => {
+    const fields = rowFields(row({ verbatimTraitName: null }), ["hand_edited:verbatimTraitName"]);
+    expect(fields.find((field) => field.column === "verbatimTraitName")).toMatchObject({
+      value: null,
+      codes: ["hand_edited:verbatimTraitName"],
+    });
+  });
+
+  it("lists a vocab column when an invalid stored edit was not applied", () => {
+    const fields = rowFields(row({ sex: "female" }), ["invalid_hand_edit:sex"]);
+    expect(fields.find((field) => field.column === "sex")).toMatchObject({
+      value: "female",
+      codes: ["invalid_hand_edit:sex"],
+    });
   });
 
   it("gives each column the codes that name it, and keeps an empty named column", () => {

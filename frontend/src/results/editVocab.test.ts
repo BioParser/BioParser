@@ -17,8 +17,8 @@ describe("parseEtsCellValue", () => {
   });
 
   it("accepts aggregateMeasure case folding", () => {
-    expect(parseEtsCellValue("aggregateMeasure", "true")).toBe(true);
-    expect(parseEtsCellValue("aggregateMeasure", "FALSE")).toBe(false);
+    expect(parseEtsCellValue("aggregateMeasure", "true")).toBe("TRUE");
+    expect(parseEtsCellValue("aggregateMeasure", "FALSE")).toBe("FALSE");
   });
 });
 

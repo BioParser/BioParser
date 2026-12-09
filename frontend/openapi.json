@@ -3697,15 +3697,9 @@
             "title": "Measurementaccuracy"
           },
           "measurementID": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Measurementid"
+            "type": "string",
+            "title": "Measurementid",
+            "default": ""
           },
           "occurrenceID": {
             "anyOf": [
@@ -3719,15 +3713,9 @@
             "title": "Occurrenceid"
           },
           "warnings": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Warnings"
+            "type": "string",
+            "title": "Warnings",
+            "default": ""
           },
           "references": {
             "anyOf": [

@@ -91,6 +91,11 @@ describe("warningText", () => {
   ])("has no text for the unknown code %j", (code) => {
     expect(warningText(code)).toBeNull();
   });
+
+  it("explains a rejected hand edit on a vocab column", () => {
+    expect(warningText("invalid_hand_edit:sex")).toContain("The edited value was not applied");
+    expect(warningText("invalid_hand_edit:sex")).toContain("Revert the field");
+  });
 });
 
 describe("flagsRow", () => {

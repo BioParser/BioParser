@@ -7,6 +7,7 @@ import {
 } from "../src/results/editValue.ts";
 import { etsSetMatchesExtraction, parseEtsCellValue } from "../src/results/editVocab.ts";
 import type { EtsColumn } from "../src/results/fieldLabels.ts";
+import { invalidHandEditCode } from "../src/results/warnings.ts";
 
 function parseWarnings(warnings: string): string[] {
   return warnings
@@ -77,6 +78,15 @@ function appendHandEdited(warnings: string, column: string): string {
   return parts.join(" | ");
 }
 
+function appendWarningCode(warnings: string, code: string): string {
+  const parts = parseWarnings(warnings);
+  if (parts.includes(code)) {
+    return parts.join(" | ");
+  }
+  parts.push(code);
+  return parts.join(" | ");
+}
+
 function cellText(row: EtsRow, column: string): string {
   const value = row[column as keyof EtsRow];
   if (typeof value === "boolean") {
@@ -111,15 +121,20 @@ function etsColumnFromStorage(stored: string): EtsColumn {
 function applyStoredEdit(row: EtsRow, storedColumn: string, raw: string): EtsRow {
   const etsColumn = etsColumnFromStorage(storedColumn);
   let warnings = stripWarningsForColumn(row.warnings, storedColumn);
-  warnings = appendHandEdited(warnings, storedColumn);
   const jsonKey = storedColumn as keyof EtsRow;
   if (raw === "") {
+    warnings = appendHandEdited(warnings, storedColumn);
     return { ...row, warnings, [jsonKey]: null };
   }
   try {
     const parsed = parseEtsCellValue(etsColumn, raw);
+    warnings = appendHandEdited(warnings, storedColumn);
     return { ...row, warnings, [jsonKey]: parsed as EtsRow[keyof EtsRow] };
   } catch (error) {
+    if (etsColumn === "sex" || etsColumn === "basisOfRecord" || etsColumn === "aggregateMeasure") {
+      warnings = appendWarningCode(warnings, invalidHandEditCode(storedColumn));
+      return { ...row, warnings };
+    }
     const message = error instanceof Error ? error.message : "invalid cell value";
     throw new MockEtsEditError(message);
   }
@@ -146,6 +161,12 @@ function validateOp(op: JobEtsEditOp, rowCount: number): void {
       throw new MockEtsEditError(
         `${storageColumn(op.column)} must be at most ${MAX_EDIT_VALUE_LENGTH} characters`,
       );
+    }
+    try {
+      parseEtsCellValue(op.column as EtsColumn, value);
+    } catch (parseError) {
+      const message = parseError instanceof Error ? parseError.message : "invalid cell value";
+      throw new MockEtsEditError(message);
     }
   }
 }

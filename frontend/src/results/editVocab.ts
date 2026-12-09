@@ -31,6 +31,9 @@ export function etsCellText(row: EtsRow, column: EtsColumn): string {
     if (typeof value === "boolean") {
       return value ? "TRUE" : "FALSE";
     }
+    if (value === "TRUE" || value === "FALSE") {
+      return value;
+    }
     return "";
   }
   if (value == null) {
@@ -70,7 +73,7 @@ export function etsSetMatchesExtraction(
       return extracted === "";
     }
     if (column === "aggregateMeasure") {
-      return extracted === (parsed ? "TRUE" : "FALSE");
+      return extracted === parsed;
     }
     return String(parsed) === extracted;
   } catch {
@@ -79,17 +82,14 @@ export function etsSetMatchesExtraction(
 }
 
 /** Parse a PATCH cell value into the shape stored on an EtsRow. */
-export function parseEtsCellValue(column: EtsColumn, raw: string): string | boolean | null {
+export function parseEtsCellValue(column: EtsColumn, raw: string): string | null {
   if (raw === "") {
     return null;
   }
   if (column === "aggregateMeasure") {
-    const folded = raw.trim().toLowerCase();
-    if (folded === "true") {
-      return true;
-    }
-    if (folded === "false") {
-      return false;
+    const folded = raw.trim().toUpperCase();
+    if (folded === "TRUE" || folded === "FALSE") {
+      return folded;
     }
     throw new Error("aggregateMeasure must be TRUE or FALSE");
   }

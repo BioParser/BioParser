@@ -405,7 +405,7 @@ describe("JobDetailPage results", () => {
         lifeStage: "adult",
         sex: "",
         individualCount: "   ",
-        aggregateMeasure: false,
+        aggregateMeasure: "FALSE",
         measurementRemarks: "line 1\nline 2",
         verbatimLocality: "Åland",
         warnings: "not_numeric:age",
@@ -476,7 +476,7 @@ describe("JobDetailPage results", () => {
         "The year, month, and day together are not a calendar day.",
       );
     }
-    // The adapter left the column empty, and the warning says why.
+    // The column is empty but the warning still lists it so the curator sees the notice.
     expect(fields.get("Basis of record")).toBe(
       "EmptyThe basis of record is not one of the accepted values. The column is left empty.",
     );
@@ -562,7 +562,7 @@ describe("JobDetailPage results", () => {
         measurementRemarks: "line 1\nline 2",
         verbatimLocality: "Åland",
         warnings: "not_a_date:year,month,day | not_numeric:age",
-        aggregateMeasure: true,
+        aggregateMeasure: "TRUE",
       }),
     ]);
     renderPage();
@@ -583,7 +583,7 @@ describe("JobDetailPage results", () => {
     expect(text).toContain('"line 1\nline 2"');
     expect(text).toContain("Åland");
     expect(text).toContain('"not_a_date:year,month,day | not_numeric:age"');
-    expect(text).toContain(",true,");
+    expect(text).toContain(",TRUE,");
     expect(text.endsWith("\r\n")).toBe(true);
   });
 

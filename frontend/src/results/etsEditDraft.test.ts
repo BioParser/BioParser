@@ -27,11 +27,11 @@ describe("buildEtsEditOps", () => {
   it("sends TRUE and FALSE for aggregateMeasure, not Yes and No", () => {
     const mergedAgg: EtsRow = {
       ...merged,
-      aggregateMeasure: true,
+      aggregateMeasure: "TRUE",
     };
     const extractorAgg: EtsRow = {
       ...extractor,
-      aggregateMeasure: false,
+      aggregateMeasure: "FALSE",
     };
     const draft = {
       ...emptyDraft(),
@@ -226,7 +226,7 @@ describe("draftFromRow", () => {
       verbatimTraitName: "body mass",
       measurementID: "1",
       warnings: "",
-      aggregateMeasure: true,
+      aggregateMeasure: "TRUE",
     };
     const draft = draftFromRow(row, [{ column: "aggregateMeasure" }]);
     expect(draft.values.aggregateMeasure).toBe("TRUE");

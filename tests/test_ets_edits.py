@@ -1,5 +1,3 @@
-import pytest
-
 from bioparser.ets.edits import (
     CellEdit,
     StoredEdit,
@@ -71,6 +69,15 @@ def test_apply_set_coerces_aggregate_measure() -> None:
     assert merged[0].aggregateMeasure == "TRUE"
 
 
+def test_apply_set_rejects_stale_vocab_override() -> None:
+    row = _row(sex="female")
+    edits = [StoredEdit(0, "sex", "no-longer-valid")]
+    merged = apply_job_edits([row], edits)
+    assert merged[0].sex == "female"
+    assert "invalid_hand_edit:sex" in merged[0].warnings
+    assert "hand_edited:sex" not in merged[0].warnings
+
+
 def test_apply_set_normalizes_sex() -> None:
     row = _row()
     edits = [StoredEdit(0, "sex", "Female")]
@@ -78,11 +85,12 @@ def test_apply_set_normalizes_sex() -> None:
     assert merged[0].sex == "female"
 
 
-def test_apply_set_rejects_unknown_sex() -> None:
+def test_apply_set_rejects_unknown_sex_override() -> None:
     row = _row()
     edits = [StoredEdit(0, "sex", "M")]
-    with pytest.raises(ValueError, match="sex is not a recognized value"):
-        apply_job_edits([row], edits)
+    merged = apply_job_edits([row], edits)
+    assert merged[0].sex is None
+    assert "invalid_hand_edit:sex" in merged[0].warnings
 
 
 def test_normalize_sex_matching_extraction_drops_override() -> None:
@@ -103,18 +111,20 @@ def test_normalize_basis_matching_extraction_drops_override() -> None:
     assert normalize_cell_edit(edit, [row]).value is None
 
 
-def test_apply_set_rejects_unknown_basis() -> None:
+def test_apply_set_rejects_unknown_basis_override() -> None:
     row = _row()
     edits = [StoredEdit(0, "basisOfRecord", "not-a-basis")]
-    with pytest.raises(ValueError, match="basisOfRecord is not a recognized value"):
-        apply_job_edits([row], edits)
+    merged = apply_job_edits([row], edits)
+    assert merged[0].basisOfRecord is None
+    assert "invalid_hand_edit:basisOfRecord" in merged[0].warnings
 
 
-def test_apply_set_rejects_unknown_aggregate_value() -> None:
+def test_apply_set_rejects_unknown_aggregate_override() -> None:
     row = _row(aggregateMeasure="FALSE")
     edits = [StoredEdit(0, "aggregateMeasure", "Yes")]
-    with pytest.raises(ValueError, match="aggregateMeasure must be TRUE or FALSE"):
-        apply_job_edits([row], edits)
+    merged = apply_job_edits([row], edits)
+    assert merged[0].aggregateMeasure == "FALSE"
+    assert "invalid_hand_edit:aggregateMeasure" in merged[0].warnings
 
 
 def test_project_stored_edits_drops_null_ops() -> None:

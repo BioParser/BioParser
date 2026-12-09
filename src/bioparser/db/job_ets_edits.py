@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from bioparser.db.base import Base
 from bioparser.db.jobs import Job
-from bioparser.ets.edits import CellEdit, StoredEdit, editable_column, storage_column_name
+from bioparser.ets.edits import CellEdit, StoredEdit, storage_column_name
 
 
 class JobEtsEdit(Base):
@@ -48,25 +48,6 @@ async def list_for_job(connection: AsyncConnection, job_id: UUID) -> list[Stored
         )
         for row in rows
     ]
-
-
-def validate_edits(
-    edits: list[CellEdit],
-    *,
-    row_count: int,
-) -> list[tuple[CellEdit, str | None]]:
-    """Return each edit with an error message, or None when valid."""
-    checked: list[tuple[CellEdit, str | None]] = []
-    for edit in edits:
-        if edit.observation_index < 0 or edit.observation_index >= row_count:
-            checked.append((edit, "observation_index out of range"))
-            continue
-        field = editable_column(edit.column)
-        if field is None:
-            checked.append((edit, "column is not editable"))
-            continue
-        checked.append((edit, None))
-    return checked
 
 
 async def apply_edits(

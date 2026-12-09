@@ -451,7 +451,9 @@ def test_a_negative_age_is_parsed_and_reversed_bounds_are_kept() -> None:
     )
 
     verdict = assess(observation)
-    result = to_ets_dataset(_artifact(observation, _observation()), bibliographic_citation=_DOCUMENT_ID)
+    result = to_ets_dataset(
+        _artifact(observation, _observation()), bibliographic_citation=_DOCUMENT_ID
+    )
 
     assert isinstance(verdict, Assessment)
     assert verdict.age == "-1"

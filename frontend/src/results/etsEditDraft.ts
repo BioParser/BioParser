@@ -5,7 +5,7 @@ import { etsCellText } from "./editVocab";
 import { ETS_COLUMNS } from "./etsColumns";
 import type { EtsColumn } from "./fieldLabels";
 import { rowCellText } from "./fields";
-import { isHandEdited, parseWarnings } from "./warnings";
+import { etsColumnFromWarningStorage, handEditStorageColumn, parseWarnings } from "./warnings";
 
 const ETS_COLUMN_ORDER = new Map<string, number>(
   ETS_COLUMNS.map((column, index) => [column, index]),
@@ -46,15 +46,16 @@ export function draftFromRow(row: EtsRow, fields: readonly { column: EtsColumn }
     }
   }
   for (const code of parseWarnings(row.warnings)) {
-    if (!isHandEdited(code)) {
+    const storage = handEditStorageColumn(code);
+    if (storage === null) {
       continue;
     }
-    const column = code.slice("hand_edited:".length) as EtsColumn;
-    if (column in values) {
+    const etsColumn = etsColumnFromWarningStorage(storage);
+    if (etsColumn in values) {
       continue;
     }
-    values[column] = "";
-    emptied.add(column);
+    values[etsColumn] = "";
+    emptied.add(etsColumn);
   }
   return {
     values: { ...values },

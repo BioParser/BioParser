@@ -14,9 +14,8 @@ from bioparser.api.extraction_artifact import (
     raise_http_for_extraction_artifact_error,
     raise_invalid_extraction_artifact,
 )
-from bioparser.ets.adapter import to_ets_dataset
+from bioparser.ets.adapter import DEFAULT_DATASET_AUTHOR, ensure_ets_dataset_metadata
 from bioparser.ets.edits import StoredEdit, apply_job_edits
-from bioparser.ets.models import ets_row_from_canonical
 from bioparser.jobs import JobState, SafeError
 from bioparser.jobs.state import CancelledStage, FailedStage
 from bioparser.storage import ArtifactStorage
@@ -137,17 +136,16 @@ def _ets_rows(
 ) -> EtsRowsResponse:
     """Map one parsed artifact into the public ETS body."""
     try:
-        result = to_ets_dataset(
-            loaded.artifact,
-            bibliographic_citation=bibliographic_citation,
+        citation, author = ensure_ets_dataset_metadata(
+            bibliographic_citation,
+            DEFAULT_DATASET_AUTHOR,
         )
-        ets_rows = [ets_row_from_canonical(row) for row in result.rows]
-        rows = apply_job_edits(ets_rows, edits)
+        rows = apply_job_edits(loaded.extractor_rows, edits)
     except ValueError as exc:
         raise_invalid_extraction_artifact(exc, job_id)
     return EtsRowsResponse(
-        bibliographicCitation=result.bibliographicCitation,
-        author=result.author,
+        bibliographicCitation=citation,
+        author=author,
         rows=rows,
     )
 

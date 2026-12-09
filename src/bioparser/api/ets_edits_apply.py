@@ -6,7 +6,6 @@ import asyncio
 from typing import NoReturn
 
 from bioparser.api.extraction_artifact import LoadedExtractionEts
-from bioparser.db import job_ets_edits as job_ets_edit_queries
 from bioparser.ets.edits import (
     CellEdit,
     StoredEdit,
@@ -14,6 +13,8 @@ from bioparser.ets.edits import (
     normalize_cell_edits,
     project_stored_edits,
     sanitize_cell_edit,
+    validate_cell_edits,
+    validate_new_cell_values,
 )
 
 from .errors import INVALID_ETS_EDIT, http_error
@@ -32,13 +33,8 @@ def _prepare_patch_ets_edits(
     try:
         strict = [sanitize_cell_edit(edit) for edit in edits]
         batch = normalize_cell_edits(strict, loaded.extractor_rows)
-        checked = job_ets_edit_queries.validate_edits(
-            batch,
-            row_count=loaded.row_count,
-        )
-        for _edit, error in checked:
-            if error is not None:
-                raise InvalidEtsEdit(error)
+        validate_cell_edits(batch, row_count=loaded.row_count)
+        validate_new_cell_values(batch)
         projected = project_stored_edits(existing, batch)
         apply_job_edits(loaded.extractor_rows, projected)
         return batch

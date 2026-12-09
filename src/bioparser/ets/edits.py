@@ -60,10 +60,12 @@ def normalize_edit_value(column: str, value: str) -> str:
         "",
         _CONTROL.sub("", unicodedata.normalize("NFC", value)),
     )
-    cleaned = _INLINE_WS.sub(
-        lambda match: _LIST_SEPARATOR if _LINE_BREAK.search(match.group()) else " ",
-        cleaned,
-    ).strip()
+    segments: list[str] = []
+    for segment in _LINE_BREAK.split(cleaned):
+        part = _INLINE_WS.sub(" ", segment).strip()
+        if part != "":
+            segments.append(part)
+    cleaned = _LIST_SEPARATOR.join(segments)
     if len(cleaned) > MAX_EDIT_VALUE_LENGTH or _utf16_len(cleaned) > MAX_EDIT_VALUE_LENGTH:
         raise ValueError(f"{label} must be at most {MAX_EDIT_VALUE_LENGTH} characters")
     return cleaned
@@ -164,6 +166,28 @@ def storage_column_name(column: str) -> str:
     return _serialize_column(field)
 
 
+def validate_cell_edits(edits: list[CellEdit], *, row_count: int) -> None:
+    """Raise ``ValueError`` when an edit targets an invalid row or column."""
+    for edit in edits:
+        if edit.observation_index < 0 or edit.observation_index >= row_count:
+            raise ValueError("observation_index out of range")
+        if editable_column(edit.column) is None:
+            raise ValueError("column is not editable")
+
+
+def validate_new_cell_values(edits: list[CellEdit]) -> None:
+    """Reject new PATCH values that fail closed-vocabulary or normalization rules."""
+    for edit in edits:
+        if edit.value is None or edit.value == "":
+            continue
+        field = editable_column(edit.column)
+        if field is None:
+            continue
+        column = _serialize_column(field)
+        normalized = normalize_edit_value(column, edit.value)
+        _parse_cell(field, normalized)
+
+
 def _parse_cell(field: str, raw: str) -> str:
     if field == "aggregateMeasure":
         aggregate = match_aggregate(raw.strip())
@@ -183,17 +207,33 @@ def _parse_cell(field: str, raw: str) -> str:
     return raw
 
 
+def _append_warning_code(warnings: str, code: str) -> str:
+    parts = [piece.strip() for piece in warnings.split("|") if piece.strip() != ""]
+    if code not in parts:
+        parts.append(code)
+    return " | ".join(parts)
+
+
+def _invalid_hand_edit_code(json_column: str) -> str:
+    return f"invalid_hand_edit:{json_column}"
+
+
 def _apply_value(row: EtsRow, field: str, raw: str) -> EtsRow:
-    warnings = _strip_warnings_for_column(row.warnings or "", _serialize_column(field))
-    warnings = _append_hand_edited(warnings, field)
+    column = _serialize_column(field)
+    warnings = _strip_warnings_for_column(row.warnings, column)
     if raw == "":
-        updated = row.model_copy(update={field: None, "warnings": warnings})
-    else:
-        column = _serialize_column(field)
-        raw = normalize_edit_value(column, raw)
-        parsed = _parse_cell(field, raw)
-        updated = row.model_copy(update={field: parsed, "warnings": warnings})
-    return updated
+        warnings = _append_hand_edited(warnings, field)
+        return row.model_copy(update={field: None, "warnings": warnings})
+    normalized = normalize_edit_value(column, raw)
+    try:
+        parsed = _parse_cell(field, normalized)
+    except ValueError:
+        if field in ("sex", "basisOfRecord", "aggregateMeasure"):
+            warnings = _append_warning_code(warnings, _invalid_hand_edit_code(column))
+            return row.model_copy(update={"warnings": warnings})
+        raise
+    warnings = _append_hand_edited(warnings, field)
+    return row.model_copy(update={field: parsed, "warnings": warnings})
 
 
 def _matches_extraction(field: str, raw: str, extracted: str) -> bool:

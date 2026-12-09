@@ -8,7 +8,7 @@ import { FIELD_LABELS } from "./fieldLabels";
 import type { Field } from "./fields";
 import { FieldWarning } from "./ResultMarks";
 import { RevertIcon } from "./RowEditIcons";
-import { handEditedCode } from "./warnings";
+import { handEditedCode, invalidHandEditNamesColumn, warningStorageKey } from "./warnings";
 
 export type FieldListEditProps = {
   draft: RowEditDraft;
@@ -118,6 +118,10 @@ function EditableFieldList({
   }
 
   function hasPersistedOverride(column: EtsColumn): boolean {
+    const codes = fields.find((field) => field.column === column)?.codes ?? [];
+    if (codes.some((code) => invalidHandEditNamesColumn(code, column))) {
+      return true;
+    }
     return savedBaseline(column) !== extractorBaseline(column);
   }
 
@@ -153,10 +157,15 @@ function EditableFieldList({
   }
 
   const warningsFor = (column: EtsColumn) => {
-    if (columnShowsHandEditedNotice(column)) {
-      return [handEditedCode(column)];
+    const fromRow = fields.find((field) => field.column === column)?.codes ?? [];
+    const invalid = fromRow.filter((code) => invalidHandEditNamesColumn(code, column));
+    if (invalid.length > 0) {
+      return invalid;
     }
-    return fields.find((field) => field.column === column)?.codes ?? [];
+    if (columnShowsHandEditedNotice(column)) {
+      return [handEditedCode(warningStorageKey(column))];
+    }
+    return fromRow;
   };
 
   function setValue(column: EtsColumn, value: string) {

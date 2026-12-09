@@ -90,9 +90,9 @@ class EtsRow(BaseModel):
     measurementAccuracy: str | None = None
 
     # measurementID is assigned for this response.
-    measurementID: str | None = None
+    measurementID: str = ""
     occurrenceID: str | None = None
-    warnings: str | None = None
+    warnings: str = ""
     references: str | None = None
 
     # Where and when the organism was recorded.

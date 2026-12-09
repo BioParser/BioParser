@@ -5,7 +5,7 @@ const ZERO_WIDTH_CODES = new Set([
   0x200b, 0x200c, 0x200d, 0xfeff, 0x2060, 0x00ad, 0x034f, 0x061c, 0x180e, 0x17b4, 0x17b5,
 ]);
 const LINE_BREAK = /[\r\n\u2028\u2029]/;
-const INLINE_WS = /\s+/g;
+const INLINE_WS = /\s+/;
 const LIST_SEPARATOR = " | ";
 
 function utf16Length(value: string): number {
@@ -38,11 +38,15 @@ function stripSpecialChars(value: string): string {
 
 /** NFC single-line text without control chars, aligned with the API normalizer. */
 export function sanitizeEditValue(value: string): string {
-  let cleaned = stripSpecialChars(value.normalize("NFC"));
-  cleaned = cleaned
-    .replace(INLINE_WS, (match) => (LINE_BREAK.test(match) ? LIST_SEPARATOR : " "))
-    .trim();
-  return cleaned;
+  const cleaned = stripSpecialChars(value.normalize("NFC"));
+  const segments: string[] = [];
+  for (const segment of cleaned.split(LINE_BREAK)) {
+    const part = segment.replace(INLINE_WS, " ").trim();
+    if (part !== "") {
+      segments.push(part);
+    }
+  }
+  return segments.join(LIST_SEPARATOR);
 }
 
 export function editValueTooLong(value: string): boolean {

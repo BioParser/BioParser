@@ -647,12 +647,18 @@ export interface components {
             measurementValue_max?: string | null;
             /** Measurementaccuracy */
             measurementAccuracy?: string | null;
-            /** Measurementid */
-            measurementID?: string | null;
+            /**
+             * Measurementid
+             * @default
+             */
+            measurementID: string;
             /** Occurrenceid */
             occurrenceID?: string | null;
-            /** Warnings */
-            warnings?: string | null;
+            /**
+             * Warnings
+             * @default
+             */
+            warnings: string;
             /** References */
             references?: string | null;
             /** Eventid */

@@ -77,8 +77,11 @@ export function otherCodes(fields: readonly Field[], codes: readonly string[]): 
 
 // aggregateMeasure is the only column that is not text.
 export function rowCellText(value: string | boolean | null | undefined): string | null {
-  if (typeof value === "boolean") {
-    return value ? "Yes" : "No";
+  if (value === true || value === "TRUE") {
+    return "Yes";
+  }
+  if (value === false || value === "FALSE") {
+    return "No";
   }
   if (value == null || value.trim() === "") {
     return null;

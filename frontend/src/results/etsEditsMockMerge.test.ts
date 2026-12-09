@@ -49,10 +49,10 @@ describe("mock mergeEtsResponse", () => {
     ]);
   });
 
-  it("coerces aggregateMeasure to a boolean on merge", () => {
+  it("normalizes aggregateMeasure on merge", () => {
     resetEtsEdits();
     const jobId = "job-agg";
-    const rows = [sampleRow({ aggregateMeasure: false })];
+    const rows = [sampleRow({ aggregateMeasure: "FALSE" })];
     applyEtsEditPatch(
       jobId,
       {
@@ -65,7 +65,7 @@ describe("mock mergeEtsResponse", () => {
       author: "",
       rows,
     });
-    expect(merged.rows[0]?.aggregateMeasure).toBe(true);
+    expect(merged.rows[0]?.aggregateMeasure).toBe("TRUE");
   });
 
   it("rejects invalid sex values", () => {
@@ -170,7 +170,7 @@ describe("mock mergeEtsResponse", () => {
 
   it("rejects invalid aggregateMeasure values", () => {
     resetEtsEdits();
-    const rows = [sampleRow({ aggregateMeasure: false })];
+    const rows = [sampleRow({ aggregateMeasure: "FALSE" })];
     expect(() =>
       applyEtsEditPatch(
         "job-bad",

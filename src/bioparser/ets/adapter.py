@@ -45,6 +45,18 @@ def to_ets_rows(artifact: ExtractionArtifact) -> list[EtsRow]:
     return [ets_row_from_canonical(row) for row in to_canonical_ets_rows(artifact)]
 
 
+def ensure_ets_dataset_metadata(
+    bibliographic_citation: str,
+    author: str = DEFAULT_DATASET_AUTHOR,
+) -> tuple[str, str]:
+    """Validate dataset headers without remapping observations."""
+    if not bibliographic_citation.strip():
+        raise ValueError("bibliographicCitation is empty")
+    if not author.strip():
+        raise ValueError("author is empty")
+    return bibliographic_citation, author
+
+
 def to_ets_dataset(
     artifact: ExtractionArtifact,
     *,
