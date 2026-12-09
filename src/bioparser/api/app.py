@@ -23,15 +23,6 @@ from bioparser.db import job_ets_edits as job_ets_edit_queries
 from bioparser.db import jobs as job_queries
 from bioparser.db.documents import DocumentRecord
 from bioparser.db.engine import DatabaseError
-from bioparser.ets.adapter import to_ets_rows
-from bioparser.ets.edits import (
-    CellEdit,
-    StoredEdit,
-    apply_job_edits,
-    normalize_cell_edits,
-    project_stored_edits,
-    sanitize_cell_edit,
-)
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME
 from bioparser.hashing import Sha256Hex, is_sha256_hex, sha256_bytes
@@ -86,6 +77,14 @@ from .errors import (
     UNSUPPORTED_CONTENT_TYPE,
     error_response,
     http_error,
+)
+from .ets_edits_apply import prepare_patch_ets_edits
+from .extraction_artifact import (
+    ExtractionArtifactLoadError,
+    InvalidExtractionArtifact,
+    load_job_extraction_ets_for_done_job,
+    raise_http_for_extraction_artifact_error,
+    retrieve_job_extraction_artifact_when_available,
 )
 from .job_responses import (
     cancelled_body,
@@ -937,22 +936,6 @@ def _ets_edit_invalid(message: str) -> HTTPException:
     return http_error(422, detail)
 
 
-def _validate_ets_edit_batch(
-    payload: bytes,
-    existing: list[StoredEdit],
-    batch: list[CellEdit],
-    row_count: int,
-) -> None:
-    checked = job_ets_edit_queries.validate_edits(batch, row_count=row_count)
-    for _edit, error in checked:
-        if error is not None:
-            raise ValueError(error)
-    projected = project_stored_edits(existing, batch)
-    artifact = ExtractionArtifact.model_validate_json(payload)
-    ets_rows = to_ets_rows(artifact)
-    apply_job_edits(ets_rows, projected)
-
-
 @app.patch(
     "/api/jobs/{job_id}/ets/edits",
     dependencies=[Depends(require_api_key)],
@@ -974,55 +957,24 @@ async def patch_job_ets_edits(
     state, _display_name, _title = await _read_job(request, parsed_job_id)
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
-    ref = state.extract_result_ref
-    if ref is None:
-        raise http_error(500, ARTIFACT_INVALID)
     storage = cast(ArtifactStorage, request.app.state.artifact_storage)
-    try:
-        payload = await storage.retrieve(ref)
-    except (ArtifactNotFoundError, StoragePayloadError) as exc:
-        LOGGER.error(
-            "job artifact missing or invalid",
-            extra={"job_id": str(parsed_job_id), "artifact": "extraction", **error_fields(exc)},
-        )
-        raise http_error(500, ARTIFACT_INVALID) from exc
-    except StorageError as exc:
-        LOGGER.warning(
-            "job artifact read failed",
-            extra={"job_id": str(parsed_job_id), "artifact": "extraction", **error_fields(exc)},
-        )
-        raise http_error(503, STORAGE_UNAVAILABLE) from exc
-
-    extractor = to_ets_rows(ExtractionArtifact.model_validate_json(payload))
-    try:
-        batch = normalize_cell_edits(
-            [
-                sanitize_cell_edit(
-                    CellEdit(
-                        observation_index=op.observation_index,
-                        column=op.column,
-                        value=op.value,
-                    )
-                )
-                for op in body.edits
-            ],
-            extractor,
-        )
-    except ValueError as exc:
-        raise _ets_edit_invalid(str(exc)) from exc
+    patch_ops = [(op.observation_index, op.column, op.value) for op in body.edits]
 
     try:
+        loaded = await load_job_extraction_ets_for_done_job(
+            storage, state.extract_result_ref, parsed_job_id
+        )
         async with database.transaction() as connection:
             existing = await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
-            row_count = len(ExtractionArtifact.model_validate_json(payload).observations)
-            await asyncio.to_thread(
-                _validate_ets_edit_batch,
-                payload,
+            batch = await asyncio.to_thread(
+                prepare_patch_ets_edits,
+                loaded,
+                patch_ops,
                 existing,
-                batch,
-                row_count,
             )
             await job_ets_edit_queries.apply_edits(connection, parsed_job_id, batch)
+    except (ExtractionArtifactLoadError, InvalidExtractionArtifact) as exc:
+        raise_http_for_extraction_artifact_error(exc)
     except DatabaseError as exc:
         LOGGER.warning(
             "job ets edits update failed",
@@ -1064,7 +1016,18 @@ async def job_parser_artifact(request: Request, job_id: str) -> Response:
 async def job_extraction_artifact(request: Request, job_id: str) -> Response:
     """The extraction artifact of a `done` job."""
     job, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
-    return await _stored_artifact(request, job, job.extract_result_ref, "extraction")
+    storage = cast(ArtifactStorage, request.app.state.artifact_storage)
+    try:
+        payload = await retrieve_job_extraction_artifact_when_available(
+            storage, job.extract_result_ref, job.job_id
+        )
+    except ExtractionArtifactLoadError as exc:
+        raise_http_for_extraction_artifact_error(exc)
+    return Response(
+        content=payload,
+        media_type="application/json",
+        headers={"Cache-Control": _IMMUTABLE},
+    )
 
 
 @app.get("/health")

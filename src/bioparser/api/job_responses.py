@@ -2,30 +2,25 @@
 
 import asyncio
 import logging
-from typing import Any, NoReturn, cast
+from typing import Any, cast
 
 from fastapi import Request
-from pydantic import ValidationError
 
+from bioparser.api.extraction_artifact import (
+    ExtractionArtifactLoadError,
+    InvalidExtractionArtifact,
+    LoadedExtractionEts,
+    load_job_extraction_ets_for_done_job,
+    raise_http_for_extraction_artifact_error,
+    raise_invalid_extraction_artifact,
+)
 from bioparser.ets.adapter import to_ets_dataset
 from bioparser.ets.edits import StoredEdit, apply_job_edits
 from bioparser.ets.models import ets_row_from_canonical
-from bioparser.extract.models import ExtractionArtifact
 from bioparser.jobs import JobState, SafeError
 from bioparser.jobs.state import CancelledStage, FailedStage
-from bioparser.logging_config import error_fields
-from bioparser.storage import (
-    ArtifactNotFoundError,
-    ArtifactStorage,
-    StorageError,
-    StoragePayloadError,
-)
+from bioparser.storage import ArtifactStorage
 
-from .errors import (
-    ARTIFACT_INVALID,
-    STORAGE_UNAVAILABLE,
-    http_error,
-)
 from .schema import (
     CancelledJobFullResponse,
     CancelledJobResponse,
@@ -39,24 +34,6 @@ from .schema import (
 )
 
 LOGGER = logging.getLogger(__name__)
-
-
-class _InvalidArtifact(Exception):
-    """The stored extraction artifact does not validate."""
-
-
-def _raise_invalid(exc: ValueError, job_id: object) -> NoReturn:
-    """Log a mapping failure without its values, then mark the artifact invalid."""
-    extra: dict[str, object] = {"job_id": str(job_id), "artifact": "extraction"}
-    extra.update(error_fields(exc))
-    if isinstance(exc, ValidationError):
-        errors = exc.errors(include_input=False)
-        extra["invalid_field_count"] = len(errors)
-        extra["invalid_fields"] = [
-            ".".join(str(part) for part in error["loc"]) for error in errors[:20]
-        ]
-    LOGGER.error("job artifact missing or invalid", extra=extra)
-    raise _InvalidArtifact from exc
 
 
 def _record(state: JobState, display_name: str | None, title: str | None) -> dict[str, Any]:
@@ -153,19 +130,21 @@ def cancelled_body_full(
 
 
 def _ets_rows(
-    payload: bytes,
+    loaded: LoadedExtractionEts,
     bibliographic_citation: str,
     job_id: object,
     edits: list[StoredEdit],
 ) -> EtsRowsResponse:
-    """Map one stored artifact into the public ETS body."""
+    """Map one parsed artifact into the public ETS body."""
     try:
-        artifact = ExtractionArtifact.model_validate_json(payload)
-        result = to_ets_dataset(artifact, bibliographic_citation=bibliographic_citation)
+        result = to_ets_dataset(
+            loaded.artifact,
+            bibliographic_citation=bibliographic_citation,
+        )
         ets_rows = [ets_row_from_canonical(row) for row in result.rows]
         rows = apply_job_edits(ets_rows, edits)
     except ValueError as exc:
-        _raise_invalid(exc, job_id)
+        raise_invalid_extraction_artifact(exc, job_id)
     return EtsRowsResponse(
         bibliographicCitation=result.bibliographicCitation,
         author=result.author,
@@ -179,22 +158,13 @@ async def job_ets_rows(
     edits: list[StoredEdit],
 ) -> EtsRowsResponse:
     """The ETS rows of a done job. A missing or invalid artifact is a safe 500."""
-    ref = state.extract_result_ref
-    if ref is None:
-        LOGGER.error("done job has no extraction artifact", extra={"job_id": str(state.job_id)})
-        raise http_error(500, ARTIFACT_INVALID)
-    log_fields = {"job_id": str(state.job_id), "artifact": "extraction"}
     storage = cast(ArtifactStorage, request.app.state.artifact_storage)
     try:
-        payload = await storage.retrieve(ref)
-        return await asyncio.to_thread(
-            _ets_rows, payload, state.document_checksum, state.job_id, edits
+        loaded = await load_job_extraction_ets_for_done_job(
+            storage, state.extract_result_ref, state.job_id
         )
-    except (ArtifactNotFoundError, StoragePayloadError) as exc:
-        LOGGER.error("job artifact missing or invalid", extra=log_fields | error_fields(exc))
-        raise http_error(500, ARTIFACT_INVALID) from exc
-    except _InvalidArtifact as exc:
-        raise http_error(500, ARTIFACT_INVALID) from exc
-    except StorageError as exc:
-        LOGGER.warning("job artifact read failed", extra=log_fields | error_fields(exc))
-        raise http_error(503, STORAGE_UNAVAILABLE) from exc
+        return await asyncio.to_thread(
+            _ets_rows, loaded, state.document_checksum, state.job_id, edits
+        )
+    except (ExtractionArtifactLoadError, InvalidExtractionArtifact) as exc:
+        raise_http_for_extraction_artifact_error(exc)
