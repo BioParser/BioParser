@@ -838,6 +838,34 @@ def test_patch_ets_edits_rejects_invalid_sex(
     assert response.json()["detail"]["code"] == "invalid_ets_edit"
 
 
+def test_clearing_verbatim_trait_name_does_not_break_get_ets(
+    client: TestClient,
+    stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],
+) -> None:
+    artifact_storage, jobs, _queue, _events = stub_api_adapters
+    state = _job("done")
+    jobs.states[str(state.job_id)] = state
+    artifact = _body_mass_artifact()
+    _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
+    patch = client.patch(
+        f"/api/jobs/{state.job_id}/ets/edits",
+        json={
+            "edits": [
+                {
+                    "observation_index": 0,
+                    "column": "verbatimTraitName",
+                    "value": "",
+                }
+            ]
+        },
+    )
+    assert patch.status_code == 200
+
+    response = client.get(f"/api/jobs/{state.job_id}/ets")
+    assert response.status_code == 200
+    assert response.json()["rows"][0]["verbatimTraitName"] is None
+
+
 def test_patch_ets_edits_revert_restores_adapter(
     client: TestClient,
     stub_api_adapters: tuple[StubArtifactStorage, StubJobs, StubParseQueue, list[str]],

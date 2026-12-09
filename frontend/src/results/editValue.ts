@@ -4,7 +4,7 @@ export const MAX_EDIT_VALUE_LENGTH = 4000;
 const ZERO_WIDTH_CODES = new Set([
   0x200b, 0x200c, 0x200d, 0xfeff, 0x2060, 0x00ad, 0x034f, 0x061c, 0x180e, 0x17b4, 0x17b5,
 ]);
-const LINE_BREAK = /[\r\n\u2028\u2029]/g;
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
 const INLINE_WS = /\s+/g;
 const LIST_SEPARATOR = " | ";
 

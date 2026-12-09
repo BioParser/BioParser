@@ -4261,7 +4261,8 @@
         "type": "object",
         "required": [
           "observation_index",
-          "column"
+          "column",
+          "value"
         ],
         "title": "JobEtsEditOp",
         "description": "One curator change to a single ETS cell on an existing row.\n\n``value`` is ``null`` to drop a stored override. Any string, including empty,\nupserts the override."
@@ -6147,6 +6148,7 @@
                 "type": "null"
               }
             ],
+            "maxLength": 2000,
             "title": "Title",
             "description": "Document title; null or blank clears it"
           }

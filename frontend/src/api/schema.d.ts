@@ -844,7 +844,7 @@ export interface components {
             /** Column */
             column: string;
             /** Value */
-            value?: string | null;
+            value: string | null;
         };
         /**
          * JobFullResponse
