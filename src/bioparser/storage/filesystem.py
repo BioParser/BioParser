@@ -37,6 +37,22 @@ LOGGER = logging.getLogger(__name__)
 # Windows NTFS raises transient PermissionError when os.replace() and open() race on
 # the same metadata file, or when open() races with unlink() on a superseded data blob.
 _RETRY_ON_PERMISSION_ERROR = os.name == "nt"
+# On Windows, Path.resolve() asks for the final path of a file two times. When a concurrent
+# os.replace() or unlink() changes the file between the two calls, Path.resolve() returns
+# the extended-length form (\\?\C:\...). That form is not relative to root_path.
+_EXTENDED_PATH_PREFIX = "\\\\?\\"
+_EXTENDED_UNC_PATH_PREFIX = "\\\\?\\UNC\\"
+
+
+def _resolve_path(path: Path) -> Path:
+    """Resolve ``path`` like ``Path.resolve()``, but without a Windows extended-length prefix."""
+    resolved = path.resolve()
+    text = str(resolved)
+    if text.startswith(_EXTENDED_UNC_PATH_PREFIX):
+        return Path("\\\\" + text.removeprefix(_EXTENDED_UNC_PATH_PREFIX))
+    if text.startswith(_EXTENDED_PATH_PREFIX):
+        return Path(text.removeprefix(_EXTENDED_PATH_PREFIX))
+    return resolved
 
 
 class FileBlobMetadata(ArtifactMetadata):
@@ -79,7 +95,7 @@ class FileSystemArtifactStorage:
     _WINDOWS_IO_RETRY_DELAY_S = 0.01
 
     def __init__(self, root_path: Path | str, *, create_root: bool = True) -> None:
-        self.root_path = Path(root_path).resolve()
+        self.root_path = _resolve_path(Path(root_path))
         self._replace_locks_guard = threading.Lock()
         self._replace_locks: weakref.WeakValueDictionary[str, _PathLock] = (
             weakref.WeakValueDictionary()
@@ -108,7 +124,7 @@ class FileSystemArtifactStorage:
 
     def _get_metadata_path(self, artifact_path: str) -> Path:
         self._validate_artifact_path(artifact_path)
-        metadata_path = (self.root_path / f"{artifact_path}.meta.json").resolve()
+        metadata_path = _resolve_path(self.root_path / f"{artifact_path}.meta.json")
         if not metadata_path.is_relative_to(self.root_path) or metadata_path == self.root_path:
             raise StoragePathTraversalError(
                 f"Generated artifact path escapes storage root: {artifact_path}"
@@ -119,7 +135,7 @@ class FileSystemArtifactStorage:
         self._validate_artifact_path(artifact_path)
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", blob_id):
             raise StoragePathTraversalError(f"Invalid blob ID in metadata for {artifact_path}")
-        content_path = (self.root_path / f"{artifact_path}.{blob_id}.data").resolve()
+        content_path = _resolve_path(self.root_path / f"{artifact_path}.{blob_id}.data")
         if not content_path.is_relative_to(self.root_path) or content_path == self.root_path:
             raise StoragePathTraversalError(
                 f"Generated artifact path escapes storage root: {artifact_path}"

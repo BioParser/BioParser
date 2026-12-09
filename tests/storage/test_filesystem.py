@@ -393,6 +393,31 @@ class TestReplaceBehavior:
         with pytest.raises(StorageError, match="Failed to read artifact"):
             await storage.retrieve(artifact_path)
 
+    async def test_windows_extended_length_resolve_result_stays_inside_root(
+        self, storage: FileSystemArtifactStorage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # On Windows, Path.resolve() returns the extended-length form (\\?\C:\...) when a
+        # concurrent os.replace() or unlink() changes the file during the call.
+        artifact_path = "jobs/3f2b8c1e-9a4d-4f6b-8c2e-1d5a7b9c0e34/ets-edits"
+        meta = ArtifactMetadata(artifact_path=artifact_path, media_type="application/json")
+        await storage.replace(b'{"v":1}', meta)
+
+        real_resolve = Path.resolve
+
+        def extended_length_resolve(self: Path, strict: bool = False) -> Path:
+            resolved = real_resolve(self, strict=strict)
+            if self.name.endswith((".meta.json", ".data")):
+                return Path("\\\\?\\" + str(resolved))
+            return resolved
+
+        monkeypatch.setattr(Path, "resolve", extended_length_resolve)
+
+        await storage.replace(b'{"v":2}', meta)
+        assert await storage.retrieve(artifact_path) == b'{"v":2}'
+        assert (await storage.retrieve_metadata(artifact_path)).size_bytes == len(b'{"v":2}')
+        assert await storage.exists(artifact_path)
+        assert len(list(storage.root_path.glob(f"{artifact_path}.*.data"))) == 1
+
 
 class TestErrorHandling:
     async def test_retrieve_non_existent_raises(self, storage: FileSystemArtifactStorage) -> None:
@@ -739,3 +764,42 @@ class TestPathTraversalDefense:
         message = str(exc_info.value)
         assert artifact_path in message
         assert "planted" not in message
+
+    async def test_symlink_out_of_the_root_is_rejected(
+        self, storage: FileSystemArtifactStorage, tmp_path: Path
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        try:
+            (storage.root_path / "jobs").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            pytest.skip("this user cannot make symlinks")
+        meta = ArtifactMetadata(artifact_path="jobs/escape", media_type="application/json")
+
+        with pytest.raises(StoragePathTraversalError):
+            await storage.store(b"x", meta)
+        with pytest.raises(StoragePathTraversalError):
+            await storage.replace(b"x", meta)
+        assert list(outside.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("extended", "expected"),
+        [
+            ("\\\\?\\C:\\data\\a.meta.json", "C:\\data\\a.meta.json"),
+            ("\\\\?\\UNC\\server\\share\\a.meta.json", "\\\\server\\share\\a.meta.json"),
+        ],
+    )
+    async def test_resolved_paths_drop_the_windows_extended_length_prefix(
+        self, monkeypatch: pytest.MonkeyPatch, extended: str, expected: str
+    ) -> None:
+        from bioparser.storage import filesystem as fs_module
+
+        real_resolve = Path.resolve
+
+        def extended_length_resolve(self: Path, strict: bool = False) -> Path:
+            if self.name == "a.meta.json":
+                return Path(extended)
+            return real_resolve(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", extended_length_resolve)
+        assert str(fs_module._resolve_path(Path("a.meta.json"))) == expected
