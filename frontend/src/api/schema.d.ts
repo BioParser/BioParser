@@ -509,7 +509,7 @@ export interface components {
          * CreateJobRequest
          * @example {
          *       "extractor": "default",
-         *       "parser": "default"
+         *       "parser": "mineru"
          *     }
          */
         CreateJobRequest: {
@@ -844,7 +844,7 @@ export interface components {
             /** Column */
             column: string;
             /** Value */
-            value: string | null;
+            value?: string | null;
         };
         /**
          * JobFullResponse

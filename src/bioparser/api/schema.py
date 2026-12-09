@@ -4,6 +4,11 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from bioparser.ets.edits import (
+    MAX_EDIT_COLUMN_LENGTH,
+    MAX_EDIT_VALUE_LENGTH,
+    MAX_PATCH_ETS_EDITS,
+)
 from bioparser.ets.models import EtsRow
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, ExtractorName
 from bioparser.hashing import Sha256Hex
@@ -156,14 +161,14 @@ class JobEtsEditOp(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     observation_index: int = Field(ge=0)
-    column: str = Field(min_length=1)
-    value: str | None
+    column: str = Field(min_length=1, max_length=MAX_EDIT_COLUMN_LENGTH)
+    value: str | None = Field(max_length=MAX_EDIT_VALUE_LENGTH)
 
 
 class PatchJobEtsEditsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    edits: list[JobEtsEditOp] = Field(min_length=1)
+    edits: list[JobEtsEditOp] = Field(min_length=1, max_length=MAX_PATCH_ETS_EDITS)
 
 
 class PatchJobEtsEditsResponse(BaseModel):
@@ -227,7 +232,7 @@ class CreateJobRequest(BaseModel):
         json_schema_extra={
             "examples": [
                 {
-                    "parser": "default",
+                    "parser": "mineru",
                     "extractor": "default",
                 }
             ]

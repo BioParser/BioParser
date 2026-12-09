@@ -3184,7 +3184,7 @@
         "examples": [
           {
             "extractor": "default",
-            "parser": "default"
+            "parser": "mineru"
           }
         ]
       },
@@ -4240,13 +4240,15 @@
           },
           "column": {
             "type": "string",
+            "maxLength": 25,
             "minLength": 1,
             "title": "Column"
           },
           "value": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 4000
               },
               {
                 "type": "null"
@@ -4259,8 +4261,7 @@
         "type": "object",
         "required": [
           "observation_index",
-          "column",
-          "value"
+          "column"
         ],
         "title": "JobEtsEditOp",
         "description": "One curator change to a single ETS cell on an existing row.\n\n``value`` is ``null`` to drop a stored override. Any string, including empty,\nupserts the override."
@@ -5746,6 +5747,7 @@
               "$ref": "#/components/schemas/JobEtsEditOp"
             },
             "type": "array",
+            "maxItems": 1000,
             "minItems": 1,
             "title": "Edits"
           }

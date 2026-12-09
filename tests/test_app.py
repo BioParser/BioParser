@@ -809,8 +809,7 @@ def test_patch_ets_edits_rejects_too_long_value(
         },
     )
     assert response.status_code == 422
-    assert response.json()["detail"]["code"] == "invalid_ets_edit"
-    assert str(MAX_EDIT_VALUE_LENGTH) in response.json()["detail"]["message"]
+    assert str(MAX_EDIT_VALUE_LENGTH) in response.text
 
 
 def test_patch_ets_edits_rejects_invalid_sex(

@@ -11,6 +11,7 @@ from bioparser.ets.models import EtsRow
 from bioparser.ets.vocab import match_aggregate, match_basis, match_sex
 
 MAX_EDIT_VALUE_LENGTH: Final = 4000
+MAX_PATCH_ETS_EDITS: Final = 1000
 
 _ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u061c\u180e\u17b4\u17b5]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -23,6 +24,11 @@ _COLUMN_ALIASES: dict[str, str] = {"class": "taxonClass"}
 
 _EDITABLE = frozenset(
     name for name in EtsRow.model_fields if name not in ("measurementID", "warnings")
+)
+MAX_EDIT_COLUMN_LENGTH: Final = max(
+    len("class"),
+    *(len(name) for name in _COLUMN_ALIASES),
+    *(len(name) for name in _EDITABLE),
 )
 
 
