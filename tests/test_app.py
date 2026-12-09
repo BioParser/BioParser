@@ -661,7 +661,6 @@ def test_get_ets_source_skips_curator_overrides(
                 {
                     "observation_index": 0,
                     "column": "verbatimTraitName",
-                    "action": "set",
                     "value": "Edited trait",
                 }
             ]
@@ -690,7 +689,6 @@ def test_patch_ets_edits_merges_on_get(
                 {
                     "observation_index": 0,
                     "column": "verbatimTraitName",
-                    "action": "set",
                     "value": "Edited trait",
                 }
             ]
@@ -723,7 +721,6 @@ def test_patch_ets_edits_reverts_when_set_matches_extraction(
                 {
                     "observation_index": 0,
                     "column": "verbatimTraitName",
-                    "action": "set",
                     "value": trait,
                 }
             ]
@@ -751,7 +748,6 @@ def test_patch_ets_edits_rejects_invalid_aggregate_measure(
                 {
                     "observation_index": 0,
                     "column": "aggregateMeasure",
-                    "action": "set",
                     "value": "Yes",
                 }
             ]
@@ -778,7 +774,6 @@ def test_patch_ets_edits_accepts_taxon_class_column_alias(
                 {
                     "observation_index": 0,
                     "column": "taxonClass",
-                    "action": "set",
                     "value": "Mammalia",
                 }
             ]
@@ -808,7 +803,6 @@ def test_patch_ets_edits_rejects_too_long_value(
                 {
                     "observation_index": 0,
                     "column": "measurementRemarks",
-                    "action": "set",
                     "value": "x" * (MAX_EDIT_VALUE_LENGTH + 1),
                 }
             ]
@@ -836,7 +830,6 @@ def test_patch_ets_edits_rejects_invalid_sex(
                 {
                     "observation_index": 0,
                     "column": "sex",
-                    "action": "set",
                     "value": "M",
                 }
             ]
@@ -863,7 +856,6 @@ def test_patch_ets_edits_revert_restores_adapter(
                 {
                     "observation_index": 0,
                     "column": "verbatimTraitName",
-                    "action": "set",
                     "value": "Edited trait",
                 }
             ]
@@ -876,7 +868,7 @@ def test_patch_ets_edits_revert_restores_adapter(
                 {
                     "observation_index": 0,
                     "column": "verbatimTraitName",
-                    "action": "revert",
+                    "value": None,
                 }
             ]
         },

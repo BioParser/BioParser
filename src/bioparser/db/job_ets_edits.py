@@ -65,13 +65,6 @@ def validate_edits(
         if field is None:
             checked.append((edit, "column is not editable"))
             continue
-        if edit.action == "set":
-            if edit.value is None:
-                checked.append((edit, "set requires value"))
-                continue
-        elif edit.action in ("clear", "revert") and edit.value is not None:
-            checked.append((edit, f"{edit.action} must not include value"))
-            continue
         checked.append((edit, None))
     return checked
 
@@ -88,7 +81,7 @@ async def apply_edits(
             "observation_index": edit.observation_index,
             "column": column,
         }
-        if edit.action == "revert":
+        if edit.value is None:
             await connection.execute(
                 delete(JobEtsEdit).where(
                     JobEtsEdit.job_id == job_id,
@@ -97,7 +90,7 @@ async def apply_edits(
                 )
             )
             continue
-        value = "" if edit.action == "clear" else (edit.value or "")
+        value = edit.value
         stmt = (
             pg_insert(JobEtsEdit)
             .values(**key, value=value)

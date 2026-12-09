@@ -834,19 +834,17 @@ export interface components {
         /**
          * JobEtsEditOp
          * @description One curator change to a single ETS cell on an existing row.
+         *
+         *     ``value`` is ``null`` to drop a stored override. Any string, including empty,
+         *     upserts the override.
          */
         JobEtsEditOp: {
             /** Observation Index */
             observation_index: number;
             /** Column */
             column: string;
-            /**
-             * Action
-             * @enum {string}
-             */
-            action: "set" | "clear" | "revert";
             /** Value */
-            value?: string | null;
+            value: string | null;
         };
         /**
          * JobFullResponse

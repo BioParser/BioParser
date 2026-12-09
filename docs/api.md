@@ -564,13 +564,13 @@ Merged rows drop extractor warnings on overridden cells and add an informational
 
 Persist curator overrides on ETS cells for a **done** job. Each item in `edits` names
 `observation_index` (0-based, in observation order), `column` (ETS data column, e.g. `class`
-for taxon class), and `action`:
+for taxon class), and `value`:
 
-| `action` | Meaning |
-|----------|---------|
-| `set` | Upsert override; requires `value`. When `value` equals the extractor cell, stored as `revert` instead. |
-| `clear` | Upsert empty override (merged cell empty). When extraction is already empty, stored as `revert` instead. |
-| `revert` | Drop override; merged cell returns to the extractor value |
+| `value` | Meaning |
+|---------|---------|
+| `null` | Drop the stored override; merged cell returns to the extractor value. |
+| `""` | Upsert an empty override (merged cell empty even when extraction had a value). |
+| other string | Upsert that override. When it equals the extractor cell, stored as `null` instead. |
 
 **Success — `200 OK`:** `{"applied": <number of items in the request>}`
 

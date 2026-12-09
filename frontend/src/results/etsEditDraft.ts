@@ -75,9 +75,9 @@ export function syncDraftAfterSave(
   const emptied = new Set<EtsColumn>([...previous.emptied, ...synced.emptied]);
   for (const op of applied) {
     const column = op.column as EtsColumn;
-    if (op.action === "clear") {
+    if (op.value === "") {
       emptied.add(column);
-    } else if (op.action === "set" || op.action === "revert") {
+    } else {
       emptied.delete(column);
     }
   }
@@ -142,7 +142,7 @@ export function buildEtsEditOps(
 
   for (const column of touched) {
     if (draft.reverted.has(column)) {
-      ops.push({ observation_index: observationIndex, column, action: "revert" });
+      ops.push({ observation_index: observationIndex, column, value: null });
       continue;
     }
     const next = draft.values[column] ?? "";
@@ -153,7 +153,7 @@ export function buildEtsEditOps(
       const merged = rowCellText(_mergedRow[column]) ?? "";
       if (next === "") {
         if (saved !== "" || merged !== "") {
-          ops.push({ observation_index: observationIndex, column, action: "clear" });
+          ops.push({ observation_index: observationIndex, column, value: "" });
         }
         continue;
       }
@@ -164,7 +164,6 @@ export function buildEtsEditOps(
         ops.push({
           observation_index: observationIndex,
           column,
-          action: "set",
           value: sanitizeEditValue(next),
         });
       }
@@ -174,14 +173,13 @@ export function buildEtsEditOps(
     const saved = draft.baseline[column] ?? "";
     if (next !== saved) {
       if (next === "") {
-        ops.push({ observation_index: observationIndex, column, action: "clear" });
+        ops.push({ observation_index: observationIndex, column, value: "" });
       } else if (next === extracted) {
-        ops.push({ observation_index: observationIndex, column, action: "revert" });
+        ops.push({ observation_index: observationIndex, column, value: null });
       } else {
         ops.push({
           observation_index: observationIndex,
           column,
-          action: "set",
           value: sanitizeEditValue(next),
         });
       }

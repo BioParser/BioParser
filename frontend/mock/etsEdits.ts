@@ -89,17 +89,14 @@ function cellText(row: EtsRow, column: string): string {
 }
 
 function normalizeOp(op: JobEtsEditOp, sourceRow: EtsRow | undefined): JobEtsEditOp {
-  if (op.action === "revert" || sourceRow === undefined) {
+  if (op.value === null || sourceRow === undefined) {
     return op;
   }
   const stored = storageColumn(op.column);
   const etsColumn = etsColumnFromStorage(stored);
   const extracted = cellText(sourceRow, stored);
-  if (op.action === "set" && etsSetMatchesExtraction(etsColumn, op.value ?? "", extracted)) {
-    return { ...op, action: "revert", value: undefined };
-  }
-  if (op.action === "clear" && extracted === "") {
-    return { ...op, action: "revert", value: undefined };
+  if (etsSetMatchesExtraction(etsColumn, op.value, extracted)) {
+    return { ...op, value: null };
   }
   return op;
 }
@@ -129,7 +126,7 @@ function applyStoredEdit(row: EtsRow, storedColumn: string, raw: string): EtsRow
 }
 
 function sanitizeOp(op: JobEtsEditOp): JobEtsEditOp {
-  if (op.action !== "set" || op.value === undefined || op.value === null) {
+  if (op.value === null) {
     return op;
   }
   return { ...op, value: sanitizeEditValue(op.value) };
@@ -143,14 +140,8 @@ function validateOp(op: JobEtsEditOp, rowCount: number): void {
   if (!EDITABLE_ETS_COLUMNS.includes(stored as EtsColumn)) {
     throw new MockEtsEditError("column is not editable");
   }
-  if (op.action === "set" && (op.value === undefined || op.value === null)) {
-    throw new MockEtsEditError("set requires value");
-  }
-  if ((op.action === "clear" || op.action === "revert") && op.value != null) {
-    throw new MockEtsEditError(`${op.action} must not include value`);
-  }
-  if (op.action === "set") {
-    const value = sanitizeEditValue(op.value ?? "");
+  if (op.value !== null) {
+    const value = sanitizeEditValue(op.value);
     if (editValueTooLong(value)) {
       throw new MockEtsEditError(
         `${storageColumn(op.column)} must be at most ${MAX_EDIT_VALUE_LENGTH} characters`,
@@ -185,14 +176,14 @@ function project(existing: StoredEdit[], batch: JobEtsEditOp[]): StoredEdit[] {
   for (const op of batch) {
     const column = storageColumn(op.column);
     const key = `${op.observation_index}:${column}`;
-    if (op.action === "revert") {
+    if (op.value === null) {
       byKey.delete(key);
       continue;
     }
     byKey.set(key, {
       observation_index: op.observation_index,
       column,
-      value: op.action === "clear" ? "" : (op.value ?? ""),
+      value: op.value,
     });
   }
   return [...byKey.values()].sort(

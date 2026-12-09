@@ -147,14 +147,17 @@ class EtsRowsResponse(BaseModel):
 
 
 class JobEtsEditOp(BaseModel):
-    """One curator change to a single ETS cell on an existing row."""
+    """One curator change to a single ETS cell on an existing row.
+
+    ``value`` is ``null`` to drop a stored override. Any string, including empty,
+    upserts the override.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     observation_index: int = Field(ge=0)
     column: str = Field(min_length=1)
-    action: Literal["set", "clear", "revert"]
-    value: str | None = None
+    value: str | None
 
 
 class PatchJobEtsEditsRequest(BaseModel):

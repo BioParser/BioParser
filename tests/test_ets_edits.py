@@ -58,10 +58,10 @@ def test_apply_set_strips_warning_for_column() -> None:
     assert "hand_edited:age" in merged[0].warnings
 
 
-def test_normalize_set_to_revert_when_matching_extraction() -> None:
+def test_normalize_matching_extraction_drops_override() -> None:
     row = _row(verbatimTraitValue="12.5")
-    edit = CellEdit(0, "verbatimTraitValue", "set", "12.5")
-    assert normalize_cell_edit(edit, [row]).action == "revert"
+    edit = CellEdit(0, "verbatimTraitValue", "12.5")
+    assert normalize_cell_edit(edit, [row]).value is None
 
 
 def test_apply_set_coerces_aggregate_measure() -> None:
@@ -85,22 +85,22 @@ def test_apply_set_rejects_unknown_sex() -> None:
         apply_job_edits([row], edits)
 
 
-def test_normalize_sex_set_to_revert_when_matching_extraction() -> None:
+def test_normalize_sex_matching_extraction_drops_override() -> None:
     row = _row(sex="female")
-    edit = CellEdit(0, "sex", "set", "Female")
-    assert normalize_cell_edit(edit, [row]).action == "revert"
+    edit = CellEdit(0, "sex", "Female")
+    assert normalize_cell_edit(edit, [row]).value is None
 
 
-def test_normalize_aggregate_set_to_revert_when_matching_extraction() -> None:
+def test_normalize_aggregate_matching_extraction_drops_override() -> None:
     row = _row(aggregateMeasure="FALSE")
-    edit = CellEdit(0, "aggregateMeasure", "set", "false")
-    assert normalize_cell_edit(edit, [row]).action == "revert"
+    edit = CellEdit(0, "aggregateMeasure", "false")
+    assert normalize_cell_edit(edit, [row]).value is None
 
 
-def test_normalize_basis_set_to_revert_when_matching_extraction() -> None:
+def test_normalize_basis_matching_extraction_drops_override() -> None:
     row = _row(basisOfRecord="literatureData")
-    edit = CellEdit(0, "basisOfRecord", "set", "LITERATUREDATA")
-    assert normalize_cell_edit(edit, [row]).action == "revert"
+    edit = CellEdit(0, "basisOfRecord", "LITERATUREDATA")
+    assert normalize_cell_edit(edit, [row]).value is None
 
 
 def test_apply_set_rejects_unknown_basis() -> None:
@@ -117,14 +117,13 @@ def test_apply_set_rejects_unknown_aggregate_value() -> None:
         apply_job_edits([row], edits)
 
 
-def test_project_stored_edits_drops_revert_ops() -> None:
+def test_project_stored_edits_drops_null_ops() -> None:
     existing = [StoredEdit(0, "verbatimTraitValue", "9")]
-    batch = [CellEdit(0, "verbatimTraitValue", "revert", None)]
+    batch = [CellEdit(0, "verbatimTraitValue", None)]
     assert project_stored_edits(existing, batch) == []
 
 
-def test_revert_in_batch_not_in_apply() -> None:
-    """Stored edits omit reverted cells; merge only sees remaining rows."""
+def test_no_stored_override_leaves_extraction() -> None:
     row = _row(verbatimTraitValue="12.5")
     merged = apply_job_edits([row], [])
     assert merged[0].verbatimTraitValue == "12.5"

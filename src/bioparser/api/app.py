@@ -1001,7 +1001,6 @@ async def patch_job_ets_edits(
                     CellEdit(
                         observation_index=op.observation_index,
                         column=op.column,
-                        action=op.action,
                         value=op.value,
                     )
                 )

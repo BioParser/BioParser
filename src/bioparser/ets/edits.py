@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final
 
 from bioparser.ets.models import EtsRow
 from bioparser.ets.vocab import match_aggregate, match_basis, match_sex
@@ -65,22 +65,11 @@ def normalize_edit_value(column: str, value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class CellEdit:
+    """One PATCH change. ``value is None`` drops the stored override."""
+
     observation_index: int
     column: str
-    action: Literal["set", "clear", "revert"]
-    value: str | None = None
-
-
-def sanitize_cell_edit(edit: CellEdit) -> CellEdit:
-    """Normalize ``set`` values; other actions pass through unchanged."""
-    if edit.action != "set" or edit.value is None:
-        return edit
-    return CellEdit(
-        edit.observation_index,
-        edit.column,
-        edit.action,
-        normalize_edit_value(edit.column, edit.value),
-    )
+    value: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +77,17 @@ class StoredEdit:
     observation_index: int
     column: str
     value: str
+
+
+def sanitize_cell_edit(edit: CellEdit) -> CellEdit:
+    """Normalize non-null cell text; drop and clear pass through unchanged."""
+    if edit.value is None:
+        return edit
+    return CellEdit(
+        edit.observation_index,
+        edit.column,
+        normalize_edit_value(edit.column, edit.value),
+    )
 
 
 def _named_columns_in_warning(code: str) -> frozenset[str]:
@@ -190,9 +190,25 @@ def _apply_value(row: EtsRow, field: str, raw: str) -> EtsRow:
     return updated
 
 
+def _matches_extraction(field: str, raw: str, extracted: str) -> bool:
+    if field == "aggregateMeasure":
+        aggregate = match_aggregate(raw.strip())
+        if aggregate is not None and extracted == ("TRUE" if aggregate else "FALSE"):
+            return True
+    elif field == "sex":
+        sex = match_sex(raw.strip())
+        if sex is not None and sex == extracted:
+            return True
+    elif field == "basisOfRecord":
+        basis = match_basis(raw.strip())
+        if basis is not None and basis == extracted:
+            return True
+    return raw == extracted
+
+
 def normalize_cell_edit(edit: CellEdit, extractor_rows: list[EtsRow]) -> CellEdit:
     """Drop overrides when the edited value matches extraction."""
-    if edit.action not in ("set", "clear"):
+    if edit.value is None:
         return edit
     field = editable_column(edit.column)
     if field is None:
@@ -201,24 +217,8 @@ def normalize_cell_edit(edit: CellEdit, extractor_rows: list[EtsRow]) -> CellEdi
         return edit
     row = extractor_rows[edit.observation_index]
     extracted = _cell_text(row, field)
-    if edit.action == "set":
-        raw = edit.value or ""
-        if field == "aggregateMeasure":
-            aggregate = match_aggregate(raw.strip())
-            if aggregate is not None and extracted == ("TRUE" if aggregate else "FALSE"):
-                return CellEdit(edit.observation_index, edit.column, "revert", None)
-        elif field == "sex":
-            sex = match_sex(raw.strip())
-            if sex is not None and sex == extracted:
-                return CellEdit(edit.observation_index, edit.column, "revert", None)
-        elif field == "basisOfRecord":
-            basis = match_basis(raw.strip())
-            if basis is not None and basis == extracted:
-                return CellEdit(edit.observation_index, edit.column, "revert", None)
-        elif raw == extracted:
-            return CellEdit(edit.observation_index, edit.column, "revert", None)
-    if edit.action == "clear" and extracted == "":
-        return CellEdit(edit.observation_index, edit.column, "revert", None)
+    if _matches_extraction(field, edit.value, extracted):
+        return CellEdit(edit.observation_index, edit.column, None)
     return edit
 
 
@@ -236,12 +236,10 @@ def project_stored_edits(existing: list[StoredEdit], batch: list[CellEdit]) -> l
             continue
         column = storage_column_name(edit.column)
         key = (edit.observation_index, column)
-        if edit.action == "revert":
+        if edit.value is None:
             by_key.pop(key, None)
-        elif edit.action == "clear":
-            by_key[key] = ""
         else:
-            by_key[key] = edit.value or ""
+            by_key[key] = edit.value
     return [
         StoredEdit(observation_index=index, column=column, value=value)
         for (index, column), value in sorted(by_key.items())

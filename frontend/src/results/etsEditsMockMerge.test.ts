@@ -30,8 +30,8 @@ describe("mock mergeEtsResponse", () => {
       jobId,
       {
         edits: [
-          { observation_index: 0, column: "individualCount", action: "clear" },
-          { observation_index: 0, column: "eventDate", action: "clear" },
+          { observation_index: 0, column: "individualCount", value: "" },
+          { observation_index: 0, column: "eventDate", value: "" },
         ],
       },
       rows,
@@ -56,7 +56,7 @@ describe("mock mergeEtsResponse", () => {
     applyEtsEditPatch(
       jobId,
       {
-        edits: [{ observation_index: 0, column: "aggregateMeasure", action: "set", value: "TRUE" }],
+        edits: [{ observation_index: 0, column: "aggregateMeasure", value: "TRUE" }],
       },
       rows,
     );
@@ -75,21 +75,21 @@ describe("mock mergeEtsResponse", () => {
       applyEtsEditPatch(
         "job-bad-sex",
         {
-          edits: [{ observation_index: 0, column: "sex", action: "set", value: "M" }],
+          edits: [{ observation_index: 0, column: "sex", value: "M" }],
         },
         rows,
       ),
     ).toThrow(MockEtsEditError);
   });
 
-  it("normalizes vocab set to revert when matching extraction", () => {
+  it("normalizes vocab set to null when matching extraction", () => {
     resetEtsEdits();
     const jobId = "job-norm";
     const rows = [sampleRow({ sex: "female" })];
     applyEtsEditPatch(
       jobId,
       {
-        edits: [{ observation_index: 0, column: "sex", action: "set", value: "Female" }],
+        edits: [{ observation_index: 0, column: "sex", value: "Female" }],
       },
       rows,
     );
@@ -102,14 +102,14 @@ describe("mock mergeEtsResponse", () => {
     expect(parseWarnings(merged.rows[0]?.warnings ?? "")).not.toContain("hand_edited:sex");
   });
 
-  it("normalizes clear to revert when extraction is already empty", () => {
+  it("normalizes empty clear to null when extraction is already empty", () => {
     resetEtsEdits();
     const jobId = "job-clear";
     const rows = [sampleRow({ eventDate: null })];
     applyEtsEditPatch(
       jobId,
       {
-        edits: [{ observation_index: 0, column: "eventDate", action: "clear" }],
+        edits: [{ observation_index: 0, column: "eventDate", value: "" }],
       },
       rows,
     );
@@ -121,7 +121,7 @@ describe("mock mergeEtsResponse", () => {
     expect(parseWarnings(merged.rows[0]?.warnings ?? "")).not.toContain("hand_edited:eventDate");
   });
 
-  it("normalizes basisOfRecord set to revert when matching extraction", () => {
+  it("normalizes basisOfRecord to null when matching extraction", () => {
     resetEtsEdits();
     const jobId = "job-basis";
     const rows = [sampleRow({ basisOfRecord: "literatureData" })];
@@ -132,7 +132,6 @@ describe("mock mergeEtsResponse", () => {
           {
             observation_index: 0,
             column: "basisOfRecord",
-            action: "set",
             value: "LITERATUREDATA",
           },
         ],
@@ -157,7 +156,7 @@ describe("mock mergeEtsResponse", () => {
     applyEtsEditPatch(
       jobId,
       {
-        edits: [{ observation_index: 0, column: "taxonClass", action: "set", value: "Aves" }],
+        edits: [{ observation_index: 0, column: "taxonClass", value: "Aves" }],
       },
       rows,
     );
@@ -176,9 +175,7 @@ describe("mock mergeEtsResponse", () => {
       applyEtsEditPatch(
         "job-bad",
         {
-          edits: [
-            { observation_index: 0, column: "aggregateMeasure", action: "set", value: "Yes" },
-          ],
+          edits: [{ observation_index: 0, column: "aggregateMeasure", value: "Yes" }],
         },
         rows,
       ),

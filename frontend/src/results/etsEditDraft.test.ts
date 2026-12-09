@@ -42,7 +42,6 @@ describe("buildEtsEditOps", () => {
       {
         observation_index: 0,
         column: "aggregateMeasure",
-        action: "set",
         value: "TRUE",
       },
     ]);
@@ -58,13 +57,12 @@ describe("buildEtsEditOps", () => {
       {
         observation_index: 0,
         column: "verbatimTraitValue",
-        action: "set",
         value: "9",
       },
     ]);
   });
 
-  it("emits revert when the curator reverts a column", () => {
+  it("emits null when the curator reverts a column", () => {
     const draft = {
       ...emptyDraft(),
       reverted: new Set<EtsColumn>(["verbatimTraitValue"]),
@@ -75,12 +73,12 @@ describe("buildEtsEditOps", () => {
       {
         observation_index: 0,
         column: "verbatimTraitValue",
-        action: "revert",
+        value: null,
       },
     ]);
   });
 
-  it("emits revert when the draft matches extraction", () => {
+  it("emits null when the draft matches extraction", () => {
     const draft = {
       ...emptyDraft(),
       values: { verbatimTraitValue: "12" },
@@ -90,7 +88,7 @@ describe("buildEtsEditOps", () => {
       {
         observation_index: 0,
         column: "verbatimTraitValue",
-        action: "revert",
+        value: null,
       },
     ]);
   });
@@ -127,7 +125,7 @@ describe("buildEtsEditOps", () => {
       {
         observation_index: 0,
         column: "eventDate",
-        action: "clear",
+        value: "",
       },
     ]);
   });
@@ -142,7 +140,7 @@ describe("buildEtsEditOps", () => {
       {
         observation_index: 0,
         column: "verbatimTraitValue",
-        action: "clear",
+        value: "",
       },
     ]);
   });
@@ -197,7 +195,6 @@ describe("visibleEditColumns", () => {
       {
         observation_index: 0,
         column: "eventDate",
-        action: "set",
         value: "2020",
       },
     ]);

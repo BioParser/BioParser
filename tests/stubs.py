@@ -703,12 +703,10 @@ class StubJobs:
         for edit in edits:
             column = storage_column_name(edit.column)
             key = (job_key, edit.observation_index, column)
-            if edit.action == "revert":
+            if edit.value is None:
                 self.ets_edits.pop(key, None)
-            elif edit.action == "clear":
-                self.ets_edits[key] = ""
             else:
-                self.ets_edits[key] = edit.value or ""
+                self.ets_edits[key] = edit.value
 
 
 def bind_jobs(monkeypatch: Any) -> None:
