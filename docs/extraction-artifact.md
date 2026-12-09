@@ -5,7 +5,7 @@ The extraction artifact is the file an extractor writes for one parsed paper. It
 ## Principles
 
 - The artifact stores what the paper said. A field is the printed text, or a value read from printed text.
-- Every text is grounded. A citation always has a range in the parsed text, so any field can be traced to its source.
+- Observation text is grounded. A citation on an observation always has a range in the parsed text, so the field can be traced to its source. `bibliographicCitation` is the exception, documented below.
 - The artifact checks shape only. It does not decide whether a measurement is good enough to show. An unresolved name or a unit that cannot be converted is still stored, because it is grounded. The adapter decides what happens to it.
 - The artifact does not contain ETS columns that the adapter derives. It does not store the standardized value, the taxon id, or the trait id.
 - The artifact is independent of the ETS version. The adapter maps artifact fields to the columns of the version it targets.
@@ -19,6 +19,7 @@ One observation is one measurement, which becomes one ETS row. The artifact reco
   "schema_version": "2",
   "extractor": "default",
   "extractor_version": "2",
+  "bibliographicCitation": null,
   "observations": [
     {
       "traitCode": {
@@ -50,7 +51,9 @@ One observation is one measurement, which becomes one ETS row. The artifact reco
 }
 ```
 
-Every other field is optional and is `null` when the observation has no value for it. The example omits them.
+Every other observation field is optional and is `null` when the observation has no value for it. The example omits them.
+
+`bibliographicCitation` is the bibliographic reference for the source article, stored once on the artifact beside the observations. It is a plain string, not a citation object, and it is not grounded to a range in the parsed text. Null when the extractor does not set it. A stored file may omit the key; the schema treats a missing key as null.
 
 ## Field shapes
 
@@ -214,14 +217,15 @@ The worker validates every artifact before it stores one, whichever extractor pr
 
 1. The artifact matches the schema.
 2. It names the extractor and version the job runs.
-3. Every range is exactly the slice it names. The block must exist, the ranges of one citation must be in reading order, and `text` must be the joined slices.
+3. Every observation range is exactly the slice it names. The block must exist, the ranges of one citation must be in reading order, and `text` must be the joined slices. `bibliographicCitation` has no range, so this check skips it.
 
 The schema does not open the parsed text, so check 3 is done by the worker.
 
 ## Writing an extractor
 
 - Return the whole artifact. An extractor returns an `ExtractionArtifact` the way a parser returns a `ParserArtifact`.
-- Ground every field. A field you cannot locate is not stored. If the field is required, drop the observation.
+- Ground every observation field. A field you cannot locate is not stored. If the field is required, drop the observation.
+- You may set `bibliographicCitation` to an article citation you already have. Leave it null when you have none. Do not add an evidence range for it.
 - Keep failed attempts out of the artifact. What the model tried and could not ground belongs in the extractor's logs.
 - Keep the number and the unit as the paper printed them. `traitValue`, when stored, is a cleaned reading of the printed number. `traitUnit`, when stored, is a cleaned reading of the printed unit, such as `kg` for `kilograms`.
 - `statisticalMethod` is the phrase the paper printed. When the paper gives none, leave it empty. The minimum, the maximum, and the dispersion are the printed numbers, read with `verbatimTraitUnit`.

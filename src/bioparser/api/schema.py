@@ -149,7 +149,12 @@ class EtsRowsResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    bibliographicCitation: str = Field(min_length=1)
+    bibliographicCitation: str | None = Field(
+        description=(
+            "Article citation from the extraction artifact, or null when the "
+            "extractor did not set one. The string is not grounded."
+        )
+    )
     author: str = Field(min_length=1)
     rows: list[EtsRow]
 

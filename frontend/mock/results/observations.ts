@@ -468,7 +468,7 @@ export function etsRows(observations: Observation[], checksum: string): Schemas[
     // No traitID / traitName / traitValue: that standardization layer is not supported yet.
     rows.push(row);
   }
-  return { bibliographicCitation: checksum, author: "BioParser", rows };
+  return { bibliographicCitation: null, author: "BioParser", rows };
 }
 
 export function buildExtraction(observations: Observation[]): Schemas["ExtractionArtifact"] {

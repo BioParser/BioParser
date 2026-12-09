@@ -701,8 +701,11 @@ export interface components {
          * @description The ETS dataset metadata and rows for one done job, in observation order.
          */
         EtsRowsResponse: {
-            /** Bibliographiccitation */
-            bibliographicCitation: string;
+            /**
+             * Bibliographiccitation
+             * @description Article citation from the extraction artifact, or null when the extractor did not set one. The string is not grounded.
+             */
+            bibliographicCitation: string | null;
             /** Author */
             author: string;
             /** Rows */
@@ -711,6 +714,10 @@ export interface components {
         /**
          * ExtractionArtifact
          * @description Versioned extraction result stored for a job.
+         *
+         *     bibliographicCitation is the one field without evidence. An extractor that
+         *     already has an article citation may store that string here. It stays null
+         *     otherwise. Observation fields stay grounded.
          */
         ExtractionArtifact: {
             /**
@@ -723,6 +730,11 @@ export interface components {
             extractor: string;
             /** Extractor Version */
             extractor_version: string;
+            /**
+             * Bibliographiccitation
+             * @description Article citation supplied by the extractor, or null. Not grounded: the text has no evidence range in the parsed paper.
+             */
+            bibliographicCitation?: string | null;
             /** Observations */
             observations?: components["schemas"]["Observation"][];
         };

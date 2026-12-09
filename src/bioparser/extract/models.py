@@ -1,6 +1,6 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 EXTRACTION_ARTIFACT_SCHEMA_VERSION: Literal["2"] = "2"
 
@@ -187,11 +187,30 @@ class Observation(BaseModel):
 
 
 class ExtractionArtifact(BaseModel):
-    """Versioned extraction result stored for a job."""
+    """Versioned extraction result stored for a job.
+
+    bibliographicCitation is the one field without evidence. An extractor that
+    already has an article citation may store that string here. It stays null
+    otherwise. Observation fields stay grounded.
+    """
 
     model_config = _CONFIG
 
     schema_version: Literal["2"] = EXTRACTION_ARTIFACT_SCHEMA_VERSION
     extractor: str = Field(min_length=1)
     extractor_version: str = Field(min_length=1)
+    bibliographicCitation: str | None = Field(
+        default=None,
+        description=(
+            "Article citation supplied by the extractor, or null. "
+            "Not grounded: the text has no evidence range in the parsed paper."
+        ),
+    )
     observations: list[Observation] = Field(default_factory=list)
+
+    @field_validator("bibliographicCitation", mode="before")
+    @classmethod
+    def _blank_citation_is_null(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value

@@ -42,11 +42,14 @@ def _observation(**changes: object) -> Observation:
     return observation.model_copy(update=changes)
 
 
-def _artifact(*observations: Observation) -> ExtractionArtifact:
+def _artifact(
+    *observations: Observation, bibliographic_citation: str | None = None
+) -> ExtractionArtifact:
     return ExtractionArtifact(
         extractor="default",
         extractor_version="1",
         observations=list(observations),
+        bibliographicCitation=bibliographic_citation,
     )
 
 
@@ -67,10 +70,10 @@ def _row(**changes: object) -> CanonicalEtsRow:
 
 def test_a_located_observation_becomes_one_ets_row() -> None:
     observation = _observation()
-    artifact = _artifact(observation)
+    artifact = _artifact(observation, bibliographic_citation=_DOCUMENT_ID)
     before = artifact.model_dump()
 
-    result = to_ets_dataset(artifact, bibliographic_citation=_DOCUMENT_ID)
+    result = to_ets_dataset(artifact)
 
     assert artifact.model_dump() == before
     assert result.bibliographicCitation == _DOCUMENT_ID
@@ -337,9 +340,11 @@ def test_a_zero_padded_number_keeps_its_spelling() -> None:
 
 
 def test_an_empty_observation_list_returns_no_rows() -> None:
-    result = to_ets_dataset(_artifact(), bibliographic_citation=_DOCUMENT_ID)
+    result = to_ets_dataset(_artifact())
 
     assert result.rows == []
+    assert result.bibliographicCitation is None
+    assert result.author == DEFAULT_DATASET_AUTHOR
 
 
 def test_a_unit_that_does_not_match_the_trait_is_still_a_row() -> None:
@@ -348,7 +353,7 @@ def test_a_unit_that_does_not_match_the_trait_is_still_a_row() -> None:
     before = odd.model_dump()
 
     verdict = assess(odd)
-    result = to_ets_dataset(_artifact(odd, _observation()), bibliographic_citation=_DOCUMENT_ID)
+    result = to_ets_dataset(_artifact(odd, _observation()))
 
     assert odd.model_dump() == before
     assert isinstance(verdict, Assessment)
@@ -388,7 +393,7 @@ def test_an_unknown_trait_is_still_a_row() -> None:
     observation = _observation(traitCode=_read("wing_length", "wing", start=10))
 
     verdict = assess(observation)
-    result = to_ets_dataset(_artifact(observation), bibliographic_citation=_DOCUMENT_ID)
+    result = to_ets_dataset(_artifact(observation))
 
     assert isinstance(verdict, Assessment)
     assert result.rows[0].verbatimTraitName == "body mass"
@@ -451,9 +456,7 @@ def test_a_negative_age_is_parsed_and_reversed_bounds_are_kept() -> None:
     )
 
     verdict = assess(observation)
-    result = to_ets_dataset(
-        _artifact(observation, _observation()), bibliographic_citation=_DOCUMENT_ID
-    )
+    result = to_ets_dataset(_artifact(observation, _observation()))
 
     assert isinstance(verdict, Assessment)
     assert verdict.age == "-1"
@@ -604,13 +607,16 @@ def test_an_empty_maximum_stays_empty() -> None:
     assert row.warnings == "not_verified:taxonRank"
 
 
-def test_an_empty_bibliographic_citation_or_author_is_rejected() -> None:
-    with pytest.raises(ValueError, match="bibliographicCitation is empty"):
-        to_ets_dataset(_artifact(_observation()), bibliographic_citation="")
-    with pytest.raises(ValueError, match="bibliographicCitation is empty"):
-        to_ets_dataset(_artifact(_observation()), bibliographic_citation="   ")
+def test_a_missing_bibliographic_citation_is_null_and_a_blank_author_is_rejected() -> None:
+    assert to_ets_dataset(_artifact(_observation())).bibliographicCitation is None
+    assert (
+        to_ets_dataset(
+            _artifact(_observation(), bibliographic_citation="   ")
+        ).bibliographicCitation
+        is None
+    )
     with pytest.raises(ValueError, match="author is empty"):
-        to_ets_dataset(_artifact(_observation()), bibliographic_citation=_DOCUMENT_ID, author=" ")
+        to_ets_dataset(_artifact(_observation()), author=" ")
 
 
 def test_cited_source_sets_row_references_while_original_study_stays_empty() -> None:
@@ -624,8 +630,12 @@ def test_cited_source_sets_row_references_while_original_study_stays_empty() -> 
     )
 
     result = to_ets_dataset(
-        _artifact(original, cited_from_paper, corrected),
-        bibliographic_citation="Doe, J. (2024) 'Boreal mammals', J. Zool., 12(3), pp. 10-20.",
+        _artifact(
+            original,
+            cited_from_paper,
+            corrected,
+            bibliographic_citation="Doe, J. (2024) 'Boreal mammals', J. Zool., 12(3), pp. 10-20.",
+        ),
         author="BioParser",
     )
 

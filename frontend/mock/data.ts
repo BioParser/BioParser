@@ -48,7 +48,7 @@ export const emptyExtraction: Schemas["ExtractionArtifact"] = {
   observations: [],
 };
 export const emptyEts: Schemas["EtsRowsResponse"] = {
-  bibliographicCitation: checksum,
+  bibliographicCitation: null,
   author: "BioParser",
   rows: [],
 };

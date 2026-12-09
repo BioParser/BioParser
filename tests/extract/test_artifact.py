@@ -202,6 +202,33 @@ def test_a_range_without_a_central_value_is_kept() -> None:
     assert observation.measurementValueMax.text == "15"
 
 
+def test_a_stored_artifact_without_a_citation_loads_as_null() -> None:
+    artifact = ExtractionArtifact.model_validate(
+        {
+            "schema_version": "2",
+            "extractor": "default",
+            "extractor_version": "1",
+            "observations": [],
+        }
+    )
+
+    assert artifact.bibliographicCitation is None
+
+
+def test_a_blank_bibliographic_citation_is_stored_as_null() -> None:
+    blank = ExtractionArtifact(
+        extractor="default", extractor_version="1", bibliographicCitation="   "
+    )
+    kept = ExtractionArtifact(
+        extractor="default",
+        extractor_version="1",
+        bibliographicCitation="Smith, J. (2020). Mice.",
+    )
+
+    assert blank.bibliographicCitation is None
+    assert kept.bibliographicCitation == "Smith, J. (2020). Mice."
+
+
 def test_an_observation_needs_a_value_or_a_range() -> None:
     data = _observation().model_dump()
     del data["verbatimTraitValue"]

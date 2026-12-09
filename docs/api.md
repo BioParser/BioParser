@@ -393,8 +393,8 @@ Poll a job.
   rule. A cancelled job has no error and no ETS rows. See
   [`POST /api/jobs/{job_id}/cancel`](#post-apijobsjob_idcancel).
 - The ETS rows of a `done` job are `GET /api/jobs/{job_id}/ets`, in observation
-  order, alongside the dataset's `bibliographicCitation` (the paper reference, or
-  `document_checksum` until bibliographic metadata is available) and `author` (defaulting
+  order, alongside the dataset's `bibliographicCitation` (the article citation from the
+  extraction artifact, or null when the extractor did not set one) and `author` (defaulting
   to `BioParser`). Each row's `references` is the source the paper cites for that value,
   or `null` when the paper produced the measurement itself.
 - `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`,
@@ -535,7 +535,7 @@ curator edits applied. Returned with `Cache-Control: no-store`.
 
 ```json
 {
-  "bibliographicCitation": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "bibliographicCitation": null,
   "author": "BioParser",
   "rows": []
 }
