@@ -1,6 +1,11 @@
 # MinerU image dependencies
 
-The `cpu` and `gpu` targets in [`mineru.Dockerfile`](../mineru.Dockerfile) install Python packages from committed lockfiles in this directory. Each target has its own resolution graph (`mineru` vs `mineru[full]`).
+The `cpu` and `gpu` targets in [`mineru.Dockerfile`](../mineru.Dockerfile) install Python packages from committed lockfiles in this directory (Linux resolution only at `uv sync` time). Each target has its own resolution graph (`mineru` vs `mineru[full]`). | Lock project | Solved environments | Notes |
+| --- | --- | --- |
+| [`cpu/`](cpu/) | Linux, Windows x86-64 | Docker CPU image and Windows-native `mineru-api` |
+| [`gpu/`](gpu/) | Linux only | Docker GPU image (vLLM). Windows `mineru[full]` / lmdeploy is not combined in this lock; use Docker or WSL for GPU. |
+
+Windows on ARM is out of scope.
 
 | Directory | Docker stage | Root dependencies |
 | --- | --- | --- |

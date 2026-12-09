@@ -13,6 +13,13 @@ dependencies = [
     "opentelemetry-api>=1.46.1",
 ]
 
+[tool.uv]
+# Linux only: Docker GPU image (vLLM / CUDA 13). Windows mineru[full] (lmdeploy) does not resolve
+# in the same lock from PyPI (lmdeploy pulls nvidia-nccl-cu12 without a win_amd64 wheel).
+environments = [
+    "sys_platform == 'linux'",
+]
+
 [build-system]
 requires = ["uv_build>=0.12.3,<0.14.0"]
 build-backend = "uv_build"

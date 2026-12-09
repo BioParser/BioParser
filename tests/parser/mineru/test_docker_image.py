@@ -31,12 +31,21 @@ def _lock_dependencies(target: str) -> list[str]:
     return list(data["project"]["dependencies"])
 
 
-def _locked_opentelemetry_api_version(target: str) -> str:
+def _lock_environments(target: str) -> list[str]:
+    data = tomllib.loads((_MINERU_LOCKS / target / "pyproject.toml").read_text(encoding="utf-8"))
+    return list(data.get("tool", {}).get("uv", {}).get("environments", []))
+
+
+def _locked_package_version(target: str, name: str) -> str:
     lock = tomllib.loads((_MINERU_LOCKS / target / "uv.lock").read_text(encoding="utf-8"))
     for package in lock["package"]:
-        if package["name"] == "opentelemetry-api":
+        if package["name"] == name:
             return str(package["version"])
-    raise AssertionError(f"opentelemetry-api missing from docker/mineru/{target}/uv.lock")
+    raise AssertionError(f"{name} missing from docker/mineru/{target}/uv.lock")
+
+
+def _locked_opentelemetry_api_version(target: str) -> str:
+    return _locked_package_version(target, "opentelemetry-api")
 
 
 def test_mineru_image_pins_the_schema_version() -> None:
@@ -58,6 +67,19 @@ def test_mineru_image_skips_opentelemetry_api_1_46_0_for_fastapi_telemetry() -> 
     for target in ("cpu", "gpu"):
         assert _OTEL_FLOOR in _lock_dependencies(target)
         assert _locked_opentelemetry_api_version(target) != "1.46.0"
+
+
+def test_mineru_lock_projects_scope_supported_platforms() -> None:
+    assert _lock_environments("cpu") == [
+        "sys_platform == 'linux'",
+        "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    ]
+    assert _lock_environments("gpu") == ["sys_platform == 'linux'"]
+
+
+def test_gpu_lock_keeps_documented_vllm_for_linux() -> None:
+    major, minor, *_ = (int(part) for part in _locked_package_version("gpu", "vllm").split("."))
+    assert (major, minor) >= (0, 30)
 
 
 def test_mineru_dockerfile_syncs_locked_dependencies_for_each_target() -> None:
