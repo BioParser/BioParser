@@ -45,7 +45,7 @@ FROM build AS cpu-build
 COPY docker/mineru/cpu/pyproject.toml docker/mineru/cpu/uv.lock /tmp/mineru-deps/
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && UV_PROJECT_ENVIRONMENT=/opt/mineru uv sync --locked --no-install-project --directory /tmp/mineru-deps
+    && UV_PROJECT_ENVIRONMENT=/opt/mineru uv sync --locked --directory /tmp/mineru-deps
 
 # g=u gives OpenShift's random UID (group 0) the owner's access.
 RUN /opt/mineru/bin/mineru-models-download --tier basic --small-backend onnx -s huggingface \
@@ -70,7 +70,7 @@ FROM build AS gpu-build
 COPY docker/mineru/gpu/pyproject.toml docker/mineru/gpu/uv.lock /tmp/mineru-deps/
 RUN --mount=type=cache,id=uv-mineru,target=/root/.cache/uv,sharing=locked \
     uv venv /opt/mineru \
-    && UV_PROJECT_ENVIRONMENT=/opt/mineru uv sync --locked --no-install-project --directory /tmp/mineru-deps
+    && UV_PROJECT_ENVIRONMENT=/opt/mineru uv sync --locked --directory /tmp/mineru-deps
 
 # Fail the build if torch is not a CUDA build or vLLM does not import.
 RUN /opt/mineru/bin/python -c "import torch, vllm; assert torch.version.cuda, torch.__version__"

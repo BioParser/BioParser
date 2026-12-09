@@ -234,7 +234,7 @@ wheels = [
 [[package]]
 name = "bioparser-mineru-gpu-image"
 version = "0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
     { name = "docvortex" },
     { name = "mineru", extra = ["full"] },

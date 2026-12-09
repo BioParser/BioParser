@@ -31,9 +31,15 @@ def _lock_dependencies(target: str) -> list[str]:
     return list(data["project"]["dependencies"])
 
 
-def _lock_environments(target: str) -> list[str]:
+def _lock_tool_uv(target: str) -> dict[str, object]:
     data = tomllib.loads((_MINERU_LOCKS / target / "pyproject.toml").read_text(encoding="utf-8"))
-    return list(data.get("tool", {}).get("uv", {}).get("environments", []))
+    tool_uv = data.get("tool", {}).get("uv", {})
+    return dict(tool_uv) if isinstance(tool_uv, dict) else {}
+
+
+def _lock_environments(target: str) -> list[str]:
+    environments = _lock_tool_uv(target).get("environments", [])
+    return list(environments) if isinstance(environments, list) else []
 
 
 def _locked_package_version(target: str, name: str) -> str:
@@ -69,6 +75,11 @@ def test_mineru_image_skips_opentelemetry_api_1_46_0_for_fastapi_telemetry() -> 
         assert _locked_opentelemetry_api_version(target) != "1.46.0"
 
 
+def test_mineru_lock_projects_are_virtual_not_packages() -> None:
+    for target in ("cpu", "gpu"):
+        assert _lock_tool_uv(target).get("package") is False
+
+
 def test_mineru_lock_projects_scope_supported_platforms() -> None:
     assert _lock_environments("cpu") == [
         "sys_platform == 'linux'",
@@ -84,7 +95,7 @@ def test_gpu_lock_keeps_documented_vllm_for_linux() -> None:
 
 def test_mineru_dockerfile_syncs_locked_dependencies_for_each_target() -> None:
     text = _DOCKERFILE.read_text(encoding="utf-8")
-    assert text.count("uv sync --locked --no-install-project --directory /tmp/mineru-deps") == 2
+    assert text.count("uv sync --locked --directory /tmp/mineru-deps") == 2
     assert 'uv pip install --python /opt/mineru/bin/python "mineru' not in text
 
 

@@ -12,7 +12,7 @@ Windows on ARM is out of scope.
 | [`cpu/`](cpu/) | `cpu-build` | `mineru==…`, `docvortex==…`, `opentelemetry-api>=1.46.1` |
 | [`gpu/`](gpu/) | `gpu-build` | `mineru[full]==…`, same docvortex and OTEL floor |
 
-`mineru` and `docvortex` versions must stay aligned with `MINERU_VERSION` and `DOCVORTEX_VERSION` in [`schema.py`](../../src/bioparser/parser/backend/mineru/schema.py). [`tests/parser/mineru/test_docker_image.py`](../../tests/parser/mineru/test_docker_image.py) checks those pins and runs `uv lock --check` on each lock project.
+`mineru` and `docvortex` versions must stay aligned with `MINERU_VERSION` and `DOCVORTEX_VERSION` in [`schema.py`](../../src/bioparser/parser/backend/mineru/schema.py). Each lock project sets `[tool.uv] package = false` (dependency-only, no `[build-system]`). [`tests/parser/mineru/test_docker_image.py`](../../tests/parser/mineru/test_docker_image.py) checks those pins and runs `uv lock --check` on each lock project.
 
 ## Regenerate locks
 
