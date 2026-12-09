@@ -23,6 +23,7 @@ from bioparser.db import job_ets_edits as job_ets_edit_queries
 from bioparser.db import jobs as job_queries
 from bioparser.db.documents import DocumentRecord
 from bioparser.db.engine import DatabaseError
+from bioparser.ets.edits import CellEdit, StoredEdit
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME
 from bioparser.hashing import Sha256Hex, is_sha256_hex, sha256_bytes
@@ -78,7 +79,11 @@ from .errors import (
     error_response,
     http_error,
 )
-from .ets_edits_apply import prepare_patch_ets_edits
+from .ets_edits_apply import (
+    InvalidEtsEdit,
+    prepare_patch_ets_edits,
+    raise_http_for_invalid_ets_edit,
+)
 from .extraction_artifact import (
     ExtractionArtifactLoadError,
     InvalidExtractionArtifact,
@@ -917,23 +922,19 @@ async def job_ets(
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
     response.headers["Cache-Control"] = "no-store"
-    try:
-        async with database.transaction() as connection:
-            edits = (
-                [] if source else await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
+    if source:
+        edits: list[StoredEdit] = []
+    else:
+        try:
+            async with database.transaction() as connection:
+                edits = await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
+        except DatabaseError as exc:
+            LOGGER.warning(
+                "job ets edits query failed",
+                extra={"job_id": str(parsed_job_id), **error_fields(exc)},
             )
-    except DatabaseError as exc:
-        LOGGER.warning(
-            "job ets edits query failed",
-            extra={"job_id": str(parsed_job_id), **error_fields(exc)},
-        )
-        raise http_error(503, DATABASE_UNAVAILABLE) from exc
+            raise http_error(503, DATABASE_UNAVAILABLE) from exc
     return await job_ets_rows(request, state, edits)
-
-
-def _ets_edit_invalid(message: str) -> HTTPException:
-    detail = INVALID_ETS_EDIT.model_copy(update={"message": message})
-    return http_error(422, detail)
 
 
 @app.patch(
@@ -958,7 +959,14 @@ async def patch_job_ets_edits(
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
     storage = cast(ArtifactStorage, request.app.state.artifact_storage)
-    patch_ops = [(op.observation_index, op.column, op.value) for op in body.edits]
+    patch_edits = [
+        CellEdit(
+            observation_index=op.observation_index,
+            column=op.column,
+            value=op.value,
+        )
+        for op in body.edits
+    ]
 
     try:
         loaded = await load_job_extraction_ets_for_done_job(
@@ -966,12 +974,7 @@ async def patch_job_ets_edits(
         )
         async with database.transaction() as connection:
             existing = await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
-            batch = await asyncio.to_thread(
-                prepare_patch_ets_edits,
-                loaded,
-                patch_ops,
-                existing,
-            )
+            batch = await prepare_patch_ets_edits(loaded, patch_edits, existing)
             await job_ets_edit_queries.apply_edits(connection, parsed_job_id, batch)
     except (ExtractionArtifactLoadError, InvalidExtractionArtifact) as exc:
         raise_http_for_extraction_artifact_error(exc)
@@ -981,8 +984,8 @@ async def patch_job_ets_edits(
             extra={"job_id": str(parsed_job_id), **error_fields(exc)},
         )
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
-    except ValueError as exc:
-        raise _ets_edit_invalid(str(exc)) from exc
+    except InvalidEtsEdit as exc:
+        raise_http_for_invalid_ets_edit(exc)
 
     return PatchJobEtsEditsResponse(applied=len(batch))
 
