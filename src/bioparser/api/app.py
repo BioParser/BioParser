@@ -23,7 +23,7 @@ from bioparser.db import job_ets_edits as job_ets_edit_queries
 from bioparser.db import jobs as job_queries
 from bioparser.db.documents import DocumentRecord
 from bioparser.db.engine import DatabaseError
-from bioparser.ets.adapter import to_ets
+from bioparser.ets.adapter import to_ets_rows
 from bioparser.ets.edits import (
     CellEdit,
     StoredEdit,
@@ -939,7 +939,6 @@ def _ets_edit_invalid(message: str) -> HTTPException:
 
 def _validate_ets_edit_batch(
     payload: bytes,
-    bibliographic_citation: str,
     existing: list[StoredEdit],
     batch: list[CellEdit],
     row_count: int,
@@ -950,8 +949,8 @@ def _validate_ets_edit_batch(
             raise ValueError(error)
     projected = project_stored_edits(existing, batch)
     artifact = ExtractionArtifact.model_validate_json(payload)
-    result = to_ets(artifact, bibliographic_citation=bibliographic_citation)
-    apply_job_edits(result.rows, projected)
+    ets_rows = to_ets_rows(artifact)
+    apply_job_edits(ets_rows, projected)
 
 
 @app.patch(
@@ -994,10 +993,7 @@ async def patch_job_ets_edits(
         )
         raise http_error(503, STORAGE_UNAVAILABLE) from exc
 
-    extractor = to_ets(
-        ExtractionArtifact.model_validate_json(payload),
-        bibliographic_citation=state.document_checksum,
-    ).rows
+    extractor = to_ets_rows(ExtractionArtifact.model_validate_json(payload))
     try:
         batch = normalize_cell_edits(
             [
@@ -1023,7 +1019,6 @@ async def patch_job_ets_edits(
             await asyncio.to_thread(
                 _validate_ets_edit_batch,
                 payload,
-                state.document_checksum,
                 existing,
                 batch,
                 row_count,

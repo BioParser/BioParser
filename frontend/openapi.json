@@ -3322,8 +3322,14 @@
             "title": "Traitname"
           },
           "verbatimTraitName": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Verbatimtraitname"
           },
           "scientificName": {
@@ -3340,8 +3346,7 @@
           "verbatimScientificName": {
             "anyOf": [
               {
-                "type": "string",
-                "minLength": 1
+                "type": "string"
               },
               {
                 "type": "null"
@@ -3613,7 +3618,11 @@
           "aggregateMeasure": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string",
+                "enum": [
+                  "TRUE",
+                  "FALSE"
+                ]
               },
               {
                 "type": "null"
@@ -3688,7 +3697,14 @@
             "title": "Measurementaccuracy"
           },
           "measurementID": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Measurementid"
           },
           "occurrenceID": {
@@ -3703,14 +3719,20 @@
             "title": "Occurrenceid"
           },
           "warnings": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Warnings"
           },
           "references": {
             "anyOf": [
               {
-                "type": "string",
-                "minLength": 1
+                "type": "string"
               },
               {
                 "type": "null"
@@ -3908,13 +3930,8 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "verbatimTraitName",
-          "measurementID",
-          "warnings"
-        ],
         "title": "EtsRow",
-        "description": "ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns.\n\nThe order follows the stored observation. Columns the artifact does not\nstore sit beside the field they belong with."
+        "description": "ETS row after mapping and curator cell overrides.\n\nETS v0.10 core, taxon, measurement-or-fact, and occurrence columns. The order\nfollows the stored observation. Columns the artifact does not store sit beside the\nfield they belong with. Columns are optional strings unless ETS names a closed\nvocabulary; curator edits and API responses use this shape with no cross-field rules."
       },
       "EtsRowsResponse": {
         "properties": {

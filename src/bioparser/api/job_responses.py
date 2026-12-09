@@ -7,8 +7,9 @@ from typing import Any, NoReturn, cast
 from fastapi import Request
 from pydantic import ValidationError
 
-from bioparser.ets.adapter import to_ets
+from bioparser.ets.adapter import to_ets_dataset
 from bioparser.ets.edits import StoredEdit, apply_job_edits
+from bioparser.ets.models import ets_row_from_canonical
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.jobs import JobState, SafeError
 from bioparser.jobs.state import CancelledStage, FailedStage
@@ -160,8 +161,9 @@ def _ets_rows(
     """Map one stored artifact into the public ETS body."""
     try:
         artifact = ExtractionArtifact.model_validate_json(payload)
-        result = to_ets(artifact, bibliographic_citation=bibliographic_citation)
-        rows = apply_job_edits(result.rows, edits)
+        result = to_ets_dataset(artifact, bibliographic_citation=bibliographic_citation)
+        ets_rows = [ets_row_from_canonical(row) for row in result.rows]
+        rows = apply_job_edits(ets_rows, edits)
     except ValueError as exc:
         _raise_invalid(exc, job_id)
     return EtsRowsResponse(

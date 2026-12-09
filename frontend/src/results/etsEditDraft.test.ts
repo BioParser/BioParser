@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EtsRow } from "../api/client";
-import { wireCellText } from "./editVocab";
+import { etsCellText } from "./editVocab";
 import {
   buildEtsEditOps,
   draftFromRow,
@@ -224,7 +224,7 @@ describe("visibleEditColumns", () => {
 });
 
 describe("draftFromRow", () => {
-  it("stores aggregateMeasure as TRUE/FALSE wire values", () => {
+  it("stores aggregateMeasure as TRUE/FALSE EtsRow values", () => {
     const row: EtsRow = {
       verbatimTraitName: "body mass",
       measurementID: "1",
@@ -233,7 +233,7 @@ describe("draftFromRow", () => {
     };
     const draft = draftFromRow(row, [{ column: "aggregateMeasure" }]);
     expect(draft.values.aggregateMeasure).toBe("TRUE");
-    expect(wireCellText(row, "aggregateMeasure")).toBe("TRUE");
+    expect(etsCellText(row, "aggregateMeasure")).toBe("TRUE");
   });
 
   it("seeds only non-empty fields", () => {

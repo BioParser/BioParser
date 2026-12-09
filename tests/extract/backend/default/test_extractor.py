@@ -9,7 +9,7 @@ from typing import cast
 import pytest
 from stubs import StubVLLMService
 
-from bioparser.ets.adapter import to_ets
+from bioparser.ets.adapter import to_ets_dataset
 from bioparser.extract.backend.default.config import DefaultExtractorConfig
 from bioparser.extract.backend.default.extractor import DefaultExtractor
 from bioparser.extract.citations import reject_mismatched_ranges
@@ -185,7 +185,7 @@ def test_cpu_fast_path_uses_greedy_prefix_and_grounds_table_and_text_to_ets() ->
     assert isinstance(text_obs.references, Citation)
     assert text_obs.references.text == "Jones, 2020"
 
-    ets = to_ets(extracted, bibliographic_citation="Smith, 2026")
+    ets = to_ets_dataset(extracted, bibliographic_citation="Smith, 2026")
     assert ets.bibliographicCitation == "Smith, 2026"
     assert len(ets.rows) == 2
     assert ets.rows[0].verbatimScientificName == "Mus musculus"

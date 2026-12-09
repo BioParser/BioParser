@@ -68,7 +68,7 @@ describe("mock mergeEtsResponse", () => {
     expect(merged.rows[0]?.aggregateMeasure).toBe(true);
   });
 
-  it("rejects invalid sex wire values", () => {
+  it("rejects invalid sex values", () => {
     resetEtsEdits();
     const rows = [sampleRow({ sex: null })];
     expect(() =>
@@ -169,7 +169,7 @@ describe("mock mergeEtsResponse", () => {
     expect(merged.rows[0]?.class).toBe("Aves");
   });
 
-  it("rejects invalid aggregateMeasure wire values", () => {
+  it("rejects invalid aggregateMeasure values", () => {
     resetEtsEdits();
     const rows = [sampleRow({ aggregateMeasure: false })];
     expect(() =>

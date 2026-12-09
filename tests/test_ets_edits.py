@@ -65,10 +65,10 @@ def test_normalize_set_to_revert_when_matching_extraction() -> None:
 
 
 def test_apply_set_coerces_aggregate_measure() -> None:
-    row = _row(aggregateMeasure=False)
+    row = _row(aggregateMeasure="FALSE")
     edits = [StoredEdit(0, "aggregateMeasure", "TRUE")]
     merged = apply_job_edits([row], edits)
-    assert merged[0].aggregateMeasure is True
+    assert merged[0].aggregateMeasure == "TRUE"
 
 
 def test_apply_set_normalizes_sex() -> None:
@@ -92,7 +92,7 @@ def test_normalize_sex_set_to_revert_when_matching_extraction() -> None:
 
 
 def test_normalize_aggregate_set_to_revert_when_matching_extraction() -> None:
-    row = _row(aggregateMeasure=False)
+    row = _row(aggregateMeasure="FALSE")
     edit = CellEdit(0, "aggregateMeasure", "set", "false")
     assert normalize_cell_edit(edit, [row]).action == "revert"
 
@@ -110,8 +110,8 @@ def test_apply_set_rejects_unknown_basis() -> None:
         apply_job_edits([row], edits)
 
 
-def test_apply_set_rejects_unknown_aggregate_wire() -> None:
-    row = _row(aggregateMeasure=False)
+def test_apply_set_rejects_unknown_aggregate_value() -> None:
+    row = _row(aggregateMeasure="FALSE")
     edits = [StoredEdit(0, "aggregateMeasure", "Yes")]
     with pytest.raises(ValueError, match="aggregateMeasure must be TRUE or FALSE"):
         apply_job_edits([row], edits)

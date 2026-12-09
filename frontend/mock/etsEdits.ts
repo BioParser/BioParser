@@ -5,7 +5,7 @@ import {
   MAX_EDIT_VALUE_LENGTH,
   sanitizeEditValue,
 } from "../src/results/editValue.ts";
-import { parseWireCellValue, wireSetMatchesExtraction } from "../src/results/editVocab.ts";
+import { etsSetMatchesExtraction, parseEtsCellValue } from "../src/results/editVocab.ts";
 import type { EtsColumn } from "../src/results/fieldLabels.ts";
 
 function parseWarnings(warnings: string): string[] {
@@ -95,7 +95,7 @@ function normalizeOp(op: JobEtsEditOp, sourceRow: EtsRow | undefined): JobEtsEdi
   const stored = storageColumn(op.column);
   const etsColumn = etsColumnFromStorage(stored);
   const extracted = cellText(sourceRow, stored);
-  if (op.action === "set" && wireSetMatchesExtraction(etsColumn, op.value ?? "", extracted)) {
+  if (op.action === "set" && etsSetMatchesExtraction(etsColumn, op.value ?? "", extracted)) {
     return { ...op, action: "revert", value: undefined };
   }
   if (op.action === "clear" && extracted === "") {
@@ -120,7 +120,7 @@ function applyStoredEdit(row: EtsRow, storedColumn: string, raw: string): EtsRow
     return { ...row, warnings, [jsonKey]: null };
   }
   try {
-    const parsed = parseWireCellValue(etsColumn, raw);
+    const parsed = parseEtsCellValue(etsColumn, raw);
     return { ...row, warnings, [jsonKey]: parsed as EtsRow[keyof EtsRow] };
   } catch (error) {
     const message = error instanceof Error ? error.message : "invalid cell value";

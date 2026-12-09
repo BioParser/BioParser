@@ -8,5 +8,5 @@
     "traitDatabase",
     "expertKnowledge"
   ],
-  "aggregateMeasureWire": ["TRUE", "FALSE"]
+  "aggregateMeasure": ["TRUE", "FALSE"]
 }

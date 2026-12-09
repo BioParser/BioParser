@@ -27,7 +27,8 @@ from bioparser.api.uploads import max_body_bytes
 from bioparser.artifact_paths import pdf_path
 from bioparser.db.documents import DocumentRecord
 from bioparser.db.engine import DatabaseError
-from bioparser.ets.adapter import to_ets
+from bioparser.ets.adapter import to_ets_dataset
+from bioparser.ets.models import ets_row_from_canonical
 from bioparser.extract.models import (
     Citation,
     ExtractionArtifact,
@@ -559,7 +560,7 @@ def test_a_done_job_returns_its_ets_rows(
     artifact = _body_mass_artifact()
     _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
     bibliographic_citation = state.document_checksum
-    expected = to_ets(artifact, bibliographic_citation=bibliographic_citation)
+    expected = to_ets_dataset(artifact, bibliographic_citation=bibliographic_citation)
 
     status = client.get(f"/api/jobs/{state.job_id}")
 
@@ -573,7 +574,7 @@ def test_a_done_job_returns_its_ets_rows(
     body = EtsRowsResponse.model_validate(response.json())
     assert body.bibliographicCitation == bibliographic_citation
     assert body.author == "BioParser"
-    assert body.rows == expected.rows
+    assert body.rows == [ets_row_from_canonical(row) for row in expected.rows]
     assert body.rows[0].references is None
     assert response.json()["rows"][0]["verbatimTraitName"] == "M. musculus"
     assert response.json()["rows"][0]["traitName"] is None
@@ -627,7 +628,7 @@ def test_a_done_job_record_has_no_rows(
     artifact = _body_mass_artifact().model_copy(update={"observations": [first, second]})
     _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
     bibliographic_citation = state.document_checksum
-    expected = to_ets(artifact, bibliographic_citation=bibliographic_citation)
+    expected = to_ets_dataset(artifact, bibliographic_citation=bibliographic_citation)
 
     response = client.get(f"/api/jobs/{state.job_id}?detail=full")
 
@@ -640,7 +641,8 @@ def test_a_done_job_record_has_no_rows(
     assert rows.json()["bibliographicCitation"] == expected.bibliographicCitation
     assert rows.json()["author"] == expected.author
     assert [row["measurementID"] for row in rows.json()["rows"]] == ["1", "2"]
-    assert rows.json()["rows"] == [row.model_dump(by_alias=True) for row in expected.rows]
+    ets_rows = [ets_row_from_canonical(row) for row in expected.rows]
+    assert rows.json()["rows"] == [row.model_dump(by_alias=True) for row in ets_rows]
 
 
 def test_get_ets_source_skips_curator_overrides(
@@ -668,7 +670,7 @@ def test_get_ets_source_skips_curator_overrides(
     merged = client.get(f"/api/jobs/{state.job_id}/ets")
     source = client.get(f"/api/jobs/{state.job_id}/ets?source=true")
     assert merged.json()["rows"][0]["verbatimTraitName"] == "Edited trait"
-    expected = to_ets(artifact, bibliographic_citation=state.document_checksum)
+    expected = to_ets_dataset(artifact, bibliographic_citation=state.document_checksum)
     assert source.json()["rows"][0]["verbatimTraitName"] == expected.rows[0].verbatimTraitName
 
 
@@ -711,7 +713,7 @@ def test_patch_ets_edits_reverts_when_set_matches_extraction(
     jobs.states[str(state.job_id)] = state
     artifact = _body_mass_artifact()
     _store(artifact_storage, state.extract_result_ref or "", artifact.model_dump_json().encode())
-    expected = to_ets(artifact, bibliographic_citation=state.document_checksum)
+    expected = to_ets_dataset(artifact, bibliographic_citation=state.document_checksum)
     trait = expected.rows[0].verbatimTraitName
 
     patch = client.patch(
@@ -879,7 +881,7 @@ def test_patch_ets_edits_revert_restores_adapter(
             ]
         },
     )
-    expected = to_ets(artifact, bibliographic_citation=state.document_checksum)
+    expected = to_ets_dataset(artifact, bibliographic_citation=state.document_checksum)
     rows = client.get(f"/api/jobs/{state.job_id}/ets")
     assert rows.json()["rows"][0]["verbatimTraitName"] == expected.rows[0].verbatimTraitName
 

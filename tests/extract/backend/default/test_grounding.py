@@ -1,4 +1,4 @@
-from bioparser.ets.adapter import to_ets
+from bioparser.ets.adapter import to_ets_dataset
 from bioparser.extract.backend.default.grounding import ground_records
 from bioparser.extract.citations import reject_mismatched_ranges
 from bioparser.extract.models import ExtractionArtifact
@@ -111,7 +111,7 @@ def test_ground_records_grounds_table_and_text_observations_and_passes_checks() 
     artifact = ExtractionArtifact(
         extractor="default", extractor_version="4", observations=observations
     )
-    result = to_ets(artifact, bibliographic_citation="doc-1")
+    result = to_ets_dataset(artifact, bibliographic_citation="doc-1")
     assert result.bibliographicCitation == "doc-1"
     rows = result.rows
     table_row, text_row = rows[0], rows[1]

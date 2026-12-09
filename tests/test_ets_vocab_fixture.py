@@ -11,4 +11,4 @@ def test_vocab_fixture_matches_python() -> None:
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert data["sex"] == list(get_args(Sex))
     assert data["basisOfRecord"] == list(get_args(BasisOfRecord))
-    assert data["aggregateMeasureWire"] == ["TRUE", "FALSE"]
+    assert data["aggregateMeasure"] == ["TRUE", "FALSE"]

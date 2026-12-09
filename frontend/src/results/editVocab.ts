@@ -24,8 +24,8 @@ export function vocabOptions(column: EtsColumn): readonly string[] {
   return EDIT_VOCAB[column] ?? [];
 }
 
-/** Wire text for edit drafts and PATCH, not display labels. */
-export function wireCellText(row: EtsRow, column: EtsColumn): string {
+/** Cell text from an EtsRow for edit drafts and PATCH, not display labels. */
+export function etsCellText(row: EtsRow, column: EtsColumn): string {
   const value = row[column];
   if (column === "aggregateMeasure") {
     if (typeof value === "boolean") {
@@ -43,20 +43,20 @@ export function wireCellText(row: EtsRow, column: EtsColumn): string {
   return text === "" ? "" : text;
 }
 
-export function vocabOptionLabel(column: EtsColumn, wireValue: string): string {
+export function vocabOptionLabel(column: EtsColumn, optionValue: string): string {
   if (column === "aggregateMeasure") {
-    if (wireValue === "TRUE") {
+    if (optionValue === "TRUE") {
       return "Yes";
     }
-    if (wireValue === "FALSE") {
+    if (optionValue === "FALSE") {
       return "No";
     }
   }
-  return wireValue;
+  return optionValue;
 }
 
 /** True when a PATCH ``set`` value matches the extractor row, including vocab case folding. */
-export function wireSetMatchesExtraction(
+export function etsSetMatchesExtraction(
   column: EtsColumn,
   raw: string,
   extracted: string,
@@ -65,7 +65,7 @@ export function wireSetMatchesExtraction(
     return true;
   }
   try {
-    const parsed = parseWireCellValue(column, raw);
+    const parsed = parseEtsCellValue(column, raw);
     if (parsed === null) {
       return extracted === "";
     }
@@ -78,8 +78,8 @@ export function wireSetMatchesExtraction(
   }
 }
 
-/** Parse a PATCH wire value into the JSON shape for a row cell. */
-export function parseWireCellValue(column: EtsColumn, raw: string): string | boolean | null {
+/** Parse a PATCH cell value into the shape stored on an EtsRow. */
+export function parseEtsCellValue(column: EtsColumn, raw: string): string | boolean | null {
   if (raw === "") {
     return null;
   }

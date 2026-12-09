@@ -1,7 +1,7 @@
 import type { EtsRow } from "../api/client";
 import type { components } from "../api/schema";
 import { sanitizeEditValue } from "./editValue";
-import { wireCellText } from "./editVocab";
+import { etsCellText } from "./editVocab";
 import { ETS_COLUMNS } from "./etsColumns";
 import type { EtsColumn } from "./fieldLabels";
 import { rowCellText } from "./fields";
@@ -40,7 +40,7 @@ export function draftFromRow(row: EtsRow, fields: readonly { column: EtsColumn }
   const values: Partial<Record<EtsColumn, string>> = {};
   const emptied = new Set<EtsColumn>();
   for (const field of fields) {
-    const text = wireCellText(row, field.column);
+    const text = etsCellText(row, field.column);
     if (text !== "") {
       values[field.column] = text;
     }
@@ -85,7 +85,7 @@ export function syncDraftAfterSave(
   const values: Partial<Record<EtsColumn, string>> = { ...synced.values };
   const baseline: Partial<Record<EtsColumn, string>> = { ...synced.baseline };
   for (const column of added) {
-    const persisted = wireCellText(row, column);
+    const persisted = etsCellText(row, column);
     if (persisted !== "") {
       values[column] = persisted;
       baseline[column] = persisted;
@@ -123,7 +123,7 @@ export function draftInputValue(draft: RowEditDraft, column: EtsColumn): string 
 }
 
 function extractorCellText(row: EtsRow, column: EtsColumn): string {
-  return wireCellText(row, column);
+  return etsCellText(row, column);
 }
 
 export function buildEtsEditOps(

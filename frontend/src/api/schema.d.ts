@@ -569,10 +569,12 @@ export interface components {
         };
         /**
          * EtsRow
-         * @description ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns.
+         * @description ETS row after mapping and curator cell overrides.
          *
-         *     The order follows the stored observation. Columns the artifact does not
-         *     store sit beside the field they belong with.
+         *     ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns. The order
+         *     follows the stored observation. Columns the artifact does not store sit beside the
+         *     field they belong with. Columns are optional strings unless ETS names a closed
+         *     vocabulary; curator edits and API responses use this shape with no cross-field rules.
          */
         EtsRow: {
             /** Traitid */
@@ -580,7 +582,7 @@ export interface components {
             /** Traitname */
             traitName?: string | null;
             /** Verbatimtraitname */
-            verbatimTraitName: string;
+            verbatimTraitName?: string | null;
             /** Scientificname */
             scientificName?: string | null;
             /** Verbatimscientificname */
@@ -632,7 +634,7 @@ export interface components {
             /** Measurementdetermineddate */
             measurementDeterminedDate?: string | null;
             /** Aggregatemeasure */
-            aggregateMeasure?: boolean | null;
+            aggregateMeasure?: ("TRUE" | "FALSE") | null;
             /** Statisticalmethod */
             statisticalMethod?: string | null;
             /** Individualcount */
@@ -646,11 +648,11 @@ export interface components {
             /** Measurementaccuracy */
             measurementAccuracy?: string | null;
             /** Measurementid */
-            measurementID: string;
+            measurementID?: string | null;
             /** Occurrenceid */
             occurrenceID?: string | null;
             /** Warnings */
-            warnings: string;
+            warnings?: string | null;
             /** References */
             references?: string | null;
             /** Eventid */

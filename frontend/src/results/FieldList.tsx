@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { EtsRow } from "../api/client";
 import { EDITABLE_ETS_COLUMNS } from "./editableEtsColumns";
-import { isVocabColumn, vocabOptionLabel, vocabOptions, wireCellText } from "./editVocab";
+import { etsCellText, isVocabColumn, vocabOptionLabel, vocabOptions } from "./editVocab";
 import { type RowEditDraft, visibleEditColumns } from "./etsEditDraft";
 import type { EtsColumn } from "./fieldLabels";
 import { FIELD_LABELS } from "./fieldLabels";
@@ -96,7 +96,7 @@ function EditableFieldList({
   }
 
   function extractorBaseline(column: EtsColumn): string {
-    return wireCellText(edit.extractorRow, column);
+    return etsCellText(edit.extractorRow, column);
   }
 
   function columnInputValue(column: EtsColumn): string {
@@ -279,9 +279,9 @@ function EditableFieldList({
                     disabled={edit.saving}
                   >
                     <option value="">Empty</option>
-                    {vocabOptions(column).map((wire) => (
-                      <option key={wire} value={wire}>
-                        {vocabOptionLabel(column, wire)}
+                    {vocabOptions(column).map((option) => (
+                      <option key={option} value={option}>
+                        {vocabOptionLabel(column, option)}
                       </option>
                     ))}
                   </select>

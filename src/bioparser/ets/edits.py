@@ -7,8 +7,6 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from pydantic import ValidationError
-
 from bioparser.ets.models import EtsRow
 from bioparser.ets.vocab import match_aggregate, match_basis, match_sex
 
@@ -139,6 +137,9 @@ def _cell_text(row: EtsRow, field: str) -> str:
     if value is None:
         return ""
     if field == "aggregateMeasure":
+        folded = str(value).strip().upper()
+        if folded in ("TRUE", "FALSE"):
+            return folded
         return "TRUE" if value else "FALSE"
     return str(value)
 
@@ -157,12 +158,12 @@ def storage_column_name(column: str) -> str:
     return _serialize_column(field)
 
 
-def _parse_cell(field: str, raw: str) -> object:
+def _parse_cell(field: str, raw: str) -> str:
     if field == "aggregateMeasure":
         aggregate = match_aggregate(raw.strip())
         if aggregate is None:
             raise ValueError("aggregateMeasure must be TRUE or FALSE")
-        return aggregate
+        return "TRUE" if aggregate else "FALSE"
     if field == "basisOfRecord":
         basis = match_basis(raw.strip())
         if basis is None:
@@ -177,7 +178,7 @@ def _parse_cell(field: str, raw: str) -> object:
 
 
 def _apply_value(row: EtsRow, field: str, raw: str) -> EtsRow:
-    warnings = _strip_warnings_for_column(row.warnings, _serialize_column(field))
+    warnings = _strip_warnings_for_column(row.warnings or "", _serialize_column(field))
     warnings = _append_hand_edited(warnings, field)
     if raw == "":
         updated = row.model_copy(update={field: None, "warnings": warnings})
@@ -186,10 +187,7 @@ def _apply_value(row: EtsRow, field: str, raw: str) -> EtsRow:
         raw = normalize_edit_value(column, raw)
         parsed = _parse_cell(field, raw)
         updated = row.model_copy(update={field: parsed, "warnings": warnings})
-    try:
-        return EtsRow.model_validate(updated)
-    except ValidationError as exc:
-        raise ValueError("edit would make the row invalid") from exc
+    return updated
 
 
 def normalize_cell_edit(edit: CellEdit, extractor_rows: list[EtsRow]) -> CellEdit:
