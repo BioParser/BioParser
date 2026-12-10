@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeKeyInAnotherTab } from "./anotherTab";
 import { clearApiKey, setApiKey } from "./apiKey";
 import { ApiError, getJob } from "./client";
-import { createQueryClient, shouldRetry } from "./queryClient";
+import { jobQueryKey } from "./keys";
+import { createQueryClient, retryArtifact, shouldRetry } from "./queryClient";
 
-const JOB_KEY = ["job", "abc"];
+const JOB_KEY = jobQueryKey("abc");
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -39,6 +40,20 @@ describe("shouldRetry", () => {
     const error = new TypeError("Failed to fetch");
     expect(shouldRetry(0, error)).toBe(true);
     expect(shouldRetry(3, error)).toBe(false);
+  });
+});
+
+describe("retryArtifact", () => {
+  it("retries a storage outage", () => {
+    expect(retryArtifact(0, new ApiError(503, "storage_unavailable", "down"))).toBe(true);
+  });
+
+  it("does not retry a missing artifact", () => {
+    expect(retryArtifact(0, new ApiError(409, "artifact_not_available", "not yet"))).toBe(false);
+  });
+
+  it("does not retry an unreadable artifact", () => {
+    expect(retryArtifact(0, new ApiError(500, "artifact_invalid", "broken"))).toBe(false);
   });
 });
 

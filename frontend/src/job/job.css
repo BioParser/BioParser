@@ -1,0 +1,322 @@
+/* The job bar, its step strip, menus and delete dialog. */
+
+/* The job's file, parser, extractor and creation time. */
+.job-summary {
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.job-summary h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The question and the two buttons inside a job dialog. */
+.job-confirm p {
+  margin: 0;
+}
+
+.job-confirm p + p {
+  margin-top: var(--space-3);
+}
+
+.job-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* The top bar. One row for the name, the state and the actions. The facts sit under it, muted.
+   A job that is still moving adds a thin step bar. */
+.insp-job {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+
+.insp-job-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+
+/* The name keeps its own width, including the title field and Save and Cancel while editing.
+   The actions wrap to the next row instead of squeezing that. On its own row the name may
+   shrink, and the heading ellipsizes. */
+.insp-job-name {
+  display: flex;
+  flex: 1 0 max-content;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.insp-job h2 {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-base);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-chip {
+  flex: none;
+  margin: 0;
+  text-transform: none;
+}
+
+.insp-chip-busy::before {
+  animation: insp-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes insp-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .insp-chip-busy::before {
+    animation: none;
+  }
+}
+
+.insp-job-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.insp-job-actions button {
+  min-height: 2rem;
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.insp-job-inspector,
+.insp-menu-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.insp-job-inspector[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-surface-selected);
+}
+
+.insp-menu-icon {
+  width: 2rem;
+  padding: 0;
+}
+
+.insp-dots {
+  width: 1rem;
+  height: 1rem;
+  fill: currentColor;
+}
+
+.insp-menu {
+  position: relative;
+}
+
+.insp-menu-list {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  display: grid;
+  min-width: 10rem;
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: 0 6px 20px #17201b26;
+}
+
+.insp-menu-list button {
+  justify-content: flex-start;
+  min-height: 2rem;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+}
+
+.insp-menu-list button:hover:not(:disabled),
+.insp-menu-list button:focus-visible {
+  background: var(--color-surface-muted);
+}
+
+.insp-menu-danger {
+  color: var(--color-danger);
+}
+
+.insp-job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.insp-job-key {
+  color: var(--color-text-muted);
+  font-weight: 400;
+}
+
+.insp-job-meta > span + span::before {
+  content: "·";
+  margin: 0 var(--space-2);
+}
+
+.insp-steps {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.insp-steps ol {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.insp-steps li {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-border);
+}
+
+.insp-steps li.done {
+  background: var(--color-accent);
+}
+
+.insp-steps li.current {
+  background: var(--color-accent);
+  animation: insp-pulse 1.4s ease-in-out infinite;
+}
+
+.insp-steps li.waiting {
+  background: var(--color-status-waiting);
+}
+
+.insp-steps li.failed {
+  background: var(--color-danger);
+}
+
+.insp-steps li.cancelled {
+  background: var(--color-text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .insp-steps li.current {
+    animation: none;
+  }
+}
+
+.insp-steps-caption,
+.insp-steps-failure {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.insp-steps-failure {
+  color: var(--color-text);
+}
+
+.insp-steps-failure code {
+  margin-left: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.insp-dialog {
+  max-width: 26rem;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.insp-dialog::backdrop {
+  background: #17201b66;
+}
+
+.document-title-editor {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.document-title-editor form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.document-title-field {
+  display: flex;
+  flex: 1 1 auto;
+  width: 15rem;
+  min-width: 4.8rem;
+  max-width: 15rem;
+}
+
+/* 15rem when the row has room. The floor is 4.8rem so the narrowest page still fits.
+   The height stays the heading's line. */
+.document-title-editor input[type="text"] {
+  width: 100%;
+  min-width: 0;
+  height: 2rem;
+  min-height: 2rem;
+  padding: 0 var(--space-2);
+  font-size: var(--text-base);
+}
+
+.document-title-editor form button {
+  flex: none;
+  height: 2rem;
+  min-height: 2rem;
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.document-title-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+.document-filename {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.job-cancel-late {
+  margin: 0;
+}

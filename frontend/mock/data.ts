@@ -4,6 +4,7 @@ import type { components } from "../src/api/schema.ts";
 import {
   buildEts,
   buildExtraction,
+  buildRangeResults,
   buildResults,
   showcase,
   tableObservations,
@@ -38,6 +39,7 @@ export const textResults = pack(textObservations(parser, 3));
 export const tableResults = pack(tableObservations(parser, 6));
 export const showcaseResults = pack(showcase(parser));
 export const fullResults = buildResults(parser, checksum);
+export const rangeResults = buildRangeResults(parser, checksum);
 
 export const emptyExtraction: Schemas["ExtractionArtifact"] = {
   schema_version: "2",

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CancelledJobFullResponse, JobList, JobStatus } from "../api/client";
+import { jobQueryKey } from "../api/keys";
 import { JobDetailPage } from "./JobDetailPage";
 
 const metadata = {
@@ -51,7 +52,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function statusText(status: JobStatus): string {
+  if (status === "failed") return "Failed while parsing";
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function chip(name: string) {
+  return screen.findByText(name, { selector: ".insp-chip" });
+}
+
 function renderPage() {
+  // jsdom has no dialog methods. The question focuses Keep the job; leave that alone.
+  HTMLDialogElement.prototype.showModal = function showModal() {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function close() {
+    this.removeAttribute("open");
+  };
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -93,8 +120,13 @@ function errorBody(status: number, code: string): Response {
   return Response.json({ detail: { code, message: "Refused" } }, { status });
 }
 
+async function openCancel() {
+  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Cancel job" }));
+}
+
 async function confirmCancel() {
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel job" }));
+  await openCancel();
   fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
 }
 
@@ -107,9 +139,10 @@ describe("Cancelling a job", () => {
         () => errorBody(409, "job_already_finished"),
       );
       renderPage();
-      await screen.findByText(`Status: ${status}`);
-      expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Delete job" })).toBeDefined();
+      await chip(statusText(status));
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      expect(screen.queryByRole("menuitem", { name: "Cancel job" })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: "Delete job" })).toBeDefined();
     },
   );
 
@@ -122,11 +155,11 @@ describe("Cancelling a job", () => {
       );
       renderPage();
 
-      fireEvent.click(await screen.findByRole("button", { name: "Cancel job" }));
+      await openCancel();
 
       const keep = screen.getByRole("button", { name: "Keep the job" });
       expect(document.activeElement).toBe(keep);
-      expect(keep.getAttribute("aria-describedby")).toBe("job-cancel-question");
+      expect(keep.getAttribute("aria-describedby")).toBe("job-confirm-question");
       expect(screen.getByText(/its result is not used/)).toBeDefined();
       expect(cancelCalls(fetchMock)).toHaveLength(0);
     },
@@ -139,13 +172,13 @@ describe("Cancelling a job", () => {
     );
     renderPage();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel job" }));
+    await openCancel();
     fireEvent.click(screen.getByRole("button", { name: "Keep the job" }));
 
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel job" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "More actions" }));
     expect(screen.queryByText(/its result is not used/)).toBeNull();
     expect(cancelCalls(fetchMock)).toHaveLength(0);
-    expect(screen.getByText("Status: parsing")).toBeDefined();
+    expect(screen.getByText("Parsing", { selector: ".insp-chip" })).toBeDefined();
   });
 
   it("applies the response to the job it has, without loading it again", async () => {
@@ -158,44 +191,26 @@ describe("Cancelling a job", () => {
 
     await confirmCancel();
 
-    expect(await screen.findByText("Status: cancelled")).toBeDefined();
+    await chip("Cancelled");
     expect(screen.getByText("The job was cancelled while the PDF was being parsed.")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Delete job" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.queryByRole("menuitem", { name: "Cancel job" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Delete job" })).toBeDefined();
     const stages = within(screen.getByRole("list", { name: "Job progress" })).getAllByRole(
       "listitem",
     );
     const current = stages.find((li) => li.getAttribute("aria-current") === "step");
-    expect(current?.textContent).toBe("Parsing — cancelled");
+    expect(current?.textContent).toBe("Parsing, cancelled");
     expect(current?.className).toBe("cancelled");
-    // The full body: the page shows the record and the time the job ended.
     expect(cancelCalls(fetchMock).map(([path]) => path)).toEqual([
       "/api/jobs/abc/cancel?detail=full",
     ]);
     expect(screen.getByRole("heading", { name: "study.pdf" })).toBeDefined();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelBody("parsing"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("parsing"));
     const reads = fetchMock.mock.calls.filter(
       ([path, init]) => path === "/api/jobs/abc?detail=full" && init?.method !== "POST",
     );
     expect(reads).toHaveLength(1);
-  });
-
-  it("shows the job's total time until the cancel, without a reload", async () => {
-    // The API would still say parsing, with no end time: only the cancel's response has it.
-    stubApi(
-      () => job("parsing"),
-      () => Response.json(cancelBody("parsing")),
-    );
-    renderPage();
-    const total = () =>
-      screen.getByText("Total time", { selector: "dt" }).nextElementSibling?.textContent;
-    await screen.findByText("Status: parsing");
-    expect(total()).toMatch(/so far$/);
-
-    await confirmCancel();
-
-    expect(await screen.findByText("Status: cancelled")).toBeDefined();
-    expect(total()).toBe("2 min, until it was cancelled");
   });
 
   it("drops the wait of a job cancelled while it waited", async () => {
@@ -213,9 +228,9 @@ describe("Cancelling a job", () => {
     await screen.findByText(/Waiting for MinerU since/);
     await confirmCancel();
 
-    expect(await screen.findByText("Status: cancelled")).toBeDefined();
+    await chip("Cancelled");
     expect(screen.queryByText(/Waiting for/)).toBeNull();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelBody("queued"));
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("queued"));
   });
 
   it("keeps the cancel when a poll that was in flight answers after it", async () => {
@@ -238,21 +253,22 @@ describe("Cancelling a job", () => {
       }),
     );
     const client = renderPage();
-    await screen.findByText("Status: parsing");
+    await chip("Parsing");
     hold = true;
-    void client.refetchQueries({ queryKey: ["job", "abc"], exact: true });
+    void client.refetchQueries({ queryKey: jobQueryKey("abc"), exact: true });
     await waitFor(() => expect(release).toBeDefined());
 
     await confirmCancel();
-    expect(await screen.findByText("Status: cancelled")).toBeDefined();
+    await chip("Cancelled");
     await act(async () => {
       release?.();
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    expect(screen.getByText("Status: cancelled")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull();
-    expect(client.getQueryData(["job", "abc"])).toEqual(cancelBody("parsing"));
+    expect(screen.getByText("Cancelled", { selector: ".insp-chip" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.queryByRole("menuitem", { name: "Cancel job" })).toBeNull();
+    expect(client.getQueryData(jobQueryKey("abc"))).toEqual(cancelBody("parsing"));
   });
 
   it("says the job finished first when the cancel comes too late", async () => {
@@ -268,14 +284,15 @@ describe("Cancelling a job", () => {
 
     await confirmCancel();
 
-    expect(await screen.findByText("Status: done")).toBeDefined();
+    await chip("Done");
     expect(
       screen.getByText(
         "The job finished before it could be cancelled, so it keeps its done status.",
       ),
     ).toBeDefined();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel job" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.queryByRole("menuitem", { name: "Cancel job" })).toBeNull();
     // The page loaded the job again to show how it ended.
     const reads = fetchMock.mock.calls.filter(
       ([path, init]) => path === "/api/jobs/abc?detail=full" && init?.method !== "POST",
@@ -296,7 +313,7 @@ describe("Cancelling a job", () => {
       "The job could not be cancelled. Try again.",
     );
     expect(screen.getByRole("button", { name: "Keep the job" })).toBeDefined();
-    expect(screen.getByText("Status: queued")).toBeDefined();
+    expect(screen.getByText("Queued", { selector: ".insp-chip" })).toBeDefined();
   });
 
   it("shows a job cancelled while it waited to be extracted", async () => {
@@ -306,7 +323,7 @@ describe("Cancelling a job", () => {
     );
     renderPage();
 
-    await screen.findByText("Status: cancelled");
+    await chip("Cancelled");
     expect(
       screen.getByText("The job was cancelled while the job was waiting to be extracted."),
     ).toBeDefined();
@@ -314,7 +331,7 @@ describe("Cancelling a job", () => {
       "listitem",
     );
     expect(stages.find((li) => li.getAttribute("aria-current") === "step")?.textContent).toBe(
-      "Waiting to extract — cancelled",
+      "Parsed, cancelled",
     );
   });
 });

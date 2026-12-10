@@ -1,6 +1,7 @@
 import type { components } from "../api/schema";
 import type { EtsColumn } from "../results/fieldLabels";
-import type { Observation } from "./quotation";
+
+type Observation = components["schemas"]["Observation"];
 
 // ETS aliases differ from the stored observation. Derived columns have no source field.
 const FIELD_KEYS = {
