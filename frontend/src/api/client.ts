@@ -1,5 +1,5 @@
-import { clearApiKey, getApiKey } from "./apiKey.ts";
-import type { components, paths } from "./schema.ts";
+import { clearApiKey, getApiKey } from "./apiKey";
+import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
 

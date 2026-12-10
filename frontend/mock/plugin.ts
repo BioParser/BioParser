@@ -1,5 +1,5 @@
 import type { Plugin } from "vite";
-import { attachMock } from "./routes.ts";
+import { attachMock } from "./routes";
 
 // Vite plugin for `npm run dev:mock` and for Playwright's preview server.
 

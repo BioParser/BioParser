@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
-import type { components } from "../src/api/schema.ts";
+import type { components } from "../src/api/schema";
 import {
   emptyEts,
   emptyExtraction,
@@ -12,15 +12,15 @@ import {
   showcaseResults,
   tableResults,
   textResults,
-} from "./data.ts";
+} from "./data";
 import {
   applyEtsEditPatch,
   MockEtsEditError,
   mergeEtsResponse,
   resetEtsEdits,
-} from "./etsEdits.ts";
-import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids.ts";
-import { INITIAL_JOBS, type JobJson, job, jobJson, type MockJob } from "./jobs.ts";
+} from "./etsEdits";
+import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids";
+import { INITIAL_JOBS, type JobJson, job, jobJson, type MockJob } from "./jobs";
 
 type Schemas = components["schemas"];
 type JsonBody =

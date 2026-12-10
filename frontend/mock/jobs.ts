@@ -1,6 +1,6 @@
-import type { components } from "../src/api/schema.ts";
-import { checksum } from "./data.ts";
-import { IDS } from "./ids.ts";
+import type { components } from "../src/api/schema";
+import { checksum } from "./data";
+import { IDS } from "./ids";
 
 type Schemas = components["schemas"];
 

@@ -1,13 +1,12 @@
-import type { components } from "../src/api/schema.ts";
-import { EDITABLE_ETS_COLUMNS } from "../src/results/editableEtsColumns.ts";
+import type { components } from "../src/api/schema";
+import { EDITABLE_ETS_COLUMNS } from "../src/results/editableEtsColumns";
 import {
   editValueTooLong,
   MAX_EDIT_VALUE_LENGTH,
   sanitizeEditValue,
-} from "../src/results/editValue.ts";
-import { etsSetMatchesExtraction, parseEtsCellValue } from "../src/results/editVocab.ts";
-import type { EtsColumn } from "../src/results/fieldLabels.ts";
-import { invalidHandEditCode } from "../src/results/warnings.ts";
+} from "../src/results/editValue";
+import { etsSetMatchesExtraction, parseEtsCellValue } from "../src/results/editVocab";
+import type { EtsColumn } from "../src/results/fieldLabels";
 
 function parseWarnings(warnings: string): string[] {
   return warnings
@@ -30,6 +29,10 @@ function namedFields(code: string): string[] {
 
 function handEditedCode(column: string): string {
   return `hand_edited:${column}`;
+}
+
+function invalidHandEditCode(storageColumn: string): string {
+  return `invalid_hand_edit:${storageColumn}`;
 }
 
 type EtsRowsResponse = components["schemas"]["EtsRowsResponse"];

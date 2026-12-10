@@ -1,4 +1,4 @@
-import type { EtsRow } from "../api/client.ts";
+import type { EtsRow } from "../api/client";
 
 // The ETS columns in the order the API serializes a row: the field order of EtsRow in
 // src/bioparser/ets/models.py, with taxonClass written as its alias "class".

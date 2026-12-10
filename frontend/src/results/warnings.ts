@@ -1,4 +1,4 @@
-import { type EtsColumn, FIELD_LABELS } from "./fieldLabels.ts";
+import { type EtsColumn, FIELD_LABELS } from "./fieldLabels";
 
 // The ETS `warnings` column is one string. format_warning in src/bioparser/ets/notices.py
 // writes each code as `kind:field`, and to_ets in src/bioparser/ets/adapter.py joins them

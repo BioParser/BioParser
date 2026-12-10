@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { components } from "../src/api/schema.ts";
+import type { components } from "../src/api/schema";
 import {
   buildEts,
   buildExtraction,
@@ -9,7 +9,7 @@ import {
   showcase,
   tableObservations,
   textObservations,
-} from "./results/observations.ts";
+} from "./results/observations";
 
 type Schemas = components["schemas"];
 
