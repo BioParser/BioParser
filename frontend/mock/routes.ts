@@ -13,12 +13,7 @@ import {
   tableResults,
   textResults,
 } from "./data";
-import {
-  applyEtsEditPatch,
-  MockEtsEditError,
-  mergeEtsResponse,
-  resetEtsEdits,
-} from "./etsEdits";
+import { applyEtsEditPatch, MockEtsEditError, mergeEtsResponse, resetEtsEdits } from "./etsEdits";
 import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids";
 import { INITIAL_JOBS, type JobJson, job, jobJson, type MockJob } from "./jobs";
 
