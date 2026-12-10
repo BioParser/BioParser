@@ -32,7 +32,7 @@ Note: section 5 (ETS output format rules) refines the rules below for `verbatimS
 | `bibliographicCitation` | Dataset-level bibliographic reference for the source article (stored once on `EtsResult` / `GET /api/jobs/{job_id}/ets`, alongside `author`, and appended to every row of the frontend CSV export). |
 | `verbatimScientificName` | Scientific name of the measured taxon as printed in the article. |
 | `scientificName` | Expanded/accepted scientific name when resolved from the article text (for example `"M. ater"` -> `"Myotis ater"`). |
-| `taxonRank` | Derived from the taxon name in lowercase: `species` (two words), `subspecies` (three words), `genus` (one word), or higher-taxon rank by suffix (`-oidea` superfamily, `-idae` family, `-inae` subfamily, `-ini` tribe). |
+| `taxonRank` | Derived from the taxon name in lowercase: `species` (two words), `subspecies` (three words), `genus` (one word), or higher-taxon rank by suffix (`-oidea` superfamily, `-idae` family, `-inae` subfamily, `-ini` tribe, `-ina` subtribe). |
 | `verbatimTraitName` | Trait name as written in the article (table label or defined abbreviation form such as `"zygomatic width (ZYW)"`, `"HB - head and body length"`, `"FA: forearm length"`). |
 | `verbatimTraitUnit` | Unit as written (`mm`, `g`, `kHz`). Omitted when no unit is printed (ratios, indices, counts). |
 | `individualCount` | Number of individuals (`n`) the value is based on, as stated in the article. |

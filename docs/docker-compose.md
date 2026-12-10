@@ -51,6 +51,7 @@ Optional:
 `BIOPARSER_EXTRACT_SAMPLES`: sampled consensus passes for the default extraction path. Unset in `.env.example` so the GPU overlay defaults to `8` (with `BIOPARSER_EXTRACT_MIN_VOTES=5`) and the CPU overlay defaults to `0` (single-pass greedy fast path).  
 `BIOPARSER_EXTRACT_MIN_VOTES`: minimum supporting samples per value when `BIOPARSER_EXTRACT_SAMPLES > 0` (default `5`).  
 `BIOPARSER_EXTRACT_DECISION_THRESHOLD`: `P("no")` cutoff above which a block is skipped without generation (default `0.50`).  
+`BIOPARSER_EXTRACT_BLOCK_CHARS`: weighted character budget per extraction block (tables count 2x; default `24000`).  
 `VLLM_DTYPE`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_GPU_FRACTION`: vLLM serving overrides (GPU defaults: `bfloat16`, `32768`, `8`, `0.55`; CPU defaults: `bfloat16`, `16384`, `1`).  
 
 With `docker-compose.logging.yml`:
@@ -112,7 +113,7 @@ docker compose exec -T grafana grafana cli --homepath /usr/share/grafana admin r
 
 ## Start
 
-All services are included in the Compose stack. `migrate` starts after `postgres` is healthy, upgrades the database, creates `bioparser_app`, and exits. The API container starts only after that exit and after `redis` and `postgres` are healthy. The parser worker starts after `mineru`, `redis`, `postgres`, and `migrate`. The extractor worker starts after `vllm`, `redis`, `postgres`, and `migrate`. MinerU's check passes once its models are loaded. The first model download can take several minutes (vLLM's health-check `start_period` is 180s for GPU and 600s for CPU).
+All services are included in the Compose stack. `migrate` starts after `postgres` is healthy, upgrades the database, creates `bioparser_app`, and exits. The API container starts only after that exit and after `redis` and `postgres` are healthy. The parser worker starts after `mineru`, `redis`, `postgres`, and `migrate`. The extractor worker starts after `vllm`, `redis`, `postgres`, and `migrate`. MinerU's check passes once its models are loaded. The first model download can take several minutes (vLLM's health-check `start_period` is 300s for GPU and 600s for CPU).
 
 ```sh
 docker compose up --build
@@ -190,7 +191,7 @@ When started:
 - Traefik takes the client address from the TCP connection, not from `X-Forwarded-For`. If a proxy or a NAT in front of Traefik hides the client addresses, these clients share one limit. With the default `TRAEFIK_BIND_ADDRESS=127.0.0.1`, Docker forwards all local connections from one address. By default, rootless Docker also does not keep the client addresses. In these two cases, all clients share one limit. Traefik keeps the counters in memory, and a restart of Traefik clears them.
 - HTTPS connections are encrypted with TLS and routed internally across the `edge` network to `http://bioparser:8080`.
 - Direct plain HTTP to the API remains accessible on loopback (`http://127.0.0.1:8080`), without the rate limit.
-- Through Traefik, `/api/*` needs both the Traefik user and the `X-API-Key` header. The default Traefik user is public, so the API key is the lock that matters on a LAN.
+- Through Traefik, `/api/*` needs both a Traefik Basic Auth user from `TRAEFIK_USERS_FILE` and the `X-API-Key` header.
 - By default, Traefik generates an internal self-signed TLS certificate (`TRAEFIK DEFAULT CERT`) regenerated on restart, so encrypted connections work immediately without external domain setup. To use custom certificates, define a `tls.certificates` block in `docker/traefik/bioparser.yml` and mount your cert files.
 - Note: On rootless Docker hosts, binding privileged host ports below 1024 requires setting `TRAEFIK_HTTPS_PORT=8443` in `.env` (or configuring `net.ipv4.ip_unprivileged_port_start=0`).
 - On Docker Desktop for Windows, dynamic file watcher changes may require running `docker compose restart traefik` after modifying `docker/traefik/bioparser.yml`.

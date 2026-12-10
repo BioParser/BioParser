@@ -6,9 +6,9 @@ module layout that implements it. The system context for these endpoints is in
 
 Status: **draft** — document and job management routes (`POST /api/documents`,
 `GET /api/documents`, `GET /api/documents/{checksum}`, `PATCH /api/documents/{checksum}`,
-`GET /api/documents/{checksum}/file`,
+`GET /api/upload-limits`, `GET /api/documents/{checksum}/file`,
 `POST /api/extractions`, `POST /api/documents/{checksum}/jobs`, `GET /api/documents/{checksum}/jobs`, `GET /api/jobs`,
-`GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
+`GET /api/jobs/{job_id}`, `POST /api/jobs/{job_id}/cancel`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
 `PATCH /api/jobs/{job_id}/ets`,
 `GET /api/jobs/{job_id}/artifacts/parser`, `GET /api/jobs/{job_id}/artifacts/extraction`, `GET /health`, `GET /ready`)
 are implemented, along with upload validation and a configurable size limit. A done job's
@@ -263,6 +263,21 @@ Subsequent document reads and full job reads return the current title.
 | 503 | Database is unavailable (`database_unavailable`) |
 
 
+### `GET /api/upload-limits`
+
+Return the configured maximum PDF upload size, in bytes.
+
+**Success — `200 OK`:**
+
+```json
+{
+  "max_upload_bytes": 20971520
+}
+```
+
+**Failure:** `401 Unauthorized` (`unauthorized`).
+
+
 ### `GET /api/documents/{checksum}/file`
 
 Serve raw bytes of a stored PDF document.
@@ -335,7 +350,7 @@ List jobs across all documents, with optional query filters. The default row is 
 
 - **Query parameters:**
   - `status` (optional): Filter by job status (`queued`, `parsing`, `parsed`, `extracting`, `done`, `failed`, `cancelled`).
-  - `parser` (optional): Filter by parser backend (e.g. `default`, `mineru`).
+  - `parser` (optional): Filter by parser backend (e.g. `mineru`; legacy `default` jobs remain filterable).
 
 **Success — `200 OK`:**
 
@@ -451,7 +466,7 @@ Example, a done job:
 | 500 | stored job state is unreadable |
 | 503 | the database is unavailable |
 
-The status read does not load the extraction artifact. A done job is `job_id` and `status`.
+The status read does not load the extraction artifact. A done job returns `job_id`, `status`, `waiting_for`, and `waiting_since`.
 
 ### `POST /api/jobs/{job_id}/cancel`
 
@@ -634,8 +649,7 @@ change.
 - `Cache-Control: private, max-age=31536000, immutable`. A job's parser and extraction
   artifacts never change: workers write them once via `store()`, and the job keeps the
   same ref.
-- The PDF itself is not served here. A viewer gets it from the document file route that
-  #197 adds.
+- The PDF itself is not served here. A viewer gets it from [`GET /api/documents/{checksum}/file`](#get-apidocumentschecksumfile).
 
 **Failure:**
 
@@ -645,7 +659,7 @@ change.
 | 409 | the job has no such artifact (`artifact_not_available`); its status tells whether it can still come |
 | 422 | `job_id` is not a version 4 UUID (`invalid_job_id`) |
 | 500 | stored job state is unreadable, or the stored artifact is missing or invalid |
-| 503 | Redis or artifact storage is unavailable |
+| 503 | the database or artifact storage is unavailable |
 
 ### `GET /health`
 
@@ -735,6 +749,7 @@ src/bioparser/api/
   errors.py         # named ErrorDetail constants, codes, and OpenAPI helpers
   middleware.py     # body size limit middleware
   schema.py         # pydantic response/error models used across routes
+  ui.py             # static web UI routes under /ui
   uploads.py        # upload-validation helpers shared by the upload routes
 ```
 
@@ -860,6 +875,7 @@ the file with the variable's name in `/run/secrets`, for example
 | `max_upload_bytes` | `DEFAULT_MAX_UPLOAD_BYTES` (20 MiB) | upload ceiling used by `uploads.py` and the body-limit middleware |
 | `dependency_check_timeout_seconds` | `1.0` | timeout for each readiness dependency check |
 | `artifact_storage_path` | required | filesystem artifact root |
+| `ui_dist_path` | `None` | path to the built web UI (`frontend/dist`); `/ui` returns `404` when unset (`BIOPARSER_UI_DIST_PATH`) |
 | `redis_url` | required | Redis URL for the parse queue |
 | `redis_password` | `None` | Redis password (`SecretStr`), for a `redis_url` without one |
 | `redis_timeout_seconds` | `5.0` | Redis connect and operation timeout |
@@ -930,10 +946,10 @@ above, deferred until a later revision of this document.
 
 ## Verification
 
-Start the API in one terminal (this blocks):
+Start the API in one terminal with auth disabled for local smoke testing (or pass `-H "X-API-Key: <key>"` on each `/api/*` request below; this blocks):
 
 ```
-uv run bioparser
+BIOPARSER_AUTH_DISABLED=true uv run bioparser
 ```
 
 Then, from another terminal in the repo root, create a minimal fixture and walk
@@ -972,8 +988,12 @@ curl -s -F 'file=@sample.pdf;type=text/plain' localhost:8080/api/documents
 printf 'not a pdf\n' > notpdf.pdf && curl -s -F file=@notpdf.pdf localhost:8080/api/documents
 # -> 400  invalid_pdf
 
-# unknown job id
+# invalid job id (not a version 4 UUID)
 curl -s localhost:8080/api/jobs/does-not-exist
+# -> 422  {"detail":{"code":"invalid_job_id","message":"job_id must be a version 4 UUID"}}
+
+# unknown job id
+curl -s localhost:8080/api/jobs/00000000-0000-4000-8000-000000000000
 # -> 404  {"detail":{"code":"job_not_found","message":"Job not found"}}
 ```
 
