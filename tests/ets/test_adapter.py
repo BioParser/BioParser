@@ -639,7 +639,9 @@ def test_cited_source_sets_row_references_while_original_study_stays_empty() -> 
         author="BioParser",
     )
 
-    assert result.bibliographicCitation.startswith("Doe, J. (2024)")
+    dataset_citation = result.bibliographicCitation
+    assert dataset_citation is not None
+    assert dataset_citation.startswith("Doe, J. (2024)")
     assert result.author == "BioParser"
     assert result.rows[0].references is None
     assert result.rows[1].references == "Smith (2020)"
