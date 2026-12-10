@@ -8,17 +8,17 @@ The extraction artifact is the file an extractor writes for one parsed paper. It
 - Every text is grounded. A citation always has a range in the parsed text, so any field can be traced to its source.
 - The artifact checks shape only. It does not decide whether a measurement is good enough to show. An unresolved name or a unit that cannot be converted is still stored, because it is grounded. The adapter decides what happens to it.
 - The artifact does not contain ETS columns that the adapter derives. It does not store the standardized value, the taxon id, or the trait id.
-- The artifact is independent of the ETS version. The adapter maps artifact fields to the columns of the version it targets.
+- The artifact is independent of the ETS version. A new ETS version changes the adapter, not stored artifacts.
 
 ## The file
 
-One observation is one measurement, which becomes one ETS row. The artifact records the extractor name and version once, for all observations.
+One observation is one measurement, which becomes one ETS row. The artifact records the extractor name once for all observations. `extractor_version` must match the version for that extractor in `bioparser.extractor_names` (the worker enforces this).
 
 ```json
 {
-  "schema_version": "2",
+  "schema_version": "<n>",
   "extractor": "default",
-  "extractor_version": "2",
+  "extractor_version": "<n>",
   "observations": [
     {
       "traitCode": {
@@ -204,7 +204,7 @@ Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, 
 
 ## Names and values
 
-Field names are the artifact's own, in camelCase, and follow the ETS terms where there is one. `taxonClass` and `measurementValueMin` differ from the ETS spellings `class` and `measurementValue_min`. A new ETS version changes the adapter's mapping and not the stored artifact.
+Field names are the artifact's own, in camelCase, and follow the ETS terms where there is one. `taxonClass` and `measurementValueMin` differ from the ETS spellings `class` and `measurementValue_min`.
 
 The artifact does not enforce a set of allowed values. An interpretation `value` is a non-empty string. That includes `traitCode`, `sex`, `basisOfRecord`, `aggregateMeasure`, and `traitUnit`. An extractor may constrain its model to a set, or check afterwards. The adapter decides what a value means and warns on one it does not know.
 

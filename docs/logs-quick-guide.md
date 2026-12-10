@@ -1,6 +1,4 @@
-# BioParser logs: quick guide
-
-Oct 9, 2026
+# Logs quick guide
 
 Every BioParser container sends its logs to one place. You read and search them in Grafana at http://localhost:3000, and Loki keeps them for 7 days.
 
@@ -10,7 +8,7 @@ Alloy, Loki and Grafana share the `logs` network, so the app containers cannot r
 
 1. Make your config file, if you do not have one yet: `cp .env.example .env`
 2. Make the secret files, if you do not have them yet: `python3 scripts/generate_secrets.py`. The Grafana password is in `secrets/grafana_admin_password`.
-3. Check that `COMPOSE_FILE` in `.env` ends with `:docker-compose.logging.yml`. An `.env` made before this change does not: add it to the end of your line, and copy the `GRAFANA_*` and `LOKI_*` lines from `.env.example`.
+3. Check that `COMPOSE_FILE` in `.env` ends with `:docker-compose.logging.yml`. If your `.env` is old, add it and copy the `GRAFANA_*` and `LOKI_*` lines from `.env.example`.
 4. Start everything: `docker compose up -d --build`
 5. Check the state with `docker compose ps`. After 1 to 2 minutes, the STATUS of `loki` and `grafana` shows `(healthy)`, and `alloy` shows `Up`.
 
