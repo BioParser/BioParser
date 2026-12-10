@@ -17,7 +17,7 @@ class EtsResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    bibliographicCitation: str = Field(min_length=1)
+    bibliographicCitation: str | None
     author: str = Field(min_length=1)
     rows: list[CanonicalEtsRow]
 
@@ -46,12 +46,15 @@ def to_ets_rows(artifact: ExtractionArtifact) -> list[EtsRow]:
 
 
 def ensure_ets_dataset_metadata(
-    bibliographic_citation: str,
+    bibliographic_citation: str | None,
     author: str = DEFAULT_DATASET_AUTHOR,
-) -> tuple[str, str]:
-    """Validate dataset headers without remapping observations."""
-    if not bibliographic_citation.strip():
-        raise ValueError("bibliographicCitation is empty")
+) -> tuple[str | None, str]:
+    """Validate dataset headers without remapping observations.
+
+    A missing or blank citation is null. A blank author is rejected.
+    """
+    if isinstance(bibliographic_citation, str):
+        bibliographic_citation = bibliographic_citation.strip() or None
     if not author.strip():
         raise ValueError("author is empty")
     return bibliographic_citation, author
@@ -60,20 +63,17 @@ def ensure_ets_dataset_metadata(
 def to_ets_dataset(
     artifact: ExtractionArtifact,
     *,
-    bibliographic_citation: str,
     author: str = DEFAULT_DATASET_AUTHOR,
 ) -> EtsResult:
     """Dataset metadata plus canonical rows for one artifact.
 
-    ``bibliographicCitation`` records the source paper once on the dataset, and
-    ``author`` records the dataset author (defaulting to ``BioParser``).
+    ``bibliographicCitation`` is the citation stored on the artifact, or null
+    when the extractor did not set one. ``author`` is the dataset author
+    (defaulting to ``BioParser``).
     """
-    if not bibliographic_citation.strip():
-        raise ValueError("bibliographicCitation is empty")
-    if not author.strip():
-        raise ValueError("author is empty")
+    citation, author = ensure_ets_dataset_metadata(artifact.bibliographicCitation, author)
     return EtsResult(
-        bibliographicCitation=bibliographic_citation,
+        bibliographicCitation=citation,
         author=author,
         rows=to_canonical_ets_rows(artifact),
     )

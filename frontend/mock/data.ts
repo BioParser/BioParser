@@ -6,6 +6,7 @@ import {
   buildExtraction,
   buildRangeResults,
   buildResults,
+  FIXTURE_BIBLIOGRAPHIC_CITATION,
   showcase,
   tableObservations,
   textObservations,
@@ -27,19 +28,22 @@ export const checksum = createHash("sha256").update(pdfBytes).digest("hex");
 const parser: unknown = JSON.parse(parserJson.toString());
 export const parserArtifact = parser as Schemas["ParserArtifact"];
 
-function pack(observations: Schemas["Observation"][]) {
+function pack(
+  observations: Schemas["Observation"][],
+  bibliographicCitation: string | null = FIXTURE_BIBLIOGRAPHIC_CITATION,
+) {
   return {
-    extraction: buildExtraction(observations),
-    ets: buildEts(observations, checksum),
+    extraction: buildExtraction(observations, bibliographicCitation),
+    ets: buildEts(observations, checksum, bibliographicCitation),
   };
 }
 
-// Done jobs use different bodies. The showcase is the table-cell walk. Full combines every row.
-export const textResults = pack(textObservations(parser, 3));
+// Done jobs use different bodies. Some include the fixture paper citation, others leave it null.
+export const textResults = pack(textObservations(parser, 3), null);
 export const tableResults = pack(tableObservations(parser, 6));
 export const showcaseResults = pack(showcase(parser));
 export const fullResults = buildResults(parser, checksum);
-export const rangeResults = buildRangeResults(parser, checksum);
+export const rangeResults = buildRangeResults(parser, checksum, null);
 
 export const emptyExtraction: Schemas["ExtractionArtifact"] = {
   schema_version: "2",
@@ -48,7 +52,7 @@ export const emptyExtraction: Schemas["ExtractionArtifact"] = {
   observations: [],
 };
 export const emptyEts: Schemas["EtsRowsResponse"] = {
-  bibliographicCitation: checksum,
+  bibliographicCitation: null,
   author: "BioParser",
   rows: [],
 };

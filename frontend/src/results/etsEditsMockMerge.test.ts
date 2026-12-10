@@ -37,7 +37,7 @@ describe("mock mergeEtsResponse", () => {
       rows,
     );
     const merged = mergeEtsResponse(jobId, {
-      bibliographicCitation: "",
+      bibliographicCitation: null,
       author: "",
       rows,
     });
@@ -61,7 +61,7 @@ describe("mock mergeEtsResponse", () => {
       rows,
     );
     const merged = mergeEtsResponse(jobId, {
-      bibliographicCitation: "",
+      bibliographicCitation: null,
       author: "",
       rows,
     });
@@ -94,7 +94,7 @@ describe("mock mergeEtsResponse", () => {
       rows,
     );
     const merged = mergeEtsResponse(jobId, {
-      bibliographicCitation: "",
+      bibliographicCitation: null,
       author: "",
       rows,
     });
@@ -114,7 +114,7 @@ describe("mock mergeEtsResponse", () => {
       rows,
     );
     const merged = mergeEtsResponse(jobId, {
-      bibliographicCitation: "",
+      bibliographicCitation: null,
       author: "",
       rows,
     });
@@ -139,7 +139,7 @@ describe("mock mergeEtsResponse", () => {
       rows,
     );
     const merged = mergeEtsResponse(jobId, {
-      bibliographicCitation: "",
+      bibliographicCitation: null,
       author: "",
       rows,
     });
@@ -161,7 +161,7 @@ describe("mock mergeEtsResponse", () => {
       rows,
     );
     const merged = mergeEtsResponse(jobId, {
-      bibliographicCitation: "",
+      bibliographicCitation: null,
       author: "",
       rows,
     });

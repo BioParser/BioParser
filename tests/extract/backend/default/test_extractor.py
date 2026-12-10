@@ -11,7 +11,7 @@ from stubs import StubVLLMService
 
 from bioparser.ets.adapter import to_ets_dataset
 from bioparser.extract.backend.default.config import DefaultExtractorConfig
-from bioparser.extract.backend.default.extractor import DefaultExtractor
+from bioparser.extract.backend.default.extractor import DefaultExtractor, article_citation
 from bioparser.extract.citations import reject_mismatched_ranges
 from bioparser.extract.errors import ExtractionFailedError, ExtractorProcessError
 from bioparser.extract.models import Citation
@@ -185,7 +185,8 @@ def test_cpu_fast_path_uses_greedy_prefix_and_grounds_table_and_text_to_ets() ->
     assert isinstance(text_obs.references, Citation)
     assert text_obs.references.text == "Jones, 2020"
 
-    ets = to_ets_dataset(extracted, bibliographic_citation="Smith, 2026")
+    assert extracted.bibliographicCitation == "Smith, 2026"
+    ets = to_ets_dataset(extracted)
     assert ets.bibliographicCitation == "Smith, 2026"
     assert len(ets.rows) == 2
     assert ets.rows[0].verbatimScientificName == "Mus musculus"
@@ -241,6 +242,7 @@ def test_gpu_consensus_voting_keeps_majority_and_drops_rare_hallucinations() -> 
     assert len(extracted.observations) == 1
     assert extracted.observations[0].verbatimTraitValue is not None
     assert extracted.observations[0].verbatimTraitValue.text == "35.5"
+    assert extracted.bibliographicCitation == "Smith, 2026"
 
 
 def test_tight_context_window_shrinks_blocks_or_raises_extraction_failed() -> None:
@@ -335,3 +337,19 @@ def test_mismatched_completion_count_raises_process_error() -> None:
     )
     with pytest.raises(ExtractorProcessError, match="expected 8"):
         asyncio.run(extractor.extract(_sample_artifact()))
+
+
+def test_article_citation_keeps_the_first_non_empty_ref() -> None:
+    assert article_citation([{"references": ""}, {"references": "  Smith, 2020"}]) == "Smith, 2020"
+    assert (
+        article_citation([{"references": "Smith, 2020"}, {"references": "Other, 2021"}])
+        == "Smith, 2020"
+    )
+    assert article_citation([{}, {"taxon": "Mus"}]) is None
+
+
+def test_article_citation_reads_the_first_ref_across_merged_blocks() -> None:
+    """Per-block prompts reset ``ref``; the artifact keeps the first non-empty value."""
+    first_block = [{"verbatimScientificName": "Mus musculus", "references": ""}]
+    second_block = [{"references": "Jones et al., 2021", "verbatimScientificName": "Mus musculus"}]
+    assert article_citation([*first_block, *second_block]) == "Jones et al., 2021"

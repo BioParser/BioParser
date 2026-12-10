@@ -24,7 +24,7 @@ function mergedEtsJson(rowCount: number, warnings = "") {
     measurementID: String(index + 1),
     warnings,
   }));
-  return { bibliographicCitation: "", author: "", rows };
+  return { bibliographicCitation: null, author: "BioParser", rows };
 }
 
 function RemountInspector({ job }: { job: JobStatusFullResponse }) {

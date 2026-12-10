@@ -19,6 +19,7 @@ import {
 import { etsEditSaveErrorMessage } from "./etsEditSaveError";
 import type { FieldListEditProps } from "./FieldList";
 import { rowFields } from "./fields";
+import { ResultsDatasetMeta } from "./ResultsDatasetMeta";
 import { ResultsTable, resultsError, rowCount } from "./ResultsTable";
 import { PenIcon } from "./RowEditIcons";
 import { useJobResults } from "./useJobResults";
@@ -360,6 +361,10 @@ export function JobResults({
 
   return (
     <div className="results" ref={resultsRef}>
+      <div className="insp-title">
+        <h2>Extracted Data</h2>
+      </div>
+      <ResultsDatasetMeta author={body.author} bibliographicCitation={body.bibliographicCitation} />
       {entries.length === 0 ? (
         <p className="empty-state">No observations were found in this document.</p>
       ) : (
