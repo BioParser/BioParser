@@ -69,11 +69,16 @@ start after that exit and do not migrate themselves.
 FastAPI owns the public HTTP contract:
 
 - `POST /api/extractions` stores a PDF, inserts its document and a job in one transaction, and queues that job
-- `GET /api/jobs/{job_id}` for job status and results
+- `POST /api/documents`, `GET /api/documents`, `GET/PATCH /api/documents/{checksum}`, and `GET /api/documents/{checksum}/file` manage stored PDFs and their titles, and `POST/GET /api/documents/{checksum}/jobs` start or list jobs for a stored PDF
+- `GET /api/upload-limits` reports the configured upload size limit
+- `GET /api/jobs` and `GET /api/jobs/{job_id}` list and poll jobs
+- `GET/PATCH /api/jobs/{job_id}/ets` read and persist curator edits to a done job's ETS rows
+- `GET /api/jobs/{job_id}/artifacts/parser` and `/artifacts/extraction` serve stored JSON artifacts for the web UI
 - `POST /api/jobs/{job_id}/cancel` cancels a job that has not finished. It does not stop work that is already running
 - `DELETE /api/jobs/{job_id}` soft-deletes a done, failed or cancelled job: it leaves the job lists, and its row, document and artifacts stay
+- `/ui` serves the built web UI when `BIOPARSER_UI_DIST_PATH` is set
 - `/health` for process liveness
-- `/ready` a readiness endpoint for Redis and artifact storage availability
+- `/ready` a readiness endpoint for Redis, Postgres, and artifact storage availability
 
 It validates and stores uploads before enqueueing work. Parsing and inference never run
 in the request process. A separate, versioned API module maps canonical observations to
@@ -130,19 +135,14 @@ schema, checks that it names the extractor and version the job runs, and checks 
 range against the slice it names. A failure fails the job. The worker does not drop or
 repair a field. It may have separate memory and GPU
 requirements.
-Initial milestones define this boundary and evaluate runtimes; production inference
-comes later.
 
-Health and readiness for workers
+Worker liveness
 
-- Liveness (/health): a lightweight process liveness probe that returns success when the
-  worker process is running.
-- Readiness (/ready): a dependency-aware probe. When configured via environment variables
-  (for example `BIOPARSER_REDIS_URL`, `BIOPARSER_ARTIFACT_STORAGE_PATH`) the worker's
-  readiness endpoint checks the same minimal set of dependencies as the API:
-  TCP-connect to Redis and a writable artifact storage path. Readiness checks are
-  bounded by `BIOPARSER_DEPENDENCY_CHECK_TIMEOUT_SECONDS` and do not attempt
-  authentication or expose secrets.
+- Liveness (`/health` on `BIOPARSER_LIVENESS_PORT`, default `8081`): a lightweight HTTP
+  liveness probe served on a dedicated thread so long-running jobs do not block it.
+- Workers do not expose a `/ready` endpoint. When MinerU or vLLM is unavailable, the
+  worker defers jobs before claiming them and records `waiting_for` / `waiting_since` in
+  Postgres.
 
 ## Processing sequence
 
@@ -235,8 +235,10 @@ are addressed by stable artifact paths using typed Pydantic models:
   - `media_type`: MIME media type (`application/pdf`, `application/json`, etc.).
   - `creation_info`: timestamp (`created_at` in UTC) and creator identifier (`created_by`).
   - `content_schema_version`: explicit schema version of structured content where applicable
-    (e.g., `"2"` for parser artifacts; omitted for raw PDFs).
-  - `size_bytes`: payload size in bytes.
+    (e.g., `"4"` for parser artifacts, `"2"` for extraction artifacts, `"1"` for ETS edits;
+    omitted for raw PDFs).
+  - `size_bytes`: payload size in bytes (auto-populated and verified by storage).
+  - `checksum`: SHA-256 hex digest of the payload bytes (auto-populated and verified by storage).
 - `StoredArtifact`: composite container bundling raw `content` (`bytes`) and `metadata` (`ArtifactMetadata`).
 
 Queue messages carry no artifact paths. Workers read them from the job state record.
@@ -273,8 +275,8 @@ Convention:
   via `artifact_path_segments(job)` on `PdfParser` and `Extractor`. Typically this starts
   with the backend name and its version from `bioparser.parser_names.PARSER_VERSIONS` or
   `bioparser.extractor_names.EXTRACTOR_VERSIONS`, followed by any configuration or job-scoped
-  segments (for example, `mineru/7/standard` for MinerU's
-  `standard` tier, or `default/4/<job-id>` for the default extractor).
+  segments (for example, `mineru/8/standard` for MinerU's
+  `standard` tier, or `default/5/<job-id>` for the default extractor).
 - Because the default extractor includes `<job-id>`, each job stores its own
   result and runs extraction again even when an earlier job already extracted that parse, while
   a retry of the same job keeps its path and reuses any stored result for that job. Parsers do
@@ -292,7 +294,7 @@ Convention:
   of that parse, including a MinerU tier. The extractor worker runs the extractor named
   on the job and checks the artifact's recorded version against
   `bioparser.extractor_names.EXTRACTOR_VERSIONS` when the extraction runs. The job does not
-  store that version. New jobs name the extractor `default`, whose version is `4`. A version bump changes that job's
+  store that version. New jobs name the extractor `default`, whose version is `5`. A version bump changes that job's
   path, so a retry does not reuse the result stored under the old version. The builders
   live in `bioparser.artifact_paths`.
 - Build paths with the builders, never by string formatting. Each builder argument must be
@@ -304,6 +306,7 @@ Job state holds the document checksum and the artifact paths, typed `ArtifactPat
 |---|---|---|
 | `document_checksum` | sha256 hex | Always. The document this job belongs to. The PDF is `pdf_path(document_checksum)`. |
 | `parse_result_ref` | `ArtifactPath \| None` | In `parsed`, `extracting` and `done`. Also on `failed` and `cancelled` when `failed_stage` or `cancelled_stage` is `parsed` or `extracting`. `None` in `queued` and `parsing`, and on `failed` and `cancelled` when that stage is `queued` or `parsing`. |
+| `extract_result_ref` | `ArtifactPath \| None` | Set only in `done`. `None` in every other status. |
 | `failed_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `failed`. It is the status the job had when it failed. |
 | `cancelled_stage` | `queued`, `parsing`, `parsed`, or `extracting` | Set only when `status` is `cancelled`. It is the status the job had when it was cancelled. |
 | `waiting_for` | `parser` or `extractor` | Set while the stage's service cannot take the job and the job is deferred. `parser` only in `queued` or `parsing`, `extractor` only in `parsed` or `extracting`. Cleared by a claim, a retry, a failure, or a cancel. |

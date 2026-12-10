@@ -18,7 +18,7 @@ One observation is one measurement, which becomes one ETS row. The artifact reco
 {
   "schema_version": "2",
   "extractor": "default",
-  "extractor_version": "2",
+  "extractor_version": "5",
   "observations": [
     {
       "traitCode": {
@@ -29,6 +29,11 @@ One observation is one measurement, which becomes one ETS row. The artifact reco
           "text": "Mus musculus weighed 12.5 kg",
           "evidence": [{"block_id": "b0", "start": 0, "end": 28}]
         }
+      },
+      "verbatimTraitName": {
+        "kind": "citation",
+        "text": "weighed",
+        "evidence": [{"block_id": "b0", "start": 13, "end": 20}]
       },
       "verbatimScientificName": {
         "kind": "citation",

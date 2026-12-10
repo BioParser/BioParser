@@ -78,9 +78,9 @@ Published ports bind to `127.0.0.1` only. Ports, environment variables, log quer
 
 ## Default extraction path
 
-`POST /api/extractions` uses the `default` extraction path (`extractor="default"`, artifact version `4`, stored at `<parse_ref>/extracted/default/4/<job_id>`). It runs the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` model served by vLLM and outputs grounded observations targeting the 20 ETS columns defined in [docs/annotation.md](docs/annotation.md):
+`POST /api/extractions` uses the `default` extraction path (`extractor="default"`, artifact version `5`, stored at `<parse_ref>/extracted/default/5/<job_id>`). It runs the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` model served by vLLM and outputs grounded observations targeting the 20 ETS columns defined in [docs/annotation.md](docs/annotation.md):
 
-- **Document blocking & gating:** Renders MinerU text and HTML tables into cleaned document blocks (36,000-character budget with `<context>` headers for multi-part papers) and skips non-measurement blocks using a 1-token `P("no")` abstention gate (`BIOPARSER_EXTRACT_DECISION_THRESHOLD=0.50`).
+- **Document blocking & gating:** Renders MinerU text and HTML tables into cleaned document blocks (24,000-character weighted budget, where tables count 2x, with `<context>` headers for multi-part papers) and skips non-measurement blocks using a 1-token `P("no")` abstention gate (`BIOPARSER_EXTRACT_DECISION_THRESHOLD=0.50`).
 - **GPU vs CPU mode:** The GPU Compose stack (`docker-compose.gpu.yml`) runs 8 sampled passes with 5-vote value and context consensus (`BIOPARSER_EXTRACT_SAMPLES=8`, `BIOPARSER_EXTRACT_MIN_VOTES=5`, `temperature=1.0`, `min_p=0.2`). The CPU Compose stack (`docker-compose.cpu.yml`) and OKD CPU ConfigMap default to `BIOPARSER_EXTRACT_SAMPLES=0` (single-pass greedy fast path).
 - **Deterministic grounding:** Links each extracted record back to exact table cells (`row`, `column`) or text spans in the `ParserArtifact`, resolves abbreviated taxa and table headers, discards ungrounded values, and maps verified observations to ETS v0.10 rows via the [ETS adapter](docs/ets-adapter.md).
 
@@ -147,11 +147,7 @@ BIOPARSER_UI_DIST_PATH=frontend/dist uv run bioparser
 uv run python scripts/pdfparse.py tests/parser/fixtures/plos-biology-3000248.pdf -o artifact.json
 ```
 
-<<<<<<< HEAD
-Omit `-o` to print the artifact JSON to stdout. Parsing uses the MinerU backend (a running MinerU service or Compose stack). For the PDF viewer (`pdf-view`), CLI options, or building the worker image, see [docs/parser.md](docs/parser.md).
-=======
-Omit `-o` to print the artifact JSON to stdout. This uses the default backend. For the PDF viewer (`scripts/pdf_view.py`), the MinerU backend, or building the worker image, see [docs/parser.md](docs/parser.md).
->>>>>>> 30ee338d (Move developer scripts out of the bioparser package)
+Omit `-o` to print the artifact JSON to stdout. Parsing uses the MinerU backend (a running MinerU service or Compose stack). For the PDF viewer (`scripts/pdf_view.py`), CLI options, or building the worker image, see [docs/parser.md](docs/parser.md).
 
 ### Send a prompt to vLLM
 
