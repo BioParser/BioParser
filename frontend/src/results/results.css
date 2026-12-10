@@ -127,6 +127,7 @@
 .results-table .results-fields-row td {
   width: auto;
   max-width: none;
+  min-width: 0;
   padding-top: 0;
   border-top: none;
   font-weight: 400;
@@ -151,7 +152,109 @@
 .results-fields {
   position: sticky;
   left: var(--space-4);
+  width: 100%;
+  min-width: 0;
   max-width: calc(100cqi - 2 * var(--space-4));
+  box-sizing: border-box;
+}
+
+.results-fields-editing .results-field-add-select {
+  box-sizing: border-box;
+  height: 2rem;
+  min-height: 2rem;
+  min-width: 4.8rem;
+  max-width: min(20rem, 100%);
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+/* One row per value, styled like .document-title-editor in job.css. */
+.results-field-edit-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: min(28rem, 100%);
+  min-width: 0;
+}
+
+.results-fields-editing .results-field-edit-line input[type="text"],
+.results-fields-editing .results-field-edit-line select.results-field-select {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: min(20rem, 100%);
+  height: 2rem;
+  min-height: 2rem;
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+  line-height: 1.2;
+}
+
+.results-fields-editing .results-field-edit-line select.results-field-select {
+  min-width: 4.8rem;
+}
+
+/* Same muted label as .results-empty when the cell is cleared. */
+.results-fields-editing .results-field-edit-line select.results-field-select-empty {
+  color: var(--color-text-muted);
+}
+
+.results-fields-editing .results-field-edit-line select.results-field-select option[value=""] {
+  color: var(--color-text-muted);
+}
+
+.results-fields-editing
+  .results-field-edit-line
+  select.results-field-select
+  option:not([value=""]) {
+  color: var(--color-text);
+}
+
+.results-field-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.results-field-revert-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.results-field-revert-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.results-field-revert-btn:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-surface-muted);
+}
+
+.results-field-edit-error {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) 0;
+  font-size: var(--text-sm);
+  color: var(--color-danger, #b00020);
+}
+
+.results-fields-editing dl {
+  padding-top: var(--space-2);
 }
 
 .results-fields dl {
@@ -178,6 +281,7 @@
 
 .results-field dd {
   margin: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -253,6 +357,12 @@
   width: 15%;
 }
 
+.insp-left .results-table th:first-child {
+  width: var(--chevron-col);
+  padding-left: var(--space-3);
+  padding-right: 0;
+}
+
 /* One line in the wide table. A name that does not fit ends in an ellipsis.
    The open field list is outside these cells, so it still wraps. */
 .insp-left .results-table thead th:nth-child(n + 3):nth-child(-n + 6),
@@ -284,12 +394,6 @@
   height: 1px;
   padding: 0;
   vertical-align: middle;
-}
-
-.insp-left .results-table th:first-child {
-  width: var(--chevron-col);
-  padding-left: var(--space-3);
-  padding-right: 0;
 }
 
 .insp-left .results-chevron {
@@ -354,6 +458,8 @@
 .insp-left .results-fields {
   position: sticky;
   left: 0;
+  width: 100%;
+  min-width: 0;
   max-width: 100cqi;
 }
 
@@ -453,25 +559,6 @@
     border-top: 1px solid var(--color-border);
   }
 
-  .insp-left .results-table tr.results-fields-row td {
-    display: block;
-  }
-
-  .insp-left .results-table tbody tr:not(.results-fields-row) td {
-    display: block;
-    min-width: 0;
-    padding: 1px 0;
-    border: 0;
-  }
-
-  .insp-left .results-table tbody tr td.results-chevron-cell {
-    width: auto;
-    min-width: 1.25rem;
-    max-width: none;
-    height: auto;
-    padding: 0;
-  }
-
   .insp-left .results-table td:nth-child(1) {
     grid-area: chevron;
     align-self: center;
@@ -503,6 +590,25 @@
     grid-area: flag;
     justify-self: end;
     align-self: center;
+  }
+
+  .insp-left .results-table tr.results-fields-row td {
+    display: block;
+  }
+
+  .insp-left .results-table tbody tr:not(.results-fields-row) td {
+    display: block;
+    min-width: 0;
+    padding: 1px 0;
+    border: 0;
+  }
+
+  .insp-left .results-table tbody tr td.results-chevron-cell {
+    width: auto;
+    min-width: 1.25rem;
+    max-width: none;
+    height: auto;
+    padding: 0;
   }
 
   .insp-left .results-table .results-taxon,
@@ -539,28 +645,28 @@
     display: none;
   }
 
-  .insp-left .results-table td:nth-child(1),
-  .insp-left .results-table td:nth-child(2) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(1),
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(2) {
     align-self: center;
   }
 
-  .insp-left .results-table td:nth-child(3) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(3) {
     color: var(--color-text-muted);
     font-style: italic;
   }
 
-  .insp-left .results-table td:nth-child(5) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(5) {
     font-variant-numeric: tabular-nums;
   }
 
-  .insp-left .results-table td:nth-child(6) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(6) {
     width: auto;
     min-width: 0;
     max-width: none;
     justify-self: end;
   }
 
-  .insp-left .results-table td:nth-child(6):has(.results-empty) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(6):has(.results-empty) {
     display: none;
   }
 }

@@ -12,13 +12,15 @@ import type { Observation } from "../api/client";
 import {
   ApiError,
   getExtractionArtifact,
+  getJobEts,
   getParserArtifact,
   type JobStatusFullResponse,
 } from "../api/client";
-import { artifactQueryKey } from "../api/keys";
+import { artifactQueryKey, resultsQueryKey } from "../api/keys";
 import { retryArtifact } from "../api/queryClient";
 import { inspectorAccess } from "../job/access";
 import { usePdfDocument } from "../pdf/usePdfDocument";
+import { isHandEdited, parseWarnings } from "../results/warnings";
 import { ParseDetails } from "./details/ParseDetails";
 import { EvidencePanel } from "./EvidencePanel";
 import { artifactError, documentError } from "./messages";
@@ -96,6 +98,14 @@ export function Inspector({
     retry: retryArtifact,
     enabled: access !== "none",
   });
+  const mergedEts = useQuery({
+    queryKey: resultsQueryKey(jobId),
+    queryFn: ({ signal }) => getJobEts(jobId, { signal }),
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: true,
+    retry: retryArtifact,
+    enabled: mode === "evidence" && access === "full",
+  });
   const extraction = useQuery({
     queryKey: artifactQueryKey("extraction", jobId),
     queryFn: ({ signal }) => getExtractionArtifact(jobId, signal),
@@ -122,6 +132,16 @@ export function Inspector({
   const blocks = useMemo(() => (artifact ? indexBlocks(artifact) : null), [artifact]);
   const observations: Observation[] = extraction.data?.observations ?? [];
   const observation = observationIndex === null ? undefined : observations[observationIndex];
+  const tableHandEdited = useMemo(() => {
+    if (observationIndex === null || mergedEts.data === undefined) {
+      return false;
+    }
+    const row = mergedEts.data.rows[observationIndex];
+    if (row === undefined) {
+      return false;
+    }
+    return parseWarnings(row.warnings).some(isHandEdited);
+  }, [mergedEts.data, observationIndex]);
   const resolved = useMemo(
     () => (observation && blocks ? resolveObservation(observation, blocks) : null),
     [observation, blocks],
@@ -326,6 +346,7 @@ export function Inspector({
               onJump={onPage}
               active={activeField}
               onActive={(field, toggle) => activate(field, true, toggle)}
+              tableHandEdited={tableHandEdited}
             />
           )}
         </div>

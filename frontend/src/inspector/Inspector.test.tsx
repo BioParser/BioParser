@@ -13,6 +13,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function isMergedEtsRequest(path: string): boolean {
+  return path.includes("/ets") && !path.includes("/edits");
+}
+
+function mergedEtsJson(rowCount: number, warnings = "") {
+  const rows = Array.from({ length: rowCount }, (_, index) => ({
+    verbatimTraitName: "mass",
+    verbatimTraitValue: "12",
+    measurementID: String(index + 1),
+    warnings,
+  }));
+  return { bibliographicCitation: "", author: "", rows };
+}
+
 function RemountInspector({ job }: { job: JobStatusFullResponse }) {
   const [open, setOpen] = useState(true);
   const [page, setPage] = useState<number | null>(null);
@@ -224,6 +238,9 @@ describe("Inspector", () => {
             ],
           });
         }
+        if (isMergedEtsRequest(path)) {
+          return Response.json(mergedEtsJson(2));
+        }
         if (path.endsWith("/file")) return new Response(new Uint8Array([37, 80, 68, 70]));
         return Response.json(job);
       }),
@@ -340,6 +357,9 @@ describe("Inspector", () => {
             ],
           });
         }
+        if (isMergedEtsRequest(path)) {
+          return Response.json(mergedEtsJson(1));
+        }
         if (path.endsWith("/file")) return new Response(new Uint8Array([37, 80, 68, 70]));
         return Response.json(job);
       }),
@@ -436,6 +456,9 @@ describe("Inspector", () => {
             ],
           });
         }
+        if (isMergedEtsRequest(path)) {
+          return Response.json(mergedEtsJson(1));
+        }
         if (path.endsWith("/file")) return new Response(new Uint8Array([37, 80, 68, 70]));
         return Response.json(job);
       }),
@@ -460,5 +483,93 @@ describe("Inspector", () => {
         "2",
       );
     });
+  });
+
+  it("shows a notice when merged ETS rows have hand-edited cells", async () => {
+    openPdf.mockResolvedValue({
+      numPages: 1,
+      getPage: async () => ({
+        getViewport: () => ({ width: 100, height: 200 }),
+        render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
+      }),
+      loadingTask: { destroy: () => {} },
+    });
+    window.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    const checksum = "a".repeat(64);
+    const block = (id: string, text: string) => ({
+      block_id: id,
+      order: 0,
+      kind: "text",
+      role: "body",
+      bbox: { x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.3 },
+      content: { type: "text", text },
+    });
+    const job = {
+      job_id: "job-1",
+      status: "done",
+      display_name: "study.pdf",
+      parser: "mineru",
+      extractor: "default",
+      created_at: "2026-11-10T10:00:00Z",
+      document_checksum: checksum,
+      waiting_for: null,
+      waiting_since: null,
+    } as JobStatusFullResponse;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.endsWith("/artifacts/parser")) {
+          return Response.json({
+            schema_version: "2",
+            pages: [{ page_number: 1, width: 100, height: 200, blocks: [block("name", "mass")] }],
+          });
+        }
+        if (path.endsWith("/artifacts/extraction")) {
+          return Response.json({
+            observations: [
+              {
+                verbatimTraitName: {
+                  kind: "citation",
+                  text: "mass",
+                  evidence: [{ block_id: "name", start: 0, end: 4 }],
+                },
+                verbatimTraitValue: {
+                  kind: "citation",
+                  text: "12",
+                  evidence: [{ block_id: "name", start: 5, end: 7 }],
+                },
+              },
+            ],
+          });
+        }
+        if (isMergedEtsRequest(path)) {
+          return Response.json(mergedEtsJson(1, "hand_edited:verbatimTraitValue"));
+        }
+        if (path.endsWith("/file")) return new Response(new Uint8Array([37, 80, 68, 70]));
+        return Response.json(job);
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Inspector
+          jobId="job-1"
+          job={job}
+          mode="evidence"
+          onMode={() => {}}
+          observationIndex={0}
+          page={1}
+          onPage={() => {}}
+          onCollapse={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/edited by hand/i)).toBeTruthy();
+    expect(screen.getByText(/evidence below is still the extracted text/i)).toBeTruthy();
   });
 });

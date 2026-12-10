@@ -9,7 +9,7 @@ Status: **draft** — document and job management routes (`POST /api/documents`,
 `GET /api/documents/{checksum}/file`,
 `POST /api/extractions`, `POST /api/documents/{checksum}/jobs`, `GET /api/documents/{checksum}/jobs`, `GET /api/jobs`,
 `GET /api/jobs/{job_id}`, `DELETE /api/jobs/{job_id}`, `GET /api/jobs/{job_id}/ets`,
-`PATCH /api/jobs/{job_id}/ets`,
+`PATCH /api/jobs/{job_id}/ets/edits`,
 `GET /api/jobs/{job_id}/artifacts/parser`, `GET /api/jobs/{job_id}/artifacts/extraction`, `GET /health`, `GET /ready`)
 are implemented, along with upload validation and a configurable size limit. A done job's
 ETS rows are `GET /api/jobs/{job_id}/ets`.
@@ -507,8 +507,9 @@ or `GET /api/documents/{checksum}/jobs`, and `GET /api/jobs/{job_id}` and the jo
 
 - It is a soft delete. The job row stays in the database with `deleted_at` set, so a
   later undo or trash view can bring it back. No route does that yet.
-- The document, its PDF, the parser and extraction artifacts, and any job-scoped
-  `ets-edits` overlay stay in storage. Parser and extraction artifacts are keyed by the
+- The document, its PDF, and the parser and extraction artifacts stay in storage. Curator
+  ETS cell overrides remain in the `job_ets_edits` table until a future hard-delete removes
+  them. Parser and extraction artifacts are keyed by the
   PDF checksum and the parser and extractor versions, so other jobs of the same PDF can
   share them.
 - The status check and the write are one statement, so a job that moves to another
@@ -547,74 +548,34 @@ curator edits applied. Returned with `Cache-Control: no-store`.
 | 404 | no job with that id |
 | 409 | the job is not done (`artifact_not_available`) |
 | 422 | `job_id` is not a version 4 UUID |
-| 500 | stored job state is unreadable, or the extraction artifact or stored edits artifact is missing or invalid (`artifact_invalid`) |
+| 500 | stored job state is unreadable, or the extraction artifact is missing or invalid (`artifact_invalid`) |
 | 503 | the database is unavailable, or artifact storage is unavailable |
 
-The file read and the mapping run off the event loop.
+The file read and the mapping run off the event loop. Curator overrides in Postgres are
+merged into `rows`. The extraction artifact is unchanged.
 
-### `PATCH /api/jobs/{job_id}/ets`
+`?source=true` returns the same body with rows straight from extraction (no curator
+overrides). The edit UI uses this to compare typed values with extractor output.
 
-Persist curator edits to one or more editable ETS columns of a done job and return the
-updated `EtsRowsResponse` (`Cache-Control: no-store`).
+Merged rows drop extractor warnings on overridden cells and add an informational
+`hand_edited:<column>` code per hand-edited column.
 
-**Request Body (JSON):**
+### `PATCH /api/jobs/{job_id}/ets/edits`
 
-```json
-{
-  "edits": [
-    {
-      "row_index": 0,
-      "fields": {
-        "measurementMethod": "digital calipers",
-        "sex": "female",
-        "verbatimTraitValue": "22.0"
-      }
-    }
-  ]
-}
-```
+Persist curator overrides on ETS cells for a **done** job. Each item in `edits` names
+`observation_index` (0-based, in observation order), `column` (ETS data column, e.g. `class`
+for taxon class), and `value`:
 
-- `edits` is a non-empty list (up to 1000 items) of row patches.
-- `row_index` is the zero-based observation index in `GET /api/jobs/{job_id}/ets`.
-- `fields` is a non-empty object mapping editable annotation columns (`verbatimTraitName`,
-  `scientificName`, `verbatimScientificName`, `verbatimTraitValue`, `verbatimTraitUnit`,
-  `taxonRank`, `sex`, `lifeStage`, `measurementMethod`, `measurementRemarks`,
-  `measurementDeterminedBy`, `statisticalMethod`, `individualCount`, `dispersion`,
-  `measurementValue_min`, `measurementValue_max`, `measurementAccuracy`, `references`,
-  `verbatimLocality`) to a string (up to 4000 UTF-16 code units, matching HTML `maxLength`) or `null`.
-- Blank strings clear optional columns to `null`. `verbatimTraitName` cannot be `null` or
-  blank. Unknown columns, non-string/non-null values, and extra fields are rejected with `422`.
-- Edits are stored in artifact storage at `jobs/<job_id>/ets-edits` (`schema_version = "1"`,
-  keyed by 1-based `measurementID`) via atomic replacement; the original immutable extraction
-  artifact and its PDF evidence spans remain unchanged. Reverting a field to the original
-  extracted value removes that override from the stored edits file.
-- Editing `scientificName` clears any previously linked `taxonID`. Row `warnings` reflect the
-  original extraction assessment and are not overwritten by curator edits.
+| `value` | Meaning |
+|---------|---------|
+| `null` | Drop the stored override; merged cell returns to the extractor value. |
+| `""` | Upsert an empty override (merged cell empty even when extraction had a value). |
+| other string | Upsert that override. When it equals the extractor cell, stored as `null` instead. |
 
-**Success — `200 OK`:** the updated `EtsRowsResponse`, with the same shape as
-`GET /api/jobs/{job_id}/ets`.
+**Success — `200 OK`:** `{"applied": <number of items in the request>}`
 
-**Failure:**
-
-| Status | When |
-|--------|------|
-| 401 | missing or invalid API key (`unauthorized`) |
-| 404 | no job with that id (`job_not_found`) |
-| 409 | the job is not done (`artifact_not_available`) |
-| 422 | invalid `job_id` (`invalid_job_id`), out-of-range `row_index`, blank `verbatimTraitName`, over-length value (`invalid_ets_edit`), or invalid request body schema |
-| 500 | stored job state, extraction artifact, or stored edits artifact is missing or unreadable (`job_state_unreadable`, `artifact_invalid`) |
-| 503 | database or artifact storage is unavailable (`database_unavailable`, `storage_unavailable`) |
-
-**Error body:**
-
-```json
-{
-  "detail": {
-    "code": "job_not_found",
-    "message": "Job not found"
-  }
-}
-```
+Refetch `GET /api/jobs/{job_id}/ets` for the merged rows. Same failure codes as GET `/ets`,
+plus `422` with `invalid_ets_edit` when an index, column, or value is not allowed.
 
 ### `GET /api/jobs/{job_id}/artifacts/parser` and `/artifacts/extraction`
 

@@ -5,7 +5,7 @@ from typing import Final
 from pydantic import BaseModel, ConfigDict, Field
 
 from bioparser.ets.assess import Assessment, assess
-from bioparser.ets.models import EtsRow
+from bioparser.ets.models import CanonicalEtsRow, EtsRow, ets_row_from_canonical
 from bioparser.ets.notices import format_warning
 from bioparser.extract.models import ExtractionArtifact
 
@@ -19,29 +19,17 @@ class EtsResult(BaseModel):
 
     bibliographicCitation: str = Field(min_length=1)
     author: str = Field(min_length=1)
-    rows: list[EtsRow]
+    rows: list[CanonicalEtsRow]
 
 
-def to_ets(
-    artifact: ExtractionArtifact,
-    *,
-    bibliographic_citation: str,
-    author: str = DEFAULT_DATASET_AUTHOR,
-) -> EtsResult:
-    """Map one stored artifact to ETS v0.10 dataset metadata and rows.
+def to_canonical_ets_rows(artifact: ExtractionArtifact) -> list[CanonicalEtsRow]:
+    """Map one stored artifact to canonical ETS v0.10 rows in observation order.
 
-    ``bibliographicCitation`` records the source paper once on the dataset, and
-    ``author`` records the dataset author (defaulting to ``BioParser``). Each row's
-    ``references`` records only an external source cited by the paper for that value,
-    staying ``None`` when the paper itself produced the measurement. ``measurementID``
-    counts the rows starting at 1 in the artifact's observation order, which is not
-    modified.
+    ``measurementID`` counts from 1 in the artifact order. Each row's ``references``
+    is only an external source cited by the paper for that value, staying ``None`` when
+    the paper itself produced the measurement.
     """
-    if not bibliographic_citation.strip():
-        raise ValueError("bibliographicCitation is empty")
-    if not author.strip():
-        raise ValueError("author is empty")
-    rows: list[EtsRow] = []
+    rows: list[CanonicalEtsRow] = []
     for observation in artifact.observations:
         rows.append(
             _row(
@@ -49,10 +37,45 @@ def to_ets(
                 measurement_id=str(len(rows) + 1),
             )
         )
+    return rows
+
+
+def to_ets_rows(artifact: ExtractionArtifact) -> list[EtsRow]:
+    """Mapped :class:`EtsRow` list for API responses and edit merging."""
+    return [ets_row_from_canonical(row) for row in to_canonical_ets_rows(artifact)]
+
+
+def ensure_ets_dataset_metadata(
+    bibliographic_citation: str,
+    author: str = DEFAULT_DATASET_AUTHOR,
+) -> tuple[str, str]:
+    """Validate dataset headers without remapping observations."""
+    if not bibliographic_citation.strip():
+        raise ValueError("bibliographicCitation is empty")
+    if not author.strip():
+        raise ValueError("author is empty")
+    return bibliographic_citation, author
+
+
+def to_ets_dataset(
+    artifact: ExtractionArtifact,
+    *,
+    bibliographic_citation: str,
+    author: str = DEFAULT_DATASET_AUTHOR,
+) -> EtsResult:
+    """Dataset metadata plus canonical rows for one artifact.
+
+    ``bibliographicCitation`` records the source paper once on the dataset, and
+    ``author`` records the dataset author (defaulting to ``BioParser``).
+    """
+    if not bibliographic_citation.strip():
+        raise ValueError("bibliographicCitation is empty")
+    if not author.strip():
+        raise ValueError("author is empty")
     return EtsResult(
         bibliographicCitation=bibliographic_citation,
         author=author,
-        rows=rows,
+        rows=to_canonical_ets_rows(artifact),
     )
 
 
@@ -60,8 +83,8 @@ def _row(
     verdict: Assessment,
     *,
     measurement_id: str,
-) -> EtsRow:
-    return EtsRow.model_validate(
+) -> CanonicalEtsRow:
+    return CanonicalEtsRow.model_validate(
         {
             "verbatimTraitName": verdict.cited["verbatimTraitName"],
             "scientificName": verdict.scientific_name,

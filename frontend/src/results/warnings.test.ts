@@ -91,12 +91,23 @@ describe("warningText", () => {
   ])("has no text for the unknown code %j", (code) => {
     expect(warningText(code)).toBeNull();
   });
+
+  it("explains a rejected hand edit on a vocab column", () => {
+    expect(warningText("invalid_hand_edit:sex")).toContain("The edited value was not applied");
+    expect(warningText("invalid_hand_edit:sex")).toContain("Revert the field");
+  });
 });
 
 describe("flagsRow", () => {
   it("does not flag a row for an unverified name", () => {
     expect(flagsRow("not_verified:scientificName")).toBe(false);
     expect(informationalLabel("not_verified:scientificName")).toBe("Name not verified");
+  });
+
+  it("does not flag a row for a hand-edited column", () => {
+    expect(flagsRow("hand_edited:verbatimTraitValue")).toBe(false);
+    expect(informationalLabel("hand_edited:verbatimTraitValue")).toBeNull();
+    expect(warningText("hand_edited:verbatimTraitValue")).toContain("edited by hand");
   });
 
   it.each([

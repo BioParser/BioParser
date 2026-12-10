@@ -52,11 +52,9 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
     fields: ["scientificName"],
     text: (label) => `${label} is the model's reading. No taxonomy lookup has confirmed it.`,
   },
-  // sex and countryCode keep the printed text. basisOfRecord and aggregateMeasure are the
-  // model's reading, not printed text, and the adapter leaves the column empty
-  // (_parse_basis and _parse_aggregate in src/bioparser/ets/assess.py).
+  // Extraction mapping: sex and countryCode keep printed text; basis and aggregate stay empty.
   not_in_vocabulary: {
-    fields: ["sex", "countryCode"],
+    fields: ["sex", "basisOfRecord", "aggregateMeasure", "countryCode"],
     text: (label) => `${label} is not one of the accepted values. The printed text is kept.`,
   },
   not_a_date: {
@@ -83,8 +81,57 @@ const INFORMATIONAL: Record<string, string> = {
   "not_verified:taxonRank": "Rank not verified",
 };
 
+export function isHandEdited(code: string): boolean {
+  return code.startsWith("hand_edited:");
+}
+
+export function isInvalidHandEdit(code: string): boolean {
+  return code.startsWith("invalid_hand_edit:");
+}
+
+export function invalidHandEditCode(storageColumn: string): string {
+  return `invalid_hand_edit:${storageColumn}`;
+}
+
+export function invalidHandEditStorageColumn(code: string): string {
+  return code.slice("invalid_hand_edit:".length);
+}
+
+/** Warnings and JSON use the same keys as ``EtsColumn`` (e.g. ``class``). */
+export function warningStorageKey(column: EtsColumn): string {
+  return column;
+}
+
+export function etsColumnFromWarningStorage(storage: string): EtsColumn {
+  return storage as EtsColumn;
+}
+
+/** Storage column named by a persisted-edit warning, or null. */
+export function handEditStorageColumn(code: string): string | null {
+  if (isInvalidHandEdit(code)) {
+    return invalidHandEditStorageColumn(code);
+  }
+  if (isHandEdited(code)) {
+    return code.slice("hand_edited:".length);
+  }
+  return null;
+}
+
+export function handEditedCode(column: string): string {
+  return `hand_edited:${column}`;
+}
+
+export function invalidHandEditNamesColumn(code: string, column: EtsColumn): boolean {
+  return (
+    isInvalidHandEdit(code) && invalidHandEditStorageColumn(code) === warningStorageKey(column)
+  );
+}
+
 // Whether this code makes its row flagged.
 export function flagsRow(code: string): boolean {
+  if (isHandEdited(code)) {
+    return false;
+  }
   return !Object.hasOwn(INFORMATIONAL, code);
 }
 
@@ -123,6 +170,23 @@ export function namedFields(code: string): string[] {
 
 // The plain-language line for a known code, or null for an unknown one.
 export function warningText(code: string): string | null {
+  if (isInvalidHandEdit(code)) {
+    const storage = invalidHandEditStorageColumn(code);
+    const etsColumn = etsColumnFromWarningStorage(storage);
+    const label =
+      etsColumn in FIELD_LABELS ? FIELD_LABELS[etsColumn] : storage.replaceAll(/([A-Z])/g, " $1");
+    return (
+      `The ${label.toLowerCase()} is not one of the accepted values. ` +
+      "The edited value was not applied. Revert the field to clear this warning."
+    );
+  }
+  if (isHandEdited(code)) {
+    const storage = code.slice("hand_edited:".length);
+    const etsColumn = etsColumnFromWarningStorage(storage);
+    const label =
+      etsColumn in FIELD_LABELS ? FIELD_LABELS[etsColumn] : storage.replaceAll(/([A-Z])/g, " $1");
+    return `The ${label.toLowerCase()} was edited by hand.`;
+  }
   if (Object.hasOwn(COMBINED, code)) {
     return COMBINED[code];
   }

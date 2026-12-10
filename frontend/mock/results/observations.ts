@@ -1,4 +1,4 @@
-import type { components } from "../../src/api/schema.ts";
+import type { components } from "../../src/api/schema";
 
 type Schemas = components["schemas"];
 type TextRange = Schemas["TextRange"];

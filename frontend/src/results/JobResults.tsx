@@ -1,11 +1,31 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { getExtractionArtifact } from "../api/client";
-import { artifactQueryKey } from "../api/keys";
+import {
+  type EtsRow,
+  getExtractionArtifact,
+  getJobEts,
+  patchJobEtsEdits,
+  patchJobEtsEditsKeepalive,
+} from "../api/client";
+import { artifactQueryKey, resultsQueryKey } from "../api/keys";
 import { retryArtifact } from "../api/queryClient";
+import type { components } from "../api/schema";
+import {
+  buildEtsEditOps,
+  draftFromRow,
+  type RowEditDraft,
+  syncDraftAfterSave,
+} from "./etsEditDraft";
+import { etsEditSaveErrorMessage } from "./etsEditSaveError";
+import type { FieldListEditProps } from "./FieldList";
+import { rowFields } from "./fields";
 import { ResultsTable, resultsError, rowCount } from "./ResultsTable";
+import { PenIcon } from "./RowEditIcons";
 import { useJobResults } from "./useJobResults";
+import { usePageHideFlush } from "./usePageHideFlush";
 import { flagsRow, parseWarnings } from "./warnings";
+
+type EtsRowsResponse = components["schemas"]["EtsRowsResponse"];
 
 type JobResultsProps = {
   jobId: string;
@@ -28,6 +48,46 @@ export function JobResults({
   inspectorOpen = false,
 }: JobResultsProps) {
   const results = useJobResults(jobId);
+  const queryClient = useQueryClient();
+  const [tableEditMode, setTableEditMode] = useState(false);
+  const [rowDrafts, setRowDrafts] = useState<Record<number, RowEditDraft>>({});
+  const [savingRowIndex, setSavingRowIndex] = useState<number | null>(null);
+  const [rowEditErrors, setRowEditErrors] = useState<Record<number, string>>({});
+  const [batchEditError, setBatchEditError] = useState<string | null>(null);
+  const [enterEditError, setEnterEditError] = useState<string | null>(null);
+  const rowDraftsRef = useRef(rowDrafts);
+  rowDraftsRef.current = rowDrafts;
+  const extractorRowsRef = useRef<EtsRow[] | null>(null);
+  const [enteringEditMode, setEnteringEditMode] = useState(false);
+  type SaveEditsPayload = {
+    ops: Parameters<typeof patchJobEtsEdits>[1];
+    /** Row index for per-row blur save; omit for Stop editing batch save. */
+    errorScope?: number;
+  };
+
+  const saveEdits = useMutation({
+    mutationFn: ({ ops }: SaveEditsPayload) => patchJobEtsEdits(jobId, ops),
+    onSuccess: async (_, { errorScope }) => {
+      await queryClient.refetchQueries({ queryKey: resultsQueryKey(jobId) });
+      if (errorScope === undefined) {
+        setBatchEditError(null);
+      } else {
+        setRowEditErrors((current) => {
+          const next = { ...current };
+          delete next[errorScope];
+          return next;
+        });
+      }
+    },
+    onError: (error: Error, { errorScope }) => {
+      const message = etsEditSaveErrorMessage(error);
+      if (errorScope === undefined) {
+        setBatchEditError(message);
+        return;
+      }
+      setRowEditErrors((current) => ({ ...current, [errorScope]: message }));
+    },
+  });
   const extraction = useQuery({
     queryKey: artifactQueryKey("extraction", jobId),
     queryFn: ({ signal }) => getExtractionArtifact(jobId, signal),
@@ -55,6 +115,92 @@ export function JobResults({
       });
     }
   }
+  function fieldsForRow(observationIndex: number, row: EtsRow) {
+    const codes = parseWarnings(row.warnings);
+    const observation = extraction.data?.observations?.[observationIndex];
+    return rowFields(row, codes, observation);
+  }
+
+  function draftForRow(observationIndex: number, row: EtsRow): RowEditDraft {
+    return rowDrafts[observationIndex] ?? draftFromRow(row, fieldsForRow(observationIndex, row));
+  }
+
+  function updateDraftForRow(
+    observationIndex: number,
+    row: EtsRow,
+    update: (draft: RowEditDraft) => RowEditDraft,
+  ) {
+    const previous =
+      rowDraftsRef.current[observationIndex] ??
+      rowDrafts[observationIndex] ??
+      draftFromRow(row, fieldsForRow(observationIndex, row));
+    const next = { ...rowDraftsRef.current, [observationIndex]: update(previous) };
+    rowDraftsRef.current = next;
+    setRowDrafts(next);
+  }
+
+  function saveRow(observationIndex: number, row: EtsRow) {
+    if (saveEdits.isPending && savingRowIndex !== observationIndex) {
+      return;
+    }
+    const baselineRow =
+      queryClient.getQueryData<EtsRowsResponse>(resultsQueryKey(jobId))?.rows[observationIndex] ??
+      results.data?.rows[observationIndex] ??
+      row;
+    const draft =
+      rowDraftsRef.current[observationIndex] ??
+      draftFromRow(baselineRow, fieldsForRow(observationIndex, baselineRow));
+    const extractorRow = extractorRowsRef.current?.[observationIndex] ?? baselineRow;
+    const ops = buildEtsEditOps(observationIndex, baselineRow, extractorRow, draft);
+    if (ops.length === 0) {
+      return;
+    }
+    setSavingRowIndex(observationIndex);
+    saveEdits.mutate(
+      { ops, errorScope: observationIndex },
+      {
+        onSuccess: () => {
+          const body = queryClient.getQueryData<EtsRowsResponse>(resultsQueryKey(jobId));
+          const savedRow = body?.rows[observationIndex];
+          if (savedRow === undefined) {
+            return;
+          }
+          setRowDrafts((current) => {
+            const previous = current[observationIndex] ?? draft;
+            return {
+              ...current,
+              [observationIndex]: syncDraftAfterSave(
+                savedRow,
+                fieldsForRow(observationIndex, savedRow),
+                previous,
+                ops,
+              ),
+            };
+          });
+        },
+        onSettled: () => {
+          setSavingRowIndex(null);
+        },
+      },
+    );
+  }
+
+  function editPropsForRow(observationIndex: number, row: EtsRow): FieldListEditProps | undefined {
+    if (!tableEditMode || results.data === undefined) {
+      return undefined;
+    }
+    const draft = draftForRow(observationIndex, row);
+    const extractorRow = extractorRowsRef.current?.[observationIndex] ?? row;
+    return {
+      draft,
+      extractorRow,
+      onDraftChange: (update) => updateDraftForRow(observationIndex, row, update),
+      onAutoSave: () => saveRow(observationIndex, row),
+      saving: savingRowIndex === observationIndex,
+      error: rowEditErrors[observationIndex] ?? null,
+    };
+  }
+
   function toggleFields(observationIndex: number) {
     setExpanded((open) => {
       const next = new Set(open);
@@ -64,6 +210,43 @@ export function JobResults({
       return next;
     });
   }
+
+  function collectPendingEditOps(): components["schemas"]["JobEtsEditOp"][] {
+    const rowsBody =
+      queryClient.getQueryData<EtsRowsResponse>(resultsQueryKey(jobId)) ?? results.data;
+    if (rowsBody === undefined) {
+      return [];
+    }
+    const ops: components["schemas"]["JobEtsEditOp"][] = [];
+    for (const key of Object.keys(rowDraftsRef.current)) {
+      const observationIndex = Number(key);
+      if (!Number.isInteger(observationIndex)) {
+        continue;
+      }
+      const baselineRow = rowsBody.rows[observationIndex];
+      if (baselineRow === undefined) {
+        continue;
+      }
+      const draft = rowDraftsRef.current[observationIndex];
+      if (draft === undefined) {
+        continue;
+      }
+      const extractorRow = extractorRowsRef.current?.[observationIndex] ?? baselineRow;
+      ops.push(...buildEtsEditOps(observationIndex, baselineRow, extractorRow, draft));
+    }
+    return ops;
+  }
+
+  const collectPendingEditOpsRef = useRef(collectPendingEditOps);
+  collectPendingEditOpsRef.current = collectPendingEditOps;
+
+  usePageHideFlush(tableEditMode, () => {
+    const ops = collectPendingEditOpsRef.current();
+    if (ops.length === 0) {
+      return;
+    }
+    patchJobEtsEditsKeepalive(jobId, ops);
+  });
 
   // Every open list uses the widest label among them, so the values share one left edge.
   // biome-ignore lint/correctness/useExhaustiveDependencies: rerun after the open lists or the rows change.
@@ -116,6 +299,54 @@ export function JobResults({
   const flaggedCount = entries.filter((entry) => entry.flagged).length;
   const shown = hideFlagged ? entries.filter((entry) => !entry.flagged) : entries;
   const allOpen = shown.length > 0 && shown.every((entry) => expanded.has(entry.index));
+
+  function exitTableEditMode() {
+    setTableEditMode(false);
+    setRowDrafts({});
+    extractorRowsRef.current = null;
+    setBatchEditError(null);
+    setRowEditErrors({});
+    setEnterEditError(null);
+  }
+
+  function toggleTableEditMode() {
+    if (saveEdits.isPending) {
+      return;
+    }
+    if (tableEditMode) {
+      const ops = collectPendingEditOps();
+      if (ops.length === 0) {
+        exitTableEditMode();
+        return;
+      }
+      saveEdits.mutate(
+        { ops },
+        {
+          onSuccess: () => {
+            exitTableEditMode();
+          },
+        },
+      );
+      return;
+    }
+    if (enteringEditMode) {
+      return;
+    }
+    setEnteringEditMode(true);
+    void getJobEts(jobId, { source: true })
+      .then((body) => {
+        extractorRowsRef.current = body.rows;
+        setTableEditMode(true);
+        setEnterEditError(null);
+      })
+      .catch(() => {
+        setEnterEditError("Could not load extractor rows for editing. Try again.");
+      })
+      .finally(() => {
+        setEnteringEditMode(false);
+      });
+  }
+
   function setAllOpen(open: boolean) {
     setExpanded((current) => {
       const next = new Set(current);
@@ -147,8 +378,24 @@ export function JobResults({
                 ? `${rowCount(flaggedCount)} hidden. Showing ${shown.length} of ${entries.length}.`
                 : `${rowCount(flaggedCount)} of ${entries.length} flagged.`}
             </p>
+            {(enterEditError !== null || batchEditError !== null) && (
+              <p role="alert" className="results-field-edit-error">
+                {enterEditError ?? batchEditError}
+              </p>
+            )}
             {shown.length > 0 && (
               <div className="results-toolbar-actions">
+                <button
+                  type="button"
+                  className="results-expand-all"
+                  data-results-table-edit
+                  aria-pressed={tableEditMode}
+                  disabled={saveEdits.isPending || enteringEditMode}
+                  onClick={() => toggleTableEditMode()}
+                >
+                  <PenIcon className="results-expand-icon" />
+                  {tableEditMode ? "Stop editing" : "Edit"}
+                </button>
                 <button
                   type="button"
                   className="results-expand-all"
@@ -172,6 +419,8 @@ export function JobResults({
               observations={extraction.data?.observations}
               expanded={expanded}
               onToggleFields={toggleFields}
+              tableEditMode={tableEditMode}
+              editForRow={(observationIndex, row) => editPropsForRow(observationIndex, row)}
             />
           )}
         </>

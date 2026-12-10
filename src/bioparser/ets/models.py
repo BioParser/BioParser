@@ -6,8 +6,10 @@ recorded on ``EtsResult`` rather than repeated per row. Evidence is not an ETS t
 artifact trait code is not a column.
 """
 
+from __future__ import annotations
+
 import re
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -18,10 +20,107 @@ _MEASUREMENT_ID = re.compile(r"^[1-9]\d*$")
 
 
 class EtsRow(BaseModel):
-    """ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns.
+    """ETS row after mapping and curator cell overrides.
 
-    The order follows the stored observation. Columns the artifact does not
-    store sit beside the field they belong with.
+    ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns. The order
+    follows the stored observation. Columns the artifact does not store sit beside the
+    field they belong with. Columns are optional strings unless ETS names a closed
+    vocabulary; curator edits and API responses use this shape with no cross-field rules.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        serialize_by_alias=True,
+    )
+
+    # Optional thesaurus identifier.
+    traitID: str | None = None
+    # A trait list fills this.
+    traitName: str | None = None
+    verbatimTraitName: str | None = None
+
+    # Accepted name. A taxonomy hit fills this with taxonID. A model reading fills it alone.
+    scientificName: str | None = None
+    # Printed subject. Absent when the paper does not name one.
+    verbatimScientificName: str | None = None
+    taxonID: str | None = None
+
+    # The trait list fills the value and the unit. The verbatim fields are printed.
+    traitValue: str | None = None
+    verbatimTraitValue: str | None = None
+    traitUnit: str | None = None
+    verbatimTraitUnit: str | None = None
+
+    # Classification.
+    taxonRank: str | None = None
+    kingdom: str | None = None
+    phylum: str | None = None
+    taxonClass: str | None = Field(default=None, alias="class")
+    order: str | None = None
+    family: str | None = None
+    genus: str | None = None
+
+    # The organism.
+    sex: str | None = None
+    lifeStage: str | None = None
+    age: str | None = None
+    morphotype: str | None = None
+
+    # Where the measurement came from.
+    basisOfRecord: BasisOfRecord | None = None
+    basisOfRecordDescription: str | None = None
+
+    # How the value was measured.
+    measurementMethod: str | None = None
+    measurementResolution: str | None = None
+    measurementRemarks: str | None = None
+    measurementDeterminedBy: str | None = None
+    measurementDeterminedDate: str | None = None
+
+    # Repeated or grouped measurements.
+    aggregateMeasure: Literal["TRUE", "FALSE"] | None = None
+    statisticalMethod: str | None = None
+    # No default. ETS says "Defaults to 1" and "Defaults to 0". A missing value is
+    # empty, because a default would state something the paper did not say.
+    individualCount: str | None = None
+    dispersion: str | None = None
+    measurementValue_min: str | None = None
+    measurementValue_max: str | None = None
+    measurementAccuracy: str | None = None
+
+    # measurementID is assigned for this response.
+    measurementID: str = ""
+    occurrenceID: str | None = None
+    warnings: str = ""
+    references: str | None = None
+
+    # Where and when the organism was recorded.
+    eventID: str | None = None
+    preparations: str | None = None
+    samplingProtocol: str | None = None
+    year: str | None = None
+    month: str | None = None
+    day: str | None = None
+    eventDate: str | None = None
+    locationID: str | None = None
+    habitat: str | None = None
+    decimalLongitude: str | None = None
+    decimalLatitude: str | None = None
+    elevation: str | None = None
+    geodeticDatum: str | None = None
+    verbatimLocality: str | None = None
+    country: str | None = None
+    countryCode: str | None = None
+    occurrenceRemarks: str | None = None
+
+
+class CanonicalEtsRow(BaseModel):
+    """ETS v0.10 row produced by mapping one observation.
+
+    The order follows the stored observation. Columns the artifact does not store sit
+    beside the field they belong with. Cross-field standardization rules apply here,
+    not on :class:`EtsRow` after edits.
     """
 
     model_config = ConfigDict(
@@ -140,3 +239,16 @@ class EtsRow(BaseModel):
         if _MEASUREMENT_ID.fullmatch(value) is None:
             raise ValueError("measurementID is not a decimal integer string")
         return value
+
+
+def ets_row_from_canonical(row: CanonicalEtsRow) -> EtsRow:
+    """Map a canonical row to an :class:`EtsRow` for the API and edits."""
+    data = row.model_dump(by_alias=True)
+    aggregate = data.get("aggregateMeasure")
+    if aggregate is True:
+        data["aggregateMeasure"] = "TRUE"
+    elif aggregate is False:
+        data["aggregateMeasure"] = "FALSE"
+    else:
+        data["aggregateMeasure"] = None
+    return EtsRow.model_validate(data)

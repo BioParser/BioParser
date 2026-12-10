@@ -63,6 +63,7 @@ export function EvidenceDetails({
             <li key={field.key} className={fieldClass(field.key)}>
               <button
                 type="button"
+                className="insp-legend-button"
                 aria-pressed={active === field.key}
                 title="Show this field on the page"
                 onClick={() => onActive(field.key, true)}

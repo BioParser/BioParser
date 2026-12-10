@@ -24,6 +24,7 @@ export default defineConfig(async () => {
     },
     test: {
       environment: "jsdom",
+      setupFiles: ["src/test/setup.ts"],
       // Unit tests only. The browser tests in e2e/ run under Playwright (npm run test:e2e).
       include: ["src/**/*.test.{ts,tsx}"],
       // Vitest stubs CSS files. contrast.test.ts reads the design tokens, so this one is real.

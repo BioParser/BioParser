@@ -25,7 +25,7 @@ export const CSV_COLUMNS = [...ETS_COLUMNS, ...CSV_DATASET_COLUMNS] as const;
 // One header line with the ETS row columns followed by the dataset metadata columns, then
 // one line per row in the order given. Dataset bibliographicCitation and author are written
 // on every row. Values are written as the API returned them: `warnings` keeps its " | "
-// separators, and aggregateMeasure is written as true or false.
+// separators, and aggregateMeasure is written as TRUE or FALSE.
 export function toCsv(rows: readonly EtsRow[], dataset: CsvDatasetMetadata): string {
   const datasetFields = [csvField(dataset.bibliographicCitation), csvField(dataset.author)];
   const lines = [CSV_COLUMNS.join(",")];

@@ -3,7 +3,13 @@
 The helpers judge an observation. They do not write that judgment back.
 """
 
-from bioparser.ets.adapter import DEFAULT_DATASET_AUTHOR, EtsResult, to_ets
+from bioparser.ets.adapter import (
+    DEFAULT_DATASET_AUTHOR,
+    EtsResult,
+    to_canonical_ets_rows,
+    to_ets_dataset,
+    to_ets_rows,
+)
 from bioparser.ets.assess import Assessment, assess
 from bioparser.ets.notices import Notice
 
@@ -16,5 +22,7 @@ __all__ = [
     "EtsResult",
     "Notice",
     "assess",
-    "to_ets",
+    "to_canonical_ets_rows",
+    "to_ets_dataset",
+    "to_ets_rows",
 ]

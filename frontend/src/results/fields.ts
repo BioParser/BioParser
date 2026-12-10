@@ -52,7 +52,7 @@ export function rowFields(
     if (column === "warnings") {
       continue;
     }
-    const value = fieldText(row[column]);
+    const value = rowCellText(row[column]);
     const named = byColumn.get(column) ?? [];
     if (value !== null || named.length > 0) {
       fields.push({
@@ -76,9 +76,12 @@ export function otherCodes(fields: readonly Field[], codes: readonly string[]): 
 }
 
 // aggregateMeasure is the only column that is not text.
-function fieldText(value: string | boolean | null | undefined): string | null {
-  if (typeof value === "boolean") {
-    return value ? "Yes" : "No";
+export function rowCellText(value: string | boolean | null | undefined): string | null {
+  if (value === true || value === "TRUE") {
+    return "Yes";
+  }
+  if (value === false || value === "FALSE") {
+    return "No";
   }
   if (value == null || value.trim() === "") {
     return null;

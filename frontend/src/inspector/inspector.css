@@ -151,6 +151,15 @@
   background: var(--color-surface-muted);
 }
 
+.insp-hand-edit-notice {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  border-left: 3px solid var(--color-border-strong);
+  background: var(--color-surface-muted);
+}
+
 .insp-body > p,
 .insp-body > .insp-waiting {
   margin: var(--space-4);
@@ -625,7 +634,7 @@
   font-size: var(--text-xs);
 }
 
-.insp-legend button {
+.insp-legend .insp-legend-button {
   display: flex;
   flex-wrap: nowrap;
   align-items: baseline;
@@ -636,14 +645,6 @@
   background: transparent;
   font: inherit;
   cursor: pointer;
-}
-
-/* The global button hover is gray. A pill hovers in its own color instead. */
-.insp-legend button:hover,
-.insp-legend button:active,
-.insp-legend button[aria-pressed="true"] {
-  background: transparent;
-  color: inherit;
 }
 
 .insp-grid td {
@@ -820,6 +821,14 @@
 
 .insp-grid td > button:hover {
   background: var(--color-surface-muted);
+}
+
+/* The global button hover is gray. A pill hovers in its own color instead. */
+.insp-legend .insp-legend-button:hover,
+.insp-legend .insp-legend-button:active,
+.insp-legend .insp-legend-button[aria-pressed="true"] {
+  background: transparent;
+  color: inherit;
 }
 
 /* No position on the page. A dashed border would lose to the solid ones next to it in a

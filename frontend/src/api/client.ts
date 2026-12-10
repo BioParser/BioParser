@@ -21,8 +21,6 @@ export type ExtractionArtifact = Schemas["ExtractionArtifact"];
 // A done job's results: one ETS row per observation, in observation order.
 export type EtsRowsResponse = Schemas["EtsRowsResponse"];
 export type EtsRow = Schemas["EtsRow"];
-export type EtsRowPatch = Schemas["EtsRowPatch"];
-export type UpdateEtsRowsRequest = Schemas["UpdateEtsRowsRequest"];
 // One job with the stored record, which the API returns for detail=full.
 export type JobStatusFullResponse =
   | Schemas["JobFullResponse"]
@@ -192,22 +190,43 @@ export function cancelJob(jobId: string, signal?: AbortSignal): Promise<Cancelle
 
 // The ETS rows of a done job. 409 until the job is done; 500 artifact_invalid when the stored
 // extraction artifact cannot be read.
-export function getJobEts(jobId: string, signal?: AbortSignal): Promise<EtsRowsResponse> {
-  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/ets`, { signal });
-}
+export type JobEtsEditOp = Schemas["JobEtsEditOp"];
 
-// Persist curator edits to one or more editable ETS fields of a done job and return the updated rows.
-export function updateJobEts(
+export function patchJobEtsEdits(
   jobId: string,
-  body: UpdateEtsRowsRequest,
-  options?: { signal?: AbortSignal; keepalive?: boolean },
-): Promise<EtsRowsResponse> {
-  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/ets`, {
+  edits: JobEtsEditOp[],
+  signal?: AbortSignal,
+): Promise<Schemas["PatchJobEtsEditsResponse"]> {
+  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/ets/edits`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ edits }),
+    signal,
+  });
+}
+
+// Best-effort save on tab close; errors are ignored because the page is unloading.
+export function patchJobEtsEditsKeepalive(jobId: string, edits: JobEtsEditOp[]): void {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  const apiKey = getApiKey();
+  if (apiKey !== null) {
+    headers.set(API_KEY_HEADER, apiKey);
+  }
+  void fetch(`/api/jobs/${encodeURIComponent(jobId)}/ets/edits`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ edits }),
+    keepalive: true,
+  });
+}
+
+export function getJobEts(
+  jobId: string,
+  options?: { source?: boolean; signal?: AbortSignal },
+): Promise<EtsRowsResponse> {
+  const source = options?.source === true ? "?source=true" : "";
+  return apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/ets${source}`, {
     signal: options?.signal,
-    keepalive: options?.keepalive,
   });
 }
 

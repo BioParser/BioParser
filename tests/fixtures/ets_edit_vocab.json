@@ -1,0 +1,12 @@
+{
+  "sex": ["male", "female", "subadult", "unknown", "hermaphrodite"],
+  "basisOfRecord": [
+    "LivingSpecimen",
+    "PreservedSpecimen",
+    "FossilSpecimen",
+    "literatureData",
+    "traitDatabase",
+    "expertKnowledge"
+  ],
+  "aggregateMeasure": ["TRUE", "FALSE"]
+}

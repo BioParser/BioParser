@@ -216,7 +216,7 @@ export interface paths {
         };
         /**
          * Job Ets
-         * @description The ETS rows for a done job, in observation order, including any saved curator edits.
+         * @description The ETS rows for a done job, in observation order.
          *
          *     A job that is not done has no rows yet.
          */
@@ -226,11 +226,27 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/ets/edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
         /**
-         * Patch Job Ets
-         * @description Persist curator edits to one or more ETS rows of a done job and return the updated rows.
+         * Patch Job Ets Edits
+         * @description Persist curator overrides on ETS cells for a done job.
          */
-        patch: operations["patch_job_ets_api_jobs__job_id__ets_patch"];
+        patch: operations["patch_job_ets_edits_api_jobs__job_id__ets_edits_patch"];
         trace?: never;
     };
     "/api/jobs/{job_id}/artifacts/parser": {
@@ -553,10 +569,12 @@ export interface components {
         };
         /**
          * EtsRow
-         * @description ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns.
+         * @description ETS row after mapping and curator cell overrides.
          *
-         *     The order follows the stored observation. Columns the artifact does not
-         *     store sit beside the field they belong with.
+         *     ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns. The order
+         *     follows the stored observation. Columns the artifact does not store sit beside the
+         *     field they belong with. Columns are optional strings unless ETS names a closed
+         *     vocabulary; curator edits and API responses use this shape with no cross-field rules.
          */
         EtsRow: {
             /** Traitid */
@@ -564,7 +582,7 @@ export interface components {
             /** Traitname */
             traitName?: string | null;
             /** Verbatimtraitname */
-            verbatimTraitName: string;
+            verbatimTraitName?: string | null;
             /** Scientificname */
             scientificName?: string | null;
             /** Verbatimscientificname */
@@ -616,7 +634,7 @@ export interface components {
             /** Measurementdetermineddate */
             measurementDeterminedDate?: string | null;
             /** Aggregatemeasure */
-            aggregateMeasure?: boolean | null;
+            aggregateMeasure?: ("TRUE" | "FALSE") | null;
             /** Statisticalmethod */
             statisticalMethod?: string | null;
             /** Individualcount */
@@ -629,11 +647,17 @@ export interface components {
             measurementValue_max?: string | null;
             /** Measurementaccuracy */
             measurementAccuracy?: string | null;
-            /** Measurementid */
+            /**
+             * Measurementid
+             * @default
+             */
             measurementID: string;
             /** Occurrenceid */
             occurrenceID?: string | null;
-            /** Warnings */
+            /**
+             * Warnings
+             * @default
+             */
             warnings: string;
             /** References */
             references?: string | null;
@@ -671,24 +695,6 @@ export interface components {
             countryCode?: string | null;
             /** Occurrenceremarks */
             occurrenceRemarks?: string | null;
-        };
-        /**
-         * EtsRowPatch
-         * @description Editable ETS field changes for one observation row.
-         */
-        EtsRowPatch: {
-            /**
-             * Row Index
-             * @description Zero-based observation index
-             */
-            row_index: number;
-            /**
-             * Fields
-             * @description Editable ETS column values to set; null or blank clears optional columns
-             */
-            fields: {
-                [key: string]: string | null;
-            };
         };
         /**
          * EtsRowsResponse
@@ -830,6 +836,21 @@ export interface components {
             /** Value */
             value: string;
             passage: components["schemas"]["Citation"];
+        };
+        /**
+         * JobEtsEditOp
+         * @description One curator change to a single ETS cell on an existing row.
+         *
+         *     ``value`` is ``null`` to drop a stored override. Any string, including empty,
+         *     upserts the override.
+         */
+        JobEtsEditOp: {
+            /** Observation Index */
+            observation_index: number;
+            /** Column */
+            column: string;
+            /** Value */
+            value: string | null;
         };
         /**
          * JobFullResponse
@@ -1076,6 +1097,16 @@ export interface components {
                 [key: string]: string | number | boolean;
             };
         };
+        /** PatchJobEtsEditsRequest */
+        PatchJobEtsEditsRequest: {
+            /** Edits */
+            edits: components["schemas"]["JobEtsEditOp"][];
+        };
+        /** PatchJobEtsEditsResponse */
+        PatchJobEtsEditsResponse: {
+            /** Applied */
+            applied: number;
+        };
         /**
          * ProblemCode
          * @description A gap the parse noticed. The parse still succeeded.
@@ -1245,14 +1276,6 @@ export interface components {
              * @description Document title; null or blank clears it
              */
             title: string | null;
-        };
-        /**
-         * UpdateEtsRowsRequest
-         * @description Persist curator edits to one or more ETS rows of a done job.
-         */
-        UpdateEtsRowsRequest: {
-            /** Edits */
-            edits: components["schemas"]["EtsRowPatch"][];
         };
         /**
          * UploadLimitsResponse
@@ -2131,7 +2154,10 @@ export interface operations {
     };
     job_ets_api_jobs__job_id__ets_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When true, return rows straight from extraction without curator overrides. */
+                source?: boolean;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -2205,7 +2231,7 @@ export interface operations {
             };
         };
     };
-    patch_job_ets_api_jobs__job_id__ets_patch: {
+    patch_job_ets_edits_api_jobs__job_id__ets_edits_patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -2216,7 +2242,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateEtsRowsRequest"];
+                "application/json": components["schemas"]["PatchJobEtsEditsRequest"];
             };
         };
         responses: {
@@ -2226,7 +2252,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EtsRowsResponse"];
+                    "application/json": components["schemas"]["PatchJobEtsEditsResponse"];
                 };
             };
             /** @description Unauthorized */

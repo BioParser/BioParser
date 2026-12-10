@@ -28,6 +28,8 @@ export function ResultsTable({
   observations,
   expanded,
   onToggleFields,
+  tableEditMode,
+  editForRow,
 }: {
   entries: Entry[];
   selectedIndex: number | null;
@@ -37,6 +39,12 @@ export function ResultsTable({
   observations?: Observation[];
   expanded: ReadonlySet<number>;
   onToggleFields: (observationIndex: number) => void;
+  tableEditMode: boolean;
+  editForRow?: (
+    observationIndex: number,
+    row: EtsRow,
+    fields: ReturnType<typeof rowFields>,
+  ) => import("./FieldList").FieldListEditProps | undefined;
 }) {
   // With the inspector open, a click selects the row and opens its field list. Clicking the
   // selected row again only toggles that list; selection stays. With the inspector closed there
@@ -145,8 +153,11 @@ export function ResultsTable({
                         otherCodes={otherCodes(fields, codes)}
                         observationNumber={index + 1}
                         onField={
-                          inspectorOpen && onField ? (column) => onField(index, column) : undefined
+                          inspectorOpen && onField && !tableEditMode
+                            ? (column) => onField(index, column)
+                            : undefined
                         }
+                        edit={editForRow?.(index, row, fields)}
                       />
                     </td>
                   </tr>

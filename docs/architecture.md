@@ -266,7 +266,6 @@ Convention:
 | Uploaded PDF | `pdf/<pdf-checksum>` | `pdf_path(checksum)` |
 | Parser artifact | `pdf/<pdf-checksum>/parsed/<backend-segments>` | `parse_result_path(checksum, segments)` |
 | Extraction artifact | `<parse-result-path>/extracted/<extractor-segments>` | `extract_result_path(parse_result_ref, segments)` |
-| Curator ETS edits | `jobs/<job-id>/ets-edits` | `ets_edits_path(job_id)` |
 
 - `<pdf-checksum>` is the sha256 of the PDF bytes, from `bioparser.hashing`.
 - `<backend-segments>` and `<extractor-segments>` are defined by each parser or extractor
@@ -321,7 +320,6 @@ The `ArtifactStorage` protocol abstracts storage operations so components remain
 independent of local paths or cloud storage SDKs:
 
 - `store(content, metadata) -> str`
-- `replace(content, metadata) -> str`
 - `retrieve(artifact_path) -> bytes`
 - `retrieve_metadata(artifact_path) -> ArtifactMetadata`
 - `retrieve_artifact(artifact_path) -> StoredArtifact`
@@ -329,17 +327,14 @@ independent of local paths or cloud storage SDKs:
 
 The `FileSystemArtifactStorage` implementation stores artifacts inside a configurable root
 directory using an atomic layout (`{artifact_path}.{blob_id}.data` and `{artifact_path}.meta.json`).
-Payloads are written as immutable blobs first, followed by an atomic link (`store`, on creation)
-or atomic rename (`replace`, for mutable curator overlays such as `jobs/<job-id>/ets-edits`)
-of the metadata JSON file as the single commit point. If the artifact already exists on `store`,
+Payloads are written as immutable blobs first, followed by an atomic link (`store`) of the
+metadata JSON file as the single commit point. If the artifact already exists on `store`,
 an error is natively raised. This guarantees that simultaneous writes cannot interleave
-or mismatch payload and metadata, eliminates fragile lock files, and allows readers to safely resolve the exact
-committed blob. Corrupted metadata or mismatched content sizes are detected and raised as `StoragePayloadError`.
+or mismatch payload and metadata, and allows readers to safely resolve the exact committed
+blob. Corrupted metadata or mismatched content sizes are detected and raised as `StoragePayloadError`.
 Artifact paths are strictly validated using an allowlist regex and verified
-via `is_relative_to` to prevent path traversal outside the storage root. Concurrent
-`PATCH /api/jobs/{job_id}/ets` read-modify-write cycles are serialized per job inside the
-API process (assuming a single-worker API deployment; scaling to multiple API workers or
-replicas requires cross-process locking or compare-and-swap on `replace`). Future
+via `is_relative_to` to prevent path traversal outside the storage root. Curator ETS cell
+overrides live in Postgres (`job_ets_edits`), not in artifact storage. Future
 S3-compatible backends implement the same interface without changing pipeline contracts.
 
 ### Parser artifact

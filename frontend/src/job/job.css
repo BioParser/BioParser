@@ -154,8 +154,11 @@
   text-align: left;
 }
 
-.insp-menu-list button:hover:not(:disabled),
 .insp-menu-list button:focus-visible {
+  background: var(--color-surface-muted);
+}
+
+.insp-menu-list button:hover:not(:disabled) {
   background: var(--color-surface-muted);
 }
 
@@ -297,7 +300,8 @@
   font-size: var(--text-base);
 }
 
-.document-title-editor form button {
+.insp-job .document-title-editor form button[type="submit"],
+.insp-job .document-title-editor form button[type="button"] {
   flex: none;
   height: 2rem;
   min-height: 2rem;

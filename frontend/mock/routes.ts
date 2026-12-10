@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect } from "vite";
-import type { components } from "../src/api/schema.ts";
+import type { components } from "../src/api/schema";
 import {
-  checksum as defaultChecksum,
   emptyEts,
   emptyExtraction,
   fullResults,
@@ -13,9 +12,10 @@ import {
   showcaseResults,
   tableResults,
   textResults,
-} from "./data.ts";
-import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids.ts";
-import { INITIAL_JOBS, type JobJson, job, jobJson, type MockJob } from "./jobs.ts";
+} from "./data";
+import { applyEtsEditPatch, MockEtsEditError, mergeEtsResponse, resetEtsEdits } from "./etsEdits";
+import { LONG_NAME, STORED_SUM, STORED_TITLE } from "./ids";
+import { INITIAL_JOBS, type JobJson, job, jobJson, type MockJob } from "./jobs";
 
 type Schemas = components["schemas"];
 type JsonBody =
@@ -28,6 +28,7 @@ type JsonBody =
   | Schemas["ErrorResponse"]
   | Schemas["HTTPValidationError"]
   | Schemas["EtsRowsResponse"]
+  | Schemas["PatchJobEtsEditsResponse"]
   | Schemas["ExtractionArtifact"]
   | Schemas["ParserArtifact"]
   | JobJson
@@ -36,44 +37,17 @@ type JsonBody =
 // A mock API for `npm run dev:mock` and for Playwright's `vite preview`. Adding an endpoint
 // is one entry in ROUTES. Job routes share the fixture list, which DELETE can change.
 
-const EDITABLE_COLUMN_LIST = [
-  "verbatimTraitName",
-  "scientificName",
-  "verbatimScientificName",
-  "verbatimTraitValue",
-  "verbatimTraitUnit",
-  "taxonRank",
-  "sex",
-  "lifeStage",
-  "measurementMethod",
-  "measurementRemarks",
-  "measurementDeterminedBy",
-  "statisticalMethod",
-  "individualCount",
-  "dispersion",
-  "measurementValue_min",
-  "measurementValue_max",
-  "measurementAccuracy",
-  "references",
-  "verbatimLocality",
-] as const;
-
-type EditableColumn = (typeof EDITABLE_COLUMN_LIST)[number];
-const EDITABLE_COLUMNS = new Set<string>(EDITABLE_COLUMN_LIST);
-
 type StoredDocument = Schemas["DocumentMetadataResponse"];
 
 type MockState = {
   jobs: MockJob[];
   documents: StoredDocument[];
-  etsByJob: Map<string, Schemas["EtsRowsResponse"]>;
 };
 
 function createMockState(): MockState {
   return {
     jobs: structuredClone(INITIAL_JOBS),
     documents: [storedDocument()],
-    etsByJob: new Map(),
   };
 }
 
@@ -82,7 +56,6 @@ export const MOCK_RESET_PATH = "/_mock/reset";
 type Ctx = {
   jobs: MockJob[];
   documents: StoredDocument[];
-  etsByJob: Map<string, Schemas["EtsRowsResponse"]>;
   response: ServerResponse;
   request: IncomingMessage;
 };
@@ -176,34 +149,6 @@ function badJson(response: ServerResponse) {
     ],
   };
   send(response, 400, body);
-}
-
-function invalidParser(response: ServerResponse, parser: string) {
-  const body: Schemas["HTTPValidationError"] = {
-    detail: [
-      {
-        loc: ["body", "parser"],
-        msg: "Input should be 'mineru'",
-        type: "literal_error",
-        input: parser,
-      },
-    ],
-  };
-  send(response, 422, body);
-}
-
-function invalidExtractor(response: ServerResponse, extractor: string) {
-  const body: Schemas["HTTPValidationError"] = {
-    detail: [
-      {
-        loc: ["body", "extractor"],
-        msg: "Input should be 'default'",
-        type: "literal_error",
-        input: extractor,
-      },
-    ],
-  };
-  send(response, 422, body);
 }
 
 function formParts(
@@ -325,17 +270,9 @@ const ROUTES: Route[] = [
       void readBody(request).then((body) => {
         let parser: MockJob["parser"] = "mineru";
         try {
-          const parsed = jsonBody(body) as { parser?: string; extractor?: string };
-          if (parsed.extractor !== undefined && parsed.extractor !== "default") {
-            invalidExtractor(response, parsed.extractor);
-            return;
-          }
-          if (parsed.parser !== undefined && parsed.parser !== "mineru") {
-            invalidParser(response, parsed.parser);
-            return;
-          }
-          if (parsed.parser === "mineru") {
-            parser = "mineru";
+          const parsed = jsonBody(body) as { parser?: string };
+          if (parsed.parser === "default" || parsed.parser === "mineru") {
+            parser = parsed.parser;
           }
         } catch {
           badJson(response);
@@ -395,11 +332,13 @@ const ROUTES: Route[] = [
         ...item,
         status: "cancelled" as const,
         cancelledStage: item.status,
-        finishedAt: new Date().toISOString(),
       };
       jobs[index] = cancelled;
-      // The UI cancels with detail=full; the mock answers every job read with the full body.
-      send(response, 200, jobJson(cancelled));
+      send(response, 200, {
+        job_id: item.id,
+        status: "cancelled",
+        cancelled_stage: item.status,
+      });
     },
     "POST",
   ),
@@ -417,9 +356,7 @@ const ROUTES: Route[] = [
         }
         const title = parsed.title?.trim() || null;
         for (const item of jobs) {
-          if ((item.documentChecksum ?? defaultChecksum) === match[1]) {
-            item.title = title;
-          }
+          item.title = title;
         }
         const document = documents.find((item) => item.checksum === match[1]);
         if (document !== undefined) {
@@ -448,150 +385,89 @@ const ROUTES: Route[] = [
   ),
   jobRoute(
     /^\/api\/jobs\/([^/]+)\/ets$/,
-    ({ etsByJob, response }, item) => sendResults(response, item, true, etsByJob),
+    ({ response, request }, item) => {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const source = url.searchParams.get("source") === "true";
+      sendResults(response, item, true, source);
+    },
     "GET",
   ),
   jobRoute(
-    /^\/api\/jobs\/([^/]+)\/ets$/,
-    ({ etsByJob, response, request }, item) => {
-      if (item.status !== "done" || item.extraction === "none") {
+    /^\/api\/jobs\/([^/]+)\/ets\/edits$/,
+    ({ response, request }, item) => {
+      if (item.extraction === "none") {
         send(response, 409, notReady("The job has no results yet."));
         return;
       }
-      void readBody(request)
-        .then((body) => {
-          let parsed: unknown;
-          try {
-            parsed = jsonBody(body);
-          } catch {
-            badJson(response);
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk) => chunks.push(chunk as Buffer));
+      request.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let body: components["schemas"]["PatchJobEtsEditsRequest"];
+        try {
+          body = JSON.parse(raw) as components["schemas"]["PatchJobEtsEditsRequest"];
+        } catch {
+          send(response, 422, error("invalid_ets_edit", "ETS edit is not valid"));
+          return;
+        }
+        if (!Array.isArray(body.edits) || body.edits.length === 0) {
+          send(response, 422, error("invalid_ets_edit", "ETS edit is not valid"));
+          return;
+        }
+        const sourceBody = resolveEtsBody(item);
+        try {
+          send(response, 200, applyEtsEditPatch(item.id, body, sourceBody?.rows));
+        } catch (caught) {
+          if (caught instanceof MockEtsEditError) {
+            send(response, 422, error("invalid_ets_edit", caught.message));
             return;
           }
-          const edits =
-            typeof parsed === "object" && parsed !== null && "edits" in parsed
-              ? (parsed as { edits?: unknown }).edits
-              : undefined;
-          if (!Array.isArray(edits) || edits.length === 0) {
-            send(response, 422, error("invalid_ets_edit", "edits must be a non-empty array"));
-            return;
-          }
-          const current = getMutableEts(item, etsByJob);
-          for (const rawPatch of edits) {
-            if (typeof rawPatch !== "object" || rawPatch === null || Array.isArray(rawPatch)) {
-              send(response, 422, error("invalid_ets_edit", "each edit must be an object"));
-              return;
-            }
-            const patch = rawPatch as { row_index?: unknown; fields?: unknown };
-            if (
-              typeof patch.row_index !== "number" ||
-              !Number.isInteger(patch.row_index) ||
-              patch.row_index < 0 ||
-              patch.row_index >= current.rows.length
-            ) {
-              send(response, 422, error("invalid_ets_edit", "row_index is out of range"));
-              return;
-            }
-            if (
-              typeof patch.fields !== "object" ||
-              patch.fields === null ||
-              Array.isArray(patch.fields)
-            ) {
-              send(response, 422, error("invalid_ets_edit", "fields must be an object"));
-              return;
-            }
-            const entries = Object.entries(patch.fields as Record<string, unknown>);
-            if (entries.length === 0) {
-              send(response, 422, error("invalid_ets_edit", "fields cannot be empty"));
-              return;
-            }
-            const row = current.rows[patch.row_index];
-            for (const [column, rawValue] of entries) {
-              if (!EDITABLE_COLUMNS.has(column)) {
-                send(
-                  response,
-                  422,
-                  error("invalid_ets_edit", `Unknown editable column: ${column}`),
-                );
-                return;
-              }
-              if (rawValue !== null && typeof rawValue !== "string") {
-                send(
-                  response,
-                  422,
-                  error("invalid_ets_edit", `${column} must be a string or null`),
-                );
-                return;
-              }
-              const col = column as EditableColumn;
-              const cleaned = rawValue === null || rawValue.trim() === "" ? null : rawValue;
-              if (col === "verbatimTraitName") {
-                if (cleaned === null) {
-                  send(
-                    response,
-                    422,
-                    error("invalid_ets_edit", "verbatimTraitName cannot be empty"),
-                  );
-                  return;
-                }
-                row[col] = cleaned;
-              } else {
-                if (col === "scientificName" && cleaned !== row.scientificName) {
-                  row.taxonID = null;
-                }
-                row[col] = cleaned;
-              }
-            }
-          }
-          etsByJob.set(item.id, current);
-          send(response, 200, current);
-        })
-        .catch(() => {
-          if (!response.writableEnded) {
-            send(response, 503, error("storage_unavailable", "Failed to read request body"));
-          }
-        });
+          throw caught;
+        }
+      });
     },
     "PATCH",
   ),
   jobRoute(
     /^\/api\/jobs\/([^/]+)\/artifacts\/extraction$/,
-    ({ etsByJob, response }, item) => sendResults(response, item, false, etsByJob),
+    ({ response }, item) => sendResults(response, item, false),
     "GET",
   ),
 ];
 
-function baseEts(item: MockJob): Schemas["EtsRowsResponse"] {
-  if (item.extraction === "empty") return emptyEts;
-  if (item.extraction === "showcase") return showcaseResults.ets;
-  if (item.extraction === "text") return textResults.ets;
-  if (item.extraction === "ranges") return rangeResults.ets;
-  if (item.extraction === "full") return fullResults.ets;
-  return tableResults.ets;
+function resolveEtsBody(item: MockJob) {
+  if (item.extraction === "none" || item.extraction === "empty") {
+    return item.extraction === "empty" ? emptyEts : undefined;
+  }
+  let body = tableResults;
+  if (item.extraction === "showcase") {
+    body = showcaseResults;
+  } else if (item.extraction === "text") {
+    body = textResults;
+  } else if (item.extraction === "ranges") {
+    body = rangeResults;
+  } else if (item.extraction === "full") {
+    body = fullResults;
+  }
+  return body.ets;
 }
 
-function getMutableEts(
-  item: MockJob,
-  etsByJob: Map<string, Schemas["EtsRowsResponse"]>,
-): Schemas["EtsRowsResponse"] {
-  return structuredClone(etsByJob.get(item.id) ?? baseEts(item));
-}
-
-function sendResults(
-  response: ServerResponse,
-  item: MockJob,
-  asEts: boolean,
-  etsByJob: Map<string, Schemas["EtsRowsResponse"]>,
-) {
+function sendResults(response: ServerResponse, item: MockJob, asEts: boolean, source = false) {
   if (item.extraction === "none") {
     send(response, 409, notReady("The job has no results yet."));
     return;
   }
-  if (asEts) {
-    send(response, 200, etsByJob.get(item.id) ?? baseEts(item));
+  if (item.extraction === "empty") {
+    send(response, 200, asEts ? emptyEts : emptyExtraction);
     return;
   }
-  if (item.extraction === "empty") {
-    send(response, 200, emptyExtraction);
+  const ets = resolveEtsBody(item);
+  if (ets === undefined) {
+    send(response, 409, notReady("The job has no results yet."));
+    return;
+  }
+  if (asEts) {
+    send(response, 200, source ? ets : mergeEtsResponse(item.id, ets));
     return;
   }
   let body = tableResults;
@@ -614,6 +490,7 @@ export function attachMock(middlewares: Connect.Server) {
     const method = (request.method ?? "GET").toUpperCase();
     if (path === MOCK_RESET_PATH && method === "POST") {
       state = createMockState();
+      resetEtsEdits();
       response.statusCode = 204;
       response.end();
       return;
@@ -623,16 +500,7 @@ export function attachMock(middlewares: Connect.Server) {
       if (route.method !== undefined && route.method !== method) continue;
       const match = path.match(route.pattern);
       if (match === null) continue;
-      route.handle(
-        {
-          jobs: state.jobs,
-          documents: state.documents,
-          etsByJob: state.etsByJob,
-          response,
-          request,
-        },
-        match,
-      );
+      route.handle({ jobs: state.jobs, documents: state.documents, response, request }, match);
       return;
     }
     send(response, 404, error("job_not_found", "Not found"));

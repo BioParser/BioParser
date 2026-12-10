@@ -17,6 +17,7 @@ export function EvidencePanel({
   onJump,
   active,
   onActive,
+  tableHandEdited = false,
 }: {
   job: JobStatusFullResponse | undefined;
   observationCount: number;
@@ -29,6 +30,8 @@ export function EvidencePanel({
   active: string | null;
   // `toggle` is true only for the colored legend chips.
   onActive: (field: string, toggle?: boolean) => void;
+  /** The results table row has hand-edited cells; evidence still shows extraction. */
+  tableHandEdited?: boolean;
 }) {
   if (inspectorAccess(job) !== "full") {
     return (
@@ -89,14 +92,22 @@ export function EvidencePanel({
     );
   }
   return (
-    <EvidenceDetails
-      fields={resolved.fields}
-      targets={resolved.targets}
-      blocks={blocks}
-      page={page}
-      onJump={onJump}
-      active={active}
-      onActive={onActive}
-    />
+    <>
+      {tableHandEdited && (
+        <p className="insp-hand-edit-notice" role="note">
+          Some values in the results table were edited by hand. The evidence below is still the
+          extracted text.
+        </p>
+      )}
+      <EvidenceDetails
+        fields={resolved.fields}
+        targets={resolved.targets}
+        blocks={blocks}
+        page={page}
+        onJump={onJump}
+        active={active}
+        onActive={onActive}
+      />
+    </>
   );
 }

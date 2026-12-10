@@ -2,17 +2,13 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import (
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictInt,
-    StrictStr,
-    field_validator,
-)
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from bioparser.ets.edits import EditableEtsColumn
+from bioparser.ets.edits import (
+    MAX_EDIT_COLUMN_LENGTH,
+    MAX_EDIT_VALUE_LENGTH,
+    MAX_PATCH_ETS_EDITS,
+)
 from bioparser.ets.models import EtsRow
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, ExtractorName
 from bioparser.hashing import Sha256Hex
@@ -158,24 +154,30 @@ class EtsRowsResponse(BaseModel):
     rows: list[EtsRow]
 
 
-class EtsRowPatch(BaseModel):
-    """Editable ETS field changes for one observation row."""
+class JobEtsEditOp(BaseModel):
+    """One curator change to a single ETS cell on an existing row.
+
+    ``value`` is ``null`` to drop a stored override. Any string, including empty,
+    upserts the override.
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    row_index: StrictInt = Field(ge=0, description="Zero-based observation index")
-    fields: dict[EditableEtsColumn, StrictStr | None] = Field(
-        min_length=1,
-        description="Editable ETS column values to set; null or blank clears optional columns",
-    )
+    observation_index: int = Field(ge=0)
+    column: str = Field(min_length=1, max_length=MAX_EDIT_COLUMN_LENGTH)
+    value: str | None = Field(max_length=MAX_EDIT_VALUE_LENGTH)
 
 
-class UpdateEtsRowsRequest(BaseModel):
-    """Persist curator edits to one or more ETS rows of a done job."""
-
+class PatchJobEtsEditsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    edits: list[EtsRowPatch] = Field(min_length=1, max_length=1000)
+    edits: list[JobEtsEditOp] = Field(min_length=1, max_length=MAX_PATCH_ETS_EDITS)
+
+
+class PatchJobEtsEditsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    applied: int = Field(ge=0)
 
 
 JobStatusResponse = (
@@ -227,9 +229,6 @@ class UpdateDocumentRequest(BaseModel):
     def _bound_raw_title_length(cls, value: str | None) -> str | None:
         # Checked in Python rather than pydantic-core max_length so lone surrogates
         # (which sanitize_title strips) do not crash Starlette's JSON error renderer.
-        # Raising http_error directly returns our standard 422 ErrorResponse instead
-        # of FastAPI's HTTPValidationError (which ignores hide_input_in_errors and
-        # would echo large inputs or crash on lone surrogates > MAX_RAW_TITLE_LENGTH).
         if value is not None and len(value) > MAX_RAW_TITLE_LENGTH:
             raise http_error(422, TITLE_TOO_LONG)
         return value
