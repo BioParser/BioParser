@@ -99,16 +99,16 @@ input[type="file"]::file-selector-button {
   cursor: pointer;
 }
 
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 button:hover:not(:disabled),
 .button:hover {
   border-color: var(--color-text-muted);
   background: var(--color-surface-muted);
   color: var(--color-text);
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .button-primary,

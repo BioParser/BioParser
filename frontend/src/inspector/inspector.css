@@ -634,7 +634,7 @@
   font-size: var(--text-xs);
 }
 
-.insp-legend button {
+.insp-legend .insp-legend-button {
   display: flex;
   flex-wrap: nowrap;
   align-items: baseline;
@@ -645,14 +645,6 @@
   background: transparent;
   font: inherit;
   cursor: pointer;
-}
-
-/* The global button hover is gray. A pill hovers in its own color instead. */
-.insp-legend button:hover,
-.insp-legend button:active,
-.insp-legend button[aria-pressed="true"] {
-  background: transparent;
-  color: inherit;
 }
 
 .insp-grid td {
@@ -829,6 +821,14 @@
 
 .insp-grid td > button:hover {
   background: var(--color-surface-muted);
+}
+
+/* The global button hover is gray. A pill hovers in its own color instead. */
+.insp-legend .insp-legend-button:hover,
+.insp-legend .insp-legend-button:active,
+.insp-legend .insp-legend-button[aria-pressed="true"] {
+  background: transparent;
+  color: inherit;
 }
 
 /* No position on the page. A dashed border would lose to the solid ones next to it in a

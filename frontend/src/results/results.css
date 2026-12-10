@@ -236,14 +236,14 @@
   cursor: pointer;
 }
 
-.results-field-revert-btn:hover:not(:disabled) {
-  color: var(--color-text);
-  background: var(--color-surface-muted);
-}
-
 .results-field-revert-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.results-field-revert-btn:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-surface-muted);
 }
 
 .results-field-edit-error {
@@ -357,6 +357,12 @@
   width: 15%;
 }
 
+.insp-left .results-table th:first-child {
+  width: var(--chevron-col);
+  padding-left: var(--space-3);
+  padding-right: 0;
+}
+
 /* One line in the wide table. A name that does not fit ends in an ellipsis.
    The open field list is outside these cells, so it still wraps. */
 .insp-left .results-table thead th:nth-child(n + 3):nth-child(-n + 6),
@@ -388,12 +394,6 @@
   height: 1px;
   padding: 0;
   vertical-align: middle;
-}
-
-.insp-left .results-table th:first-child {
-  width: var(--chevron-col);
-  padding-left: var(--space-3);
-  padding-right: 0;
 }
 
 .insp-left .results-chevron {
@@ -559,25 +559,6 @@
     border-top: 1px solid var(--color-border);
   }
 
-  .insp-left .results-table tr.results-fields-row td {
-    display: block;
-  }
-
-  .insp-left .results-table tbody tr:not(.results-fields-row) td {
-    display: block;
-    min-width: 0;
-    padding: 1px 0;
-    border: 0;
-  }
-
-  .insp-left .results-table tbody tr td.results-chevron-cell {
-    width: auto;
-    min-width: 1.25rem;
-    max-width: none;
-    height: auto;
-    padding: 0;
-  }
-
   .insp-left .results-table td:nth-child(1) {
     grid-area: chevron;
     align-self: center;
@@ -609,6 +590,25 @@
     grid-area: flag;
     justify-self: end;
     align-self: center;
+  }
+
+  .insp-left .results-table tr.results-fields-row td {
+    display: block;
+  }
+
+  .insp-left .results-table tbody tr:not(.results-fields-row) td {
+    display: block;
+    min-width: 0;
+    padding: 1px 0;
+    border: 0;
+  }
+
+  .insp-left .results-table tbody tr td.results-chevron-cell {
+    width: auto;
+    min-width: 1.25rem;
+    max-width: none;
+    height: auto;
+    padding: 0;
   }
 
   .insp-left .results-table .results-taxon,
@@ -645,28 +645,28 @@
     display: none;
   }
 
-  .insp-left .results-table td:nth-child(1),
-  .insp-left .results-table td:nth-child(2) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(1),
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(2) {
     align-self: center;
   }
 
-  .insp-left .results-table td:nth-child(3) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(3) {
     color: var(--color-text-muted);
     font-style: italic;
   }
 
-  .insp-left .results-table td:nth-child(5) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(5) {
     font-variant-numeric: tabular-nums;
   }
 
-  .insp-left .results-table td:nth-child(6) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(6) {
     width: auto;
     min-width: 0;
     max-width: none;
     justify-self: end;
   }
 
-  .insp-left .results-table td:nth-child(6):has(.results-empty) {
+  .insp-left .results-table tbody tr:not(.results-fields-row) td:nth-child(6):has(.results-empty) {
     display: none;
   }
 }
