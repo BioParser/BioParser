@@ -12,6 +12,16 @@ type EtsRow = Schemas["EtsRow"];
  * Used from mock/data.ts in Node/Vite. Not loaded in the browser.
  */
 
+// The fixture PDF is tests/parser/fixtures/plos-biology-1002000.pdf.
+export const FIXTURE_BIBLIOGRAPHIC_CITATION =
+  "Lewitus, E., Kelava, I., Kalinka, A. T., Tomancak, P. and Huttner, W. B. (2014) An Adaptive Threshold in Mammalian Neocortical Evolution, PLoS Biol, 12(11), e1002000.";
+
+function datasetMetadata(
+  bibliographicCitation: string | null,
+): Pick<Schemas["EtsRowsResponse"], "author" | "bibliographicCitation"> {
+  return { author: "BioParser", bibliographicCitation };
+}
+
 export const EXAMPLE_WARNINGS: Record<number, [string, Partial<EtsRow>]> = {
   0: [
     "not_numeric:individualCount | not_a_date:eventDate",
@@ -433,7 +443,11 @@ function citationText(field: unknown): string {
   throw new TypeError("observation field is not a citation");
 }
 
-export function etsRows(observations: Observation[], checksum: string): Schemas["EtsRowsResponse"] {
+export function etsRows(
+  observations: Observation[],
+  checksum: string,
+  bibliographicCitation: string | null = FIXTURE_BIBLIOGRAPHIC_CITATION,
+): Schemas["EtsRowsResponse"] {
   const rows: EtsRow[] = [];
 
   for (let index = 0; index < observations.length; index++) {
@@ -468,28 +482,34 @@ export function etsRows(observations: Observation[], checksum: string): Schemas[
     // No traitID / traitName / traitValue: that standardization layer is not supported yet.
     rows.push(row);
   }
-  return { bibliographicCitation: null, author: "BioParser", rows };
+  return { ...datasetMetadata(bibliographicCitation), rows };
 }
 
-export function buildExtraction(observations: Observation[]): Schemas["ExtractionArtifact"] {
+export function buildExtraction(
+  observations: Observation[],
+  bibliographicCitation: string | null = FIXTURE_BIBLIOGRAPHIC_CITATION,
+): Schemas["ExtractionArtifact"] {
   return {
     schema_version: "2",
     extractor: "default",
     extractor_version: "2",
     observations,
+    bibliographicCitation,
   };
 }
 
 export function buildEts(
   observations: Observation[],
   checksum: string,
+  bibliographicCitation: string | null = FIXTURE_BIBLIOGRAPHIC_CITATION,
 ): Schemas["EtsRowsResponse"] {
-  return etsRows(observations, checksum);
+  return etsRows(observations, checksum, bibliographicCitation);
 }
 
 export function buildResults(
   parser: unknown,
   checksum: string,
+  bibliographicCitation: string | null = FIXTURE_BIBLIOGRAPHIC_CITATION,
 ): {
   extraction: Schemas["ExtractionArtifact"];
   ets: Schemas["EtsRowsResponse"];
@@ -500,21 +520,22 @@ export function buildResults(
     ...textObservations(parser, 3),
   ];
   return {
-    extraction: buildExtraction(observations),
-    ets: buildEts(observations, checksum),
+    extraction: buildExtraction(observations, bibliographicCitation),
+    ets: buildEts(observations, checksum, bibliographicCitation),
   };
 }
 
 export function buildRangeResults(
   parser: unknown,
   checksum: string,
+  bibliographicCitation: string | null = FIXTURE_BIBLIOGRAPHIC_CITATION,
 ): {
   extraction: Schemas["ExtractionArtifact"];
   ets: Schemas["EtsRowsResponse"];
 } {
   const observations = rangeValueObservations(parser);
   return {
-    extraction: buildExtraction(observations),
-    ets: buildEts(observations, checksum),
+    extraction: buildExtraction(observations, bibliographicCitation),
+    ets: buildEts(observations, checksum, bibliographicCitation),
   };
 }

@@ -144,7 +144,7 @@ export const INITIAL_JOBS: MockJob[] = [
     ...ran("2026-12-04T16:00:00Z", 40, 2, 15),
     extraction: "empty",
   }),
-  job(IDS.done, "done, table cells.pdf", "2026-12-04T15:40:00Z", {
+  job(IDS.done, "done, table cells, with citation.pdf", "2026-12-04T15:40:00Z", {
     ...done,
     ...ran("2026-12-04T15:40:00Z", 95, 3, 140),
     extraction: "tables",
@@ -154,12 +154,12 @@ export const INITIAL_JOBS: MockJob[] = [
     ...ran("2026-12-04T15:20:00Z", 130, 4, 210),
     extraction: "showcase",
   }),
-  job(IDS.doneSecond, "done, observations.pdf", "2026-12-04T15:00:00Z", {
+  job(IDS.doneSecond, "done, observations, no citation.pdf", "2026-12-04T15:00:00Z", {
     ...done,
     ...ran("2026-12-04T15:00:00Z", 70, 2, 95),
     extraction: "text",
   }),
-  job(IDS.doneRanges, "done, range bounds.pdf", "2026-12-04T14:50:00Z", {
+  job(IDS.doneRanges, "done, range bounds, no citation.pdf", "2026-12-04T14:50:00Z", {
     ...done,
     ...ran("2026-12-04T14:50:00Z", 80, 3, 110),
     extraction: "ranges",
