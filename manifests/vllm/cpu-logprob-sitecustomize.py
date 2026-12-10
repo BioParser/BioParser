@@ -90,6 +90,9 @@ class _PatchCpuInt8Fallback:
                     w = getattr(layer, "weight", None)
                     # If zentorch/sgl-kernel/oneDNN succeeded, layer.weight is
                     # already emptied (numel() == 0), so leave it untouched.
+                    # aten._weight_int8pack_mm crashes when K is not aligned.
+                    # AVX-512 needs a multiple of 16. AVX2 needs a multiple of 8.
+                    # Require 16 so both are safe.
                     if (
                         w is None
                         or w.is_meta
@@ -97,6 +100,7 @@ class _PatchCpuInt8Fallback:
                         or w.ndim != 2
                         or w.numel() == 0
                         or w.dtype != torch.bfloat16
+                        or w.size(1) % 16 != 0
                     ):
                         return
                     w_f32 = w.detach().float()

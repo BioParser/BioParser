@@ -91,10 +91,10 @@ spec:
               readOnly: true
           resources:
             requests:
-              cpu: "14"
+              cpu: "12"
               memory: "32Gi"
             limits:
-              cpu: "14"
+              cpu: "12"
               memory: "40Gi"
       volumes:
         - name: qwen-storage

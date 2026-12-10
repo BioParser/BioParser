@@ -198,26 +198,29 @@ log.setLevel(logging.INFO)
 log.addHandler(_Cap())
 
 # 1. Removable 2D bf16 fallback -> packed to int8, weight emptied, handles 2D/3D/non-contig/bias/M=0
-w = torch.FakeTensor([1.27, -0.635, 0.0, 2.54], (2, 2), dtype=torch.bfloat16)
+# K=16 is aligned. Extra zeros keep the same products as the K=2 case.
+row0 = [1.27, -0.635] + [0.0] * 14
+row1 = [0.0, 2.54] + [0.0] * 14
+w = torch.FakeTensor(row0 + row1, (2, 16), dtype=torch.bfloat16)
 bias = torch.FakeTensor([0.5, -0.25], (2,), dtype=torch.bfloat16)
 layer = SimpleNamespace(weight=w)
 dispatch_cpu_unquantized_gemm(layer, remove_weight=True)
 assert layer.weight.numel() == 0
 assert layer.weight.dtype == torch.bfloat16
 
-x2 = torch.FakeTensor([1.0, 2.0], (1, 2), dtype=torch.bfloat16)
+x2 = torch.FakeTensor([1.0, 2.0] + [0.0] * 14, (1, 16), dtype=torch.bfloat16)
 out2 = layer.cpu_linear(x2, layer.weight, bias)
 assert out2.shape == (1, 2)
 assert abs(out2.data[0] - (1.27 - 1.27 + 0.5)) < 0.05
 assert abs(out2.data[1] - (5.08 - 0.25)) < 0.05
 
 # Second packed layer should not repeat the one-time INFO log
-layer2 = SimpleNamespace(weight=torch.FakeTensor([1.0, 1.0, 1.0, 1.0], (2, 2), dtype=torch.bfloat16))
+layer2 = SimpleNamespace(weight=torch.FakeTensor([1.0] * 32, (2, 16), dtype=torch.bfloat16))
 dispatch_cpu_unquantized_gemm(layer2, remove_weight=True)
 assert len(records) == 1 and 'aten._weight_int8pack_mm' in records[0]
 
 # 3D non-contiguous fp32 input converts to bf16 contiguous and restores shape/dtype
-x3 = torch.FakeTensor([1.0, 0.0, 0.0, 1.0], (1, 2, 2), dtype=torch.float32, contiguous=False)
+x3 = torch.FakeTensor([1.0, 0.0] + [0.0] * 14 + [0.0, 1.0] + [0.0] * 14, (1, 2, 16), dtype=torch.float32, contiguous=False)
 out3 = layer.cpu_linear(x3, layer.weight, None)
 assert out3.shape == (1, 2, 2) and out3.dtype == torch.float32
 
@@ -237,12 +240,16 @@ od = SimpleNamespace(weight=w, _fake_onednn=True)
 dispatch_cpu_unquantized_gemm(od, remove_weight=True)
 assert od.cpu_linear(x2, od.weight, None)[0] == 'onednn'
 
-# 4. Non-bf16, 3D conv1d, meta, and non-CPU weights stay untouched
+# 4. Non-bf16, 3D conv1d, meta, non-CPU, and unaligned K stay untouched.
+# K=8, K=33, and K=100 are not multiples of 16.
 for bad in (
     torch.FakeTensor([1.0, 2.0, 3.0, 4.0], (2, 2), dtype=torch.float32),
     torch.FakeTensor([1.0] * 8, (2, 1, 4), dtype=torch.bfloat16),
     torch.FakeTensor([1.0] * 4, (2, 2), dtype=torch.bfloat16, is_meta=True),
     torch.FakeTensor([1.0] * 4, (2, 2), dtype=torch.bfloat16, device='cuda'),
+    torch.FakeTensor([1.0] * 16, (2, 8), dtype=torch.bfloat16),
+    torch.FakeTensor([1.0] * 66, (2, 33), dtype=torch.bfloat16),
+    torch.FakeTensor([1.0] * 200, (2, 100), dtype=torch.bfloat16),
 ):
     l_skip = SimpleNamespace(weight=bad)
     dispatch_cpu_unquantized_gemm(l_skip, remove_weight=True)
