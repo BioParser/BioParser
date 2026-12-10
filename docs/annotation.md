@@ -1,10 +1,10 @@
 # Annotation guide for ETS trait labels
 
-This guide defines the 20 Ecological Trait-data Standard (ETS) columns and annotation rules used by
-BioParser's **default extraction path** (`extractor="default"`, artifact version `5`) and the
-`bioparser/bioparser-qwen3.5-4b-b4v6` model. See [extraction-artifact.md](extraction-artifact.md)
+This guide defines the 20 Ecological Trait-data Standard (ETS) columns and the annotation rules used by
+BioParser's default extractor and the model trained on them. Read it to label articles or to
+understand what the extractor is meant to produce. See [extraction-artifact.md](extraction-artifact.md)
 for how observations are grounded to parser blocks and table cells, and
-[ets-adapter.md](ets-adapter.md) for how stored observations map to ETS v0.10 rows.
+[ets-adapter.md](ets-adapter.md) for how stored observations become ETS rows.
 
 ## 1. Main rules
 
@@ -45,7 +45,7 @@ Note: section 5 (ETS output format rules) refines the rules below for `verbatimS
 | `lifeStage` | Life stage as stated (for example `Adult`, `Juvenile`, `Subadult`). |
 | `measurementDeterminedBy` | Person who took the measurement, if explicitly stated. |
 | `verbatimLocality` | Sampling locality as written. |
-| `references` | Source cited by the article for this value (for example `"Smith 1990"`). Empty for the article's own original measurements. Internally parsed from the b4v6 `source` key and grounded to `Observation.references`. |
+| `references` | Source cited by the article for this value (for example `"Smith 1990"`). Empty for the article's own original measurements. |
 | `measurementMethod` | Optional curator column describing the measurement method. |
 | `measurementRemarks` | Optional curator column for measurement remarks. |
 | `measurementAccuracy` | Optional curator column for measurement accuracy. |
@@ -86,7 +86,7 @@ Each gold record is tied to its exact evidence in the article: table cells or th
 ## 5. ETS output format and grounding
 
 BioParser's default extraction path grounds every model record against the parsed document and
-emits ETS v0.10 rows through the ETS adapter:
+emits ETS rows through the ETS adapter:
 
 - **Values as stated, with evidence.** Every extracted measurement carries verified `TextRange`
   evidence pointing to the exact parser block (and 0-based `row`, `column` for table cells) or
