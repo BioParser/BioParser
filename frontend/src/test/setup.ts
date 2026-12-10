@@ -17,11 +17,15 @@ Object.defineProperty(window, "matchMedia", {
       onchange: null,
       addListener: () => {},
       removeListener: () => {},
-      addEventListener: (type, listener) => {
-        if (type === "change") listeners.add(listener as (event: MediaQueryListEvent) => void);
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && typeof listener === "function") {
+          listeners.add(listener as (event: MediaQueryListEvent) => void);
+        }
       },
-      removeEventListener: (type, listener) => {
-        if (type === "change") listeners.delete(listener as (event: MediaQueryListEvent) => void);
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && typeof listener === "function") {
+          listeners.delete(listener as (event: MediaQueryListEvent) => void);
+        }
       },
       dispatchEvent: () => true,
     };
