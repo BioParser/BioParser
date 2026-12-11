@@ -54,7 +54,12 @@ def _compose_services() -> set[str]:
 
 def test_each_dashboard_has_its_own_uid_and_title() -> None:
     loaded = dashboards()
-    assert {"bioparser-overview.json", "bioparser-logs.json", "bioparser-jobs.json"} <= set(loaded)
+    assert {
+        "bioparser-overview.json",
+        "bioparser-logs.json",
+        "bioparser-jobs.json",
+        "bioparser-traefik.json",
+    } <= set(loaded)
     uids = [dashboard["uid"] for dashboard in loaded.values()]
     titles = [dashboard["title"] for dashboard in loaded.values()]
     assert len(set(uids)) == len(uids)
@@ -137,7 +142,7 @@ def test_panels_of_grouped_instant_queries_show_each_row() -> None:
             each_row = panel["options"]["reduceOptions"]["values"]
             assert each_row == grouped, f"{name}: {panel['title']}"
             checked += grouped
-    assert checked >= 3
+    assert checked >= 5
 
 
 def test_rows_are_sorted_by_a_column_of_the_table() -> None:

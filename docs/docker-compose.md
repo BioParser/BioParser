@@ -144,7 +144,7 @@ Port 8080 still serves the UI that was built into the API image. That copy does 
 
 ## Logs
 
-Open `http://localhost:3000` and log in as `admin`. The home page is the **BioParser overview** dashboard: the state and uptime of each service, container starts, crashes, out of memory kills, failed health checks, and errors per service. Two more dashboards show all log lines (**BioParser logs**), and the parse and extract stages and the API (**BioParser jobs and API**). Their files are in `docker/grafana/provisioning/dashboards/`. Grafana picks up changes to these files within 30 seconds; changes made in the Grafana UI cannot be saved. [logs-quick-guide.md](logs-quick-guide.md) explains each dashboard.
+Open `http://localhost:3000` and log in as `admin`. The home page is the **BioParser overview** dashboard: the state and uptime of each service, container starts, crashes, out of memory kills, failed health checks, and errors per service. Three more dashboards show all log lines (**BioParser logs**), the parse and extract stages and the API (**BioParser jobs and API**), and the HTTPS entry (**BioParser Traefik**). Their files are in `docker/grafana/provisioning/dashboards/`. Grafana picks up changes to these files within 30 seconds; changes made in the Grafana UI cannot be saved. [logs-quick-guide.md](logs-quick-guide.md) explains each dashboard.
 
 All panels come from log lines. No service publishes metrics. The state and uptime panels read the lines of `container-status`. Every 5 seconds it reads the Docker events, and every 60 seconds the list of containers. It writes one JSON line for each container and for each event.
 
