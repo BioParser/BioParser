@@ -12,7 +12,7 @@ BioParser extracts mammal trait data (for example body length and weight) from b
 
 **NOTE:** Make sure to have at least 50GB of available storage space before running BioParser.
 
-Runs the full stack: API, the parser worker, the extractor worker, MinerU, vLLM, Redis, and central logs (Loki, Alloy, Grafana).
+Runs the full stack: API, the parser worker, the extractor worker, MinerU, vLLM, Redis, and central logs with uptime and job dashboards (Loki, Alloy, Grafana).
 
 Prerequisites: Docker with Compose v2. The default stack uses an NVIDIA GPU and needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). A CPU stack is also available.
 
@@ -71,7 +71,7 @@ Stop with `Ctrl+C` or `docker compose down`.
 | API | `http://localhost:8080` (Swagger UI: `/docs`) |
 | Web UI | `http://localhost:8080/ui/` |
 | vLLM (OpenAI-compatible) | `http://localhost:8000/v1` |
-| Grafana (logs of all services) | `http://localhost:3000` (user `admin`) |
+| Grafana (logs, uptime and jobs of all services) | `http://localhost:3000` (user `admin`) |
 | MinerU, Redis, Postgres, Loki, Alloy, docker-api, container-status | not published (internal network only) |
 
 Published ports bind to `127.0.0.1` only. Ports, environment variables, log queries, and `scripts/test_prompt.py`: [docs/docker-compose.md](docs/docker-compose.md).
