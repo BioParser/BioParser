@@ -33,7 +33,7 @@ def test_default_is_the_registered_extractor() -> None:
 
     job = _parsed_job()
     assert isinstance(extractor, DefaultExtractor)
-    assert EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME] == "5"
+    assert EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME] == "6"
     assert extractor.artifact_path_segments(job) == [
         DEFAULT_EXTRACTOR_NAME,
         EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],

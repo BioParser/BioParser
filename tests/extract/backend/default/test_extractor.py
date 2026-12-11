@@ -88,7 +88,7 @@ def test_empty_artifact_skips_vllm() -> None:
     result = asyncio.run(extractor.extract(artifact))
 
     assert result.extractor == "default"
-    assert result.extractor_version == "5"
+    assert result.extractor_version == "6"
     assert result.observations == []
     assert vllm.prompts == []
 

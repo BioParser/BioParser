@@ -1,7 +1,7 @@
 # Annotation guide for ETS trait labels
 
 This guide defines the 20 Ecological Trait-data Standard (ETS) columns and annotation rules used by
-BioParser's **default extraction path** (`extractor="default"`, artifact version `5`) and the
+BioParser's **default extraction path** (`extractor="default"`, artifact version `6`) and the
 `bioparser/bioparser-qwen3.5-4b-b4v6` model. See [extraction-artifact.md](extraction-artifact.md)
 for how observations are grounded to parser blocks and table cells, and
 [ets-adapter.md](ets-adapter.md) for how stored observations map to ETS v0.10 rows.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import itertools
 import re
+import string
 import unicodedata
 from collections.abc import Sequence
 from html.parser import HTMLParser
@@ -69,6 +70,15 @@ _TABLE_CAP_NUM = re.compile(
     r"^\s*(?:\*\*|#+\s*)?(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b",
     re.IGNORECASE,
 )
+# The join of a paragraph and its continuation: the line boundary rule of MinerU
+# (``resolve_text_line_boundary`` of DocVortex 0.6.24), without its URL and CJK rules.
+_LINE_END_HYPHENS = frozenset("-\u00ad\u2010\u2011\u2043")
+_RANGE_HYPHENS = frozenset("-\u2013")
+_HYPHEN_PREFIXES = frozenset(
+    {"open", "non", "self", "cross", "anti", "pre", "post", "co", "semi", "multi", "quasi"}
+)
+_HYPHEN_CONNECTORS = frozenset({"of", "the", "to", "and", "in", "for", "on", "by", "with"})
+_NO_SPACE_BEFORE = frozenset(",.;:!?%")
 _DOC_CONTEXT_CUES = (
     re.compile(
         r"\b(?:study area|study site|collected (?:in|at|from)|trapped (?:in|at|from)|"
@@ -263,17 +273,58 @@ def _needs_spaced_decimal_fallback(artifact: ParserArtifact) -> bool:
         return False
 
 
+def _join_continuation(head: str, tail: str) -> str:
+    """Join a paragraph and its continuation as MinerU joins two lines of a paragraph.
+
+    A word that a hyphen breaks becomes one word again when the continuation starts in lower
+    case ("phylo-" + "genetic"). The hyphen stays after an acronym, after a compound prefix and
+    before a capital letter or a digit ("Vietnamese-" + "Russian"). A number range, an opening
+    bracket and closing punctuation get no space. MinerU's rules for a URL that goes across the
+    boundary and for CJK text are not ported.
+    """
+    head, tail = head.rstrip(), tail.lstrip()
+    if not head or not tail:
+        return head + tail
+    if head[-1] in _LINE_END_HYPHENS:
+        # Read only the end of the paragraph: a regex search over all of it is quadratic.
+        before = head[:-1].rstrip(string.ascii_letters)
+        word = head[len(before) : -1]
+        if word:
+            keeps_hyphen = (len(word) > 1 and word.isupper()) or (
+                head[-1] == "-"
+                and (
+                    word.lower() in _HYPHEN_PREFIXES
+                    or (word.lower() in _HYPHEN_CONNECTORS and before.endswith("-"))
+                )
+            )
+            if tail[0].islower() and not keeps_hyphen:
+                return head[:-1] + tail
+            return head + tail
+    if head[-1] in _RANGE_HYPHENS and head[-2:-1].isdecimal() and tail[0].isdigit():
+        return head + tail
+    if (
+        unicodedata.category(head[-1]) in {"Ps", "Pi"}
+        or unicodedata.category(tail[0]) in {"Pe", "Pf"}
+        or tail[0] in _NO_SPACE_BEFORE
+    ):
+        return head + tail
+    return f"{head} {tail}"
+
+
 def render_artifact_markdown(artifact: ParserArtifact) -> str:
     """Render a ParserArtifact's text and table blocks as clean Markdown + HTML tables.
 
-    Consecutive continuation blocks (``continuation_of``) are joined so split paragraphs
-    and cross-page tables appear as unified units, matching MinerU's Markdown output.
+    Continuation blocks (``continuation_of``) are joined so split paragraphs and cross-page
+    tables appear as unified units, matching MinerU's Markdown output. A paragraph joins the
+    paragraph it continues at the place of that paragraph, past the captions, tables and
+    headings between the two parts.
     """
     parts: list[str] = []
     part_roles: list[BlockRole] = []
     table_state: dict[str, tuple[int, list[list[TableCell]]]] = {}
-    last_text_id: str | None = None
-    last_text_idx: int = -1
+    # The place in ``parts`` of each paragraph, by its block id and by the id of each
+    # continuation joined to it, so a chain of continuations ends in one paragraph.
+    paragraph_idx: dict[str, int] = {}
 
     for page in artifact.pages:
         for block in page.blocks:
@@ -283,15 +334,12 @@ def render_artifact_markdown(artifact: ParserArtifact) -> str:
                 text = block.content.text.strip()
                 if not text:
                     continue
-                if (
-                    block.role == BlockRole.BODY
-                    and block.continuation_of is not None
-                    and block.continuation_of == last_text_id
-                    and last_text_idx == len(parts) - 1
-                ):
-                    parts[last_text_idx] = f"{parts[last_text_idx]} {text}"
-                    last_text_id = block.block_id
-                    continue
+                if block.role == BlockRole.BODY and block.continuation_of is not None:
+                    joined_idx = paragraph_idx.get(block.continuation_of)
+                    if joined_idx is not None:
+                        parts[joined_idx] = _join_continuation(parts[joined_idx], text)
+                        paragraph_idx[block.block_id] = joined_idx
+                        continue
                 if block.role == BlockRole.TITLE:
                     parts.append(f"# {text}")
                 elif block.role == BlockRole.HEADING:
@@ -301,11 +349,7 @@ def render_artifact_markdown(artifact: ParserArtifact) -> str:
                     parts.append(text)
                 part_roles.append(block.role)
                 if block.role == BlockRole.BODY:
-                    last_text_id = block.block_id
-                    last_text_idx = len(parts) - 1
-                else:
-                    last_text_id = None
-                    last_text_idx = -1
+                    paragraph_idx[block.block_id] = len(parts) - 1
             elif isinstance(block.content, TableContent):
                 rows = _table_rows(block.content.cells)
                 if not rows:
@@ -330,15 +374,11 @@ def render_artifact_markdown(artifact: ParserArtifact) -> str:
                             del parts[parent_idx + 1 :]
                             del part_roles[parent_idx + 1 :]
                         table_state[block.block_id] = (parent_idx, parent_rows)
-                        last_text_id = None
-                        last_text_idx = -1
                         continue
                 table_md = _render_rows_markdown(rows)
                 parts.append(table_md)
                 part_roles.append(block.role)
                 table_state[block.block_id] = (len(parts) - 1, rows)
-                last_text_id = None
-                last_text_idx = -1
     rendered = "\n\n".join(parts)
     if _needs_spaced_decimal_fallback(artifact):
         return _collapse_spaced_decimals(rendered)
