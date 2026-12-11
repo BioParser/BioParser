@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traefik
+  labels:
+    app: traefik
+spec:
+  # One pod: each pod keeps its own rate limit buckets in memory.
+  replicas: 1
+  # The new pod is ready before the old one stops.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: traefik
+  template:
+    metadata:
+      labels:
+        app: traefik
+    spec:
+      # No container uses the Kubernetes API: Traefik reads its routes from a file.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        # Alloy logs this container as service_name traefik, as in Compose.
+        - name: traefik
+          image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+          # ConfigMap traefik-config is made from manifests/traefik/traefik.yml and
+          # bioparser.yml.
+          args:
+            - --configFile=/etc/traefik/traefik.yml
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: ping
+              containerPort: 8082
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8082
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 8082
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/traefik
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at
+            # that path, and it drops a pod volume there.
+            - name: secrets
+              mountPath: /etc/bioparser/secrets
+              readOnly: true
+      restartPolicy: Always
+      volumes:
+        - name: config
+          configMap:
+            name: traefik-config
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
+        - name: secrets
+          secret:
+            secretName: bioparser-secret
+            defaultMode: 0440
+            items:
+              - key: TRAEFIK_USERS
+                path: traefik_users

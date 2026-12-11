@@ -5,14 +5,20 @@ metadata:
   labels:
     app: bioparser
     router: external
+  annotations:
+    # X-Forwarded-For holds only the address that the router saw, so a client cannot add
+    # addresses to it. Traefik reads the client address for its rate limit from this header.
+    haproxy.router.openshift.io/set-forwarded-headers: replace
 spec:
   # set your own host URL
   host: bioparser-biogpt-ohtu-s2026.ext.okd-cs-test-0.k8s.cs.helsinki.fi
+  # Traefik checks Basic Auth and the rate limit, then sends the request to Service bioparser.
+  # No Route goes to Service bioparser: it would skip both.
   port:
     targetPort: 8080
   to:
     kind: Service
-    name: bioparser
+    name: traefik
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect

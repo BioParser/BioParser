@@ -1,0 +1,132 @@
+"""Traefik on OKD (manifests/traefik/) keeps the limits and users of Compose behind the router."""
+
+import ipaddress
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+TRAEFIK = ROOT / "manifests" / "traefik"
+COMPOSE_DYNAMIC = ROOT / "docker" / "traefik" / "bioparser.yml"
+RATE_LIMIT = "bioparser-ratelimit"
+SECRETS_DIR = "/etc/bioparser/secrets"
+NOT_ON_THE_INTERNET = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _static() -> dict[str, Any]:
+    return _load(TRAEFIK / "traefik.yml")
+
+
+def _http() -> dict[str, Any]:
+    http: dict[str, Any] = _load(TRAEFIK / "bioparser.yml")["http"]
+    return http
+
+
+def _objects(kind: str) -> list[dict[str, Any]]:
+    objects = []
+    for path in sorted((ROOT / "manifests").rglob("*.yaml")):
+        documents = yaml.safe_load_all(path.read_text(encoding="utf-8"))
+        objects += [item for item in documents if item and item["kind"] == kind]
+    return objects
+
+
+def _deployment() -> dict[str, Any]:
+    [deployment] = [d for d in _objects("Deployment") if d["metadata"]["name"] == "traefik"]
+    return deployment
+
+
+def _service(name: str) -> dict[str, Any]:
+    [service] = [s for s in _objects("Service") if s["metadata"]["name"] == name]
+    return service
+
+
+def test_the_rate_limit_and_the_middlewares_are_the_compose_values() -> None:
+    compose = _load(COMPOSE_DYNAMIC)["http"]
+    okd = _http()
+    for key in ("average", "period", "burst"):
+        okd_limit = okd["middlewares"][RATE_LIMIT]["rateLimit"]
+        assert okd_limit[key] == compose["middlewares"][RATE_LIMIT]["rateLimit"][key], key
+    assert okd["routers"].keys() == compose["routers"].keys()
+    for name, router in okd["routers"].items():
+        assert router["middlewares"] == compose["routers"][name]["middlewares"], name
+        assert router["middlewares"][0] == RATE_LIMIT, name
+    assert okd["services"] == compose["services"]
+
+
+def test_the_routers_take_plain_http_from_the_router() -> None:
+    # A router with a tls section accepts only TLS requests. The OpenShift router ends TLS.
+    entry_points = _static()["entryPoints"]
+    for name, router in _http()["routers"].items():
+        assert "tls" not in router, name
+        for entry_point in router["entryPoints"]:
+            # The container user of OKD is not root: no port below 1024.
+            port = int(entry_points[entry_point]["address"].rsplit(":", 1)[1])
+            assert port >= 1024, entry_point
+
+
+def test_the_rate_limit_reads_the_client_address_that_the_router_writes() -> None:
+    criterion = _http()["middlewares"][RATE_LIMIT]["rateLimit"]["sourceCriterion"]
+    assert criterion == {"ipStrategy": {"depth": 1}}
+    headers = _static()["entryPoints"]["web"]["forwardedHeaders"]
+    assert "insecure" not in headers
+    networks = [ipaddress.IPv4Network(cidr) for cidr in headers["trustedIPs"]]
+    assert networks
+    # Only the private ranges of RFC 1918 and the shared range of RFC 6598: the router has
+    # such an address, and a client on the internet has not.
+    allowed = [ipaddress.IPv4Network(cidr) for cidr in NOT_ON_THE_INTERNET]
+    assert all(any(network.subnet_of(a) for a in allowed) for network in networks), networks
+
+
+def test_traefik_loads_one_file_and_does_not_watch_it() -> None:
+    # A ConfigMap folder has a ..<time> subfolder: a folder provider loads the file twice.
+    file_provider = _static()["providers"]["file"]
+    assert file_provider == {"filename": "/etc/traefik/bioparser.yml", "watch": False}
+    [container] = _deployment()["spec"]["template"]["spec"]["containers"]
+    assert container["args"] == ["--configFile=/etc/traefik/traefik.yml"]
+    [mount] = [m for m in container["volumeMounts"] if m["name"] == "config"]
+    assert mount["mountPath"] == "/etc/traefik"
+
+
+def test_the_users_file_is_the_key_of_the_secret() -> None:
+    users_file = _http()["middlewares"]["bioparser-auth"]["basicAuth"]["usersFile"]
+    pod = _deployment()["spec"]["template"]["spec"]
+    [volume] = [v for v in pod["volumes"] if "secret" in v]
+    [item] = volume["secret"]["items"]
+    assert item["key"] == "TRAEFIK_USERS"
+    assert users_file == f"{SECRETS_DIR}/{item['path']}"
+
+
+def test_the_image_is_the_compose_image() -> None:
+    compose = _load(ROOT / "docker-compose.traefik.yml")["services"]["traefik"]
+    [container] = _deployment()["spec"]["template"]["spec"]["containers"]
+    assert container["image"] == compose["image"]
+
+
+def test_only_the_route_reaches_the_api_through_traefik() -> None:
+    [route] = _objects("Route")
+    assert route["spec"]["to"] == {"kind": "Service", "name": "traefik"}
+    annotations = route["metadata"]["annotations"]
+    assert annotations["haproxy.router.openshift.io/set-forwarded-headers"] == "replace"
+    [port] = _service("traefik")["spec"]["ports"]
+    assert route["spec"]["port"]["targetPort"] == port["targetPort"]
+    # Traefik sends the requests to Service bioparser.
+    [api_port] = _service("bioparser")["spec"]["ports"]
+    url = _http()["services"]["bioparser"]["loadBalancer"]["servers"][0]["url"]
+    assert url == f"http://bioparser:{api_port['port']}"
+
+
+def test_the_ping_port_is_only_for_the_probes() -> None:
+    # The Route reaches each port of the Service, and /ping needs no login.
+    ping_port = int(_static()["entryPoints"]["ping"]["address"].rsplit(":", 1)[1])
+    service_ports = {port["targetPort"] for port in _service("traefik")["spec"]["ports"]}
+    assert ping_port not in service_ports
+    [container] = _deployment()["spec"]["template"]["spec"]["containers"]
+    for probe in ("readinessProbe", "livenessProbe"):
+        assert container[probe]["httpGet"] == {"path": "/ping", "port": ping_port}, probe

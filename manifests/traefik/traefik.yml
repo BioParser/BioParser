@@ -1,0 +1,50 @@
+# Traefik static configuration on OKD. Compose sets the same values with flags in
+# docker-compose.traefik.yml. okd-apply.sh puts this file and bioparser.yml in
+# ConfigMap traefik-config. Traefik reads both only at start: after a change, run
+# oc rollout restart deployment/traefik.
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+entryPoints:
+  # Plain HTTP. The OpenShift router ends TLS (an edge Route) and sends the requests
+  # here. A port above 1023: the container user of OKD is not root.
+  web:
+    address: ":8080"
+    forwardedHeaders:
+      # Traefik keeps the X-Forwarded-For header only from these addresses, and the
+      # rate limit reads the client address from it. The router connects from a pod
+      # address or, on the host network (CRC), from a node address. Clusters use
+      # private addresses for both. Never set insecure: true.
+      trustedIPs:
+        - "10.0.0.0/8"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
+        - "100.64.0.0/10"
+  # For the kubelet probes only. The Service has no port for it: the Route
+  # cannot reach /ping.
+  ping:
+    address: ":8082"
+
+ping:
+  entryPoint: ping
+
+providers:
+  file:
+    # One file, not a folder: a ConfigMap folder has a ..<time> subfolder, and
+    # Traefik loads the file in it a second time.
+    filename: /etc/traefik/bioparser.yml
+    # Kubernetes changes the files of a ConfigMap with a symbolic link, and the
+    # watch does not see that. Restart Traefik after a change.
+    watch: false
+
+# JSON for Loki and Alloy, as in Compose.
+log:
+  level: INFO
+  format: json
+
+# To stdout, with the default fields: the Grafana dashboard of Traefik reads
+# DownstreamStatus, Duration, RequestMethod, RequestPath and ClientHost.
+accessLog:
+  format: json
