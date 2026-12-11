@@ -277,12 +277,13 @@ class VLLMService:
         await self._http.aclose()
 
     async def _logged[ResponseT: (ChatCompletion, Completion)](
-        self, request: Awaitable[ResponseT]
+        self, request: Awaitable[ResponseT], *, length_expected: bool = False
     ) -> ResponseT:
         """Await one completion and log one record for it, whatever the outcome.
 
         Numbers only: latency, finish_reason and token usage. Never the prompt or
-        the generated text.
+        the generated text. A finish_reason other than "stop" is a warning. With
+        [length_expected], "length" is not: the caller asked for that short answer.
         """
         elapsed_ms = stopwatch()
         try:
@@ -302,9 +303,10 @@ class VLLMService:
             else None
         )
         usage = response.usage
+        # "length" means max_tokens cut the answer off; _chat_completion raises on it
+        expected = finish_reason == "stop" or (length_expected and finish_reason == "length")
         LOGGER.log(
-            # "length" means max_tokens cut the answer off; _chat_completion raises on it
-            logging.INFO if finish_reason == "stop" else logging.WARNING,
+            logging.INFO if expected else logging.WARNING,
             "vllm completion finished",
             extra={
                 "model": response.model,
@@ -319,11 +321,15 @@ class VLLMService:
         return response
 
     async def _execute[ResponseT: (ChatCompletion, Completion)](
-        self, requested_model: str, request: Awaitable[ResponseT]
+        self,
+        requested_model: str,
+        request: Awaitable[ResponseT],
+        *,
+        length_expected: bool = False,
     ) -> ResponseT:
         """Run a completion request with shared 404/400/422/APIError handling."""
         try:
-            return await self._logged(request)
+            return await self._logged(request, length_expected=length_expected)
         except NotFoundError as exc:
             async with self._lock:
                 if self.model == requested_model:
@@ -398,7 +404,8 @@ class VLLMService:
             logprobs=20,
             timeout=_request_timeout(timeout),
         )
-        response = await self._execute(requested_model, request)
+        # One token is the whole answer, so "length" is its normal finish_reason
+        response = await self._execute(requested_model, request, length_expected=True)
         logprobs = response.choices[0].logprobs
         top_list = logprobs.top_logprobs if logprobs is not None else None
         if not top_list:
