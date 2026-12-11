@@ -16,7 +16,15 @@ from grafana_dashboards import DASHBOARDS, ROOT, Json, dashboards, panels, queri
 
 sys.path.insert(0, str(ROOT / "docker" / "container-status"))
 
-from container_status import STATE_CODES, Container, json_lines, snapshot_record
+from container_status import (
+    STATE_CODES,
+    Container,
+    ContainerEvent,
+    DockerReader,
+    Monitor,
+    json_lines,
+    snapshot_record,
+)
 
 # Grafana sets these from the time range and the panel width.
 BUILT_IN = {"__auto", "__interval", "__interval_ms", "__range", "__range_ms", "__range_s"}
@@ -176,6 +184,10 @@ def test_the_line_filters_match_container_status_lines() -> None:
     emit = json_lines(stream)
     running = Container("bioparser-redis-1", "redis", "running", "healthy", None)
     emit(snapshot_record(running, 0, trigger="interval"))
+    monitor = Monitor(cast(DockerReader, None), "bioparser", emit, snapshot_seconds=60)
+    die = {"Action": "die", "Actor": {"ID": "c1", "Attributes": {"exitCode": "1"}}, "time": 1}
+    if (record := monitor.event_record(ContainerEvent.from_api(die))) is not None:
+        emit(record)
     lines = stream.getvalue().splitlines()
 
     checked = 0
@@ -185,7 +197,7 @@ def test_the_line_filters_match_container_status_lines() -> None:
         for literal in re.findall(r"\|= `([^`]*)`", query.expr):
             assert any(literal in line for line in lines), f"{query}: {literal}"
             checked += 1
-    assert checked >= 2
+    assert checked >= 5
 
 
 def test_grafana_opens_a_provisioned_dashboard_first() -> None:
