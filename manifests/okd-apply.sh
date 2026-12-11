@@ -8,6 +8,10 @@ MANIFESTS="${ROOT}/manifests"
 # This repo's OKD manifests target one namespace and Route host. Override namespace with -n if needed.
 DEFAULT_OKD_NAMESPACE="biogpt-ohtu-s2026"
 EXPECTED_ROUTE_HOST="bioparser-biogpt-ohtu-s2026.ext.okd-cs-test-0.k8s.cs.helsinki.fi"
+# The phases of the default apply, in order.
+DEFAULT_PHASES=(config storage services core app redis logging route)
+# A ConfigMap holds at most 1 MiB. Keep a margin for the keys and the metadata.
+CONFIGMAP_MAX_BYTES=1000000
 
 usage() {
   cat <<EOF
@@ -21,7 +25,8 @@ Commands:
 
 Options:
   -n NAMESPACE   OKD project (default: OKD_NAMESPACE, else ${DEFAULT_OKD_NAMESPACE})
-  --only PHASE   config | storage | services | core | app | redis | route | vllm
+  --only PHASE   config | storage | services | core | app | redis | logging | route | vllm |
+                 rbac
                  (default: every manifest below; validate ignores --only)
   --wait         After apply, run oc rollout status for touched Deployments (10m timeout each)
 
@@ -32,7 +37,16 @@ Phases apply in this order (default apply uses the full list):
   4. core        postgres, all manifests/vllm/*.yaml, mineru Deployments
   5. app         API and worker Deployments
   6. redis       redis Deployment
-  7. route       api-route.yaml (course host for ${DEFAULT_OKD_NAMESPACE})
+  7. logging     Loki, Alloy and Grafana (manifests/logging/), and their ConfigMaps
+  8. route       api-route.yaml (course host for ${DEFAULT_OKD_NAMESPACE})
+
+Not in the default apply:
+  rbac           The ServiceAccount, Role and RoleBinding of Alloy. An admin of the project
+                 applies them once: the role edit can neither make nor read a Role.
+
+The logging phase makes ConfigMaps loki-config, alloy-config, grafana-datasources and
+grafana-dashboards from the repository files (docker/loki/, manifests/logging/config.alloy,
+docker/grafana/provisioning/) and applies them server-side. list prints only manifest files.
 
 Secrets are not applied by this script. See manifests/README.md.
 
@@ -139,11 +153,24 @@ files_for_phase() {
     redis)
       emit_required_files "$MANIFESTS/redis/redis-deployment.yaml"
       ;;
+    logging)
+      emit_required_files \
+        "$MANIFESTS/logging/loki-data-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/logging/alloy-data-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/logging/grafana-data-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/logging/loki-service.yaml" \
+        "$MANIFESTS/logging/loki-deployment.yaml" \
+        "$MANIFESTS/logging/alloy-deployment.yaml" \
+        "$MANIFESTS/logging/grafana-deployment.yaml"
+      ;;
     route)
       emit_required_files "$MANIFESTS/api/api-route.yaml"
       ;;
+    rbac)
+      emit_required_files "$MANIFESTS/logging/alloy-rbac.yaml"
+      ;;
     *)
-      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|route|vllm)" >&2
+      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|logging|route|vllm|rbac)" >&2
       return 1
       ;;
   esac
@@ -153,7 +180,7 @@ files_default() {
   local tmp combined phase
   tmp="$(mktemp)"
   combined="$(mktemp)"
-  for phase in config storage services core app redis route; do
+  for phase in "${DEFAULT_PHASES[@]}"; do
     files_for_phase "$phase" >>"$tmp" || { rm -f "$tmp" "$combined"; return 1; }
   done
   awk 'NF && !seen[$0]++' "$tmp" >"$combined"
@@ -176,6 +203,82 @@ collect_files() {
   done <"$list_tmp"
   rm -f "$list_tmp"
   (( ${#FILES[@]} > 0 )) || die "no manifests selected"
+}
+
+# The ConfigMaps of a phase that this script makes from repository files, so that a new
+# dashboard needs no manifest change. One line each, with tabs: the name, then the files or
+# folders. A folder gives one key for each file in it.
+generated_configmaps() {
+  local phase="$1"
+  case "$phase" in
+    logging)
+      printf '%s\t%s\n' \
+        loki-config "$ROOT/docker/loki/loki.yaml" \
+        alloy-config "$MANIFESTS/logging/config.alloy" \
+        grafana-datasources "$ROOT/docker/grafana/provisioning/datasources" \
+        grafana-dashboards "$ROOT/docker/grafana/provisioning/dashboards"
+      ;;
+  esac
+}
+
+collect_generated() {
+  local phase="${1:-}" line
+  local -a phases=("${DEFAULT_PHASES[@]}")
+  [[ -z "$phase" ]] || phases=("$phase")
+  GENERATED=()
+  for phase in "${phases[@]}"; do
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && GENERATED+=("$line")
+    done < <(generated_configmaps "$phase")
+  done
+}
+
+validate_generated_configmaps() {
+  local line name source bytes total
+  local -a parts
+  while IFS= read -r line; do
+    IFS=$'\t' read -r -a parts <<<"$line"
+    name="${parts[0]}"
+    total=0
+    for source in "${parts[@]:1}"; do
+      [[ -e "$source" ]] || die "missing source of configmap/$name: $source"
+      bytes="$(find "$source" -maxdepth 1 -type f -exec cat {} + | wc -c)"
+      total=$((total + bytes))
+    done
+    (( total < CONFIGMAP_MAX_BYTES )) \
+      || die "configmap/$name would hold $total bytes; a ConfigMap holds at most 1 MiB"
+  done < <(generated_configmaps logging)
+}
+
+render_configmap() {
+  local name="$1"
+  shift
+  local -a args=()
+  local source
+  for source in "$@"; do
+    args+=("--from-file=$source")
+  done
+  oc create configmap "$name" "${args[@]}" --dry-run=client -o yaml
+}
+
+# Server-side apply: a client-side apply keeps a copy of the whole ConfigMap in an
+# annotation, which holds at most 256 KiB.
+run_generated() {
+  local subcommand="$1" ns="$2" line code=0 rc
+  local -a parts
+  for line in "${GENERATED[@]}"; do
+    IFS=$'\t' read -r -a parts <<<"$line"
+    rc=0
+    render_configmap "${parts[@]}" \
+      | oc "$subcommand" --server-side --force-conflicts --field-manager=okd-apply -n "$ns" -f - \
+      || rc=$?
+    if [[ "$subcommand" == diff && "$rc" -eq 1 ]]; then
+      code=1
+    elif [[ "$rc" -ne 0 ]]; then
+      return "$rc"
+    fi
+  done
+  return "$code"
 }
 
 validate_vllm_patch() {
@@ -206,6 +309,7 @@ validate_vllm_patch() {
 
 cmd_validate() {
   validate_vllm_patch
+  validate_generated_configmaps
   echo "ok: manifest sanity checks passed"
 }
 
@@ -360,6 +464,7 @@ OPT_NAMESPACE=""
 OPT_ONLY=""
 OPT_WAIT=0
 FILES=()
+GENERATED=()
 APPLY_OUTPUT=""
 VLLM_TEMPLATE_BEFORE=""
 
@@ -399,7 +504,9 @@ done
 }
 
 validate_vllm_patch
+validate_generated_configmaps
 collect_files "$OPT_ONLY"
+collect_generated "$OPT_ONLY"
 
 if [[ "$COMMAND" == validate ]]; then
   cmd_validate
@@ -423,16 +530,27 @@ fi
 preflight_cluster "$NS"
 
 if [[ "$COMMAND" == diff ]]; then
-  echo "diff namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files)"
+  echo "diff namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files, ${#GENERATED[@]} generated ConfigMaps)"
+  generated_rc=0
+  # Bash before 4.4 reads an empty array as an unset variable (set -u).
+  if (( ${#GENERATED[@]} > 0 )); then
+    run_generated diff "$NS" || generated_rc=$?
+  fi
+  (( generated_rc <= 1 )) || exit "$generated_rc"
   run_oc diff "$NS" "${FILES[@]}"
+  (( generated_rc == 0 )) || exit 1
   echo "diff complete (no differences, or diff shown above)"
   exit 0
 fi
 
-echo "apply namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files)"
+echo "apply namespace=$NS phase=$PHASE_LABEL (${#FILES[@]} files, ${#GENERATED[@]} generated ConfigMaps)"
 capture_vllm_template_before_apply "$NS"
 apply_rc=0
-run_oc apply "$NS" "${FILES[@]}" || apply_rc=$?
+if (( ${#GENERATED[@]} > 0 )); then
+  run_generated apply "$NS" || apply_rc=$?
+  echo "note: Loki, Alloy and the Grafana data sources read their config only at start. After a change, run oc rollout restart deployment/<name>."
+fi
+(( apply_rc != 0 )) || run_oc apply "$NS" "${FILES[@]}" || apply_rc=$?
 maybe_restart_vllm_for_patch_configmap "$NS" "$APPLY_OUTPUT" "${FILES[@]}"
 if [[ "$OPT_WAIT" -eq 1 && "$apply_rc" -eq 0 ]]; then
   cmd_apply_wait "$NS" "${FILES[@]}"

@@ -74,3 +74,13 @@ def test_vllm_restart_compares_pod_template_not_deployment_configured_line() -> 
     assert "vllm_template_hash" in text
     assert "deployment/vllm-server also changed in this apply" not in text
     assert "pod template changed in this apply" in text
+
+
+def test_the_alloy_rbac_is_only_in_its_own_phase() -> None:
+    # A user with the role edit can neither make nor read a Role: the default apply leaves it out.
+    default = _run("list")
+    assert default.returncode == 0, default.stderr + default.stdout
+    assert not any(line.endswith("alloy-rbac.yaml") for line in default.stdout.splitlines())
+    rbac = _run("list", "--only", "rbac")
+    assert rbac.returncode == 0, rbac.stderr + rbac.stdout
+    assert [line.rsplit("/", 1)[-1] for line in rbac.stdout.splitlines()] == ["alloy-rbac.yaml"]

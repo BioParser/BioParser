@@ -1,0 +1,138 @@
+# Grafana has no Service and no Route, as in Compose, where it listens on 127.0.0.1
+# only. Open it with: oc port-forward deployment/grafana 3000:3000
+# Then go to http://localhost:3000. See manifests/README.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  # One pod at a time: the PVC is ReadWriteOnce.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      # No container uses the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+          # The same settings as docker-compose.logging.yml, except the password path and
+          # GF_LOG_MODE.
+          env:
+            # Read once, when grafana-data is new. Change it later in the Grafana UI or with
+            # grafana cli.
+            - name: GF_SECURITY_ADMIN_PASSWORD__FILE
+              value: /etc/bioparser/secrets/grafana_admin_password
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+              value: "false"
+            - name: GF_PLUGINS_PREINSTALL_AUTO_UPDATE
+              value: "false"
+            # Grafana downloads this plugin from grafana.com at its first start.
+            - name: GF_PLUGINS_PREINSTALL
+              value: grafana-lokiexplore-app@3.0.0
+            - name: GF_FEATURE_TOGGLES_prometheusTypeMigration
+              value: "false"
+            - name: GF_PLUGINS_DISABLE_PLUGINS
+              value: elasticsearch,grafana-postgresql-datasource,grafana-pyroscope-datasource,influxdb,jaeger,mssql,mysql,opentsdb,prometheus,stackdriver,tempo,zipkin,grafana-exploretraces-app,grafana-metricsdrilldown-app,grafana-pyroscope-app,grafana-advisor-app
+            - name: GF_LOG_LEVEL
+              value: warn
+            - name: GF_LOG_FILTERS
+              value: middleware.gzip:error
+            # Only stdout: the root file system is read-only, and Alloy reads stdout.
+            - name: GF_LOG_MODE
+              value: console
+            - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
+              value: /etc/grafana/provisioning/dashboards/bioparser-logs.json
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          # The first start downloads the plugin.
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/grafana
+            # The plugin download writes a temporary file.
+            - name: tmp
+              mountPath: /tmp
+            # ConfigMaps made from docker/grafana/provisioning/ by okd-apply.sh. Folders,
+            # not subPath files: Grafana finds a new dashboard without a restart.
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+            - name: dashboards
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at
+            # that path, and it drops a pod volume there.
+            - name: secrets
+              mountPath: /etc/bioparser/secrets
+              readOnly: true
+      restartPolicy: Always
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: grafana-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+        - name: dashboards
+          configMap:
+            name: grafana-dashboards
+        # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
+        - name: secrets
+          secret:
+            secretName: bioparser-secret
+            defaultMode: 0440
+            items:
+              - key: GRAFANA_ADMIN_PASSWORD
+                path: grafana_admin_password

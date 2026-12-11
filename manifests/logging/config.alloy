@@ -1,0 +1,80 @@
+// Sends the stdout and stderr of the pods in this OpenShift project to Loki.
+//
+// The OKD version of docker/alloy/config.alloy. OpenShift has no Docker API:
+// discovery.kubernetes lists the pods of this namespace, loki.source.kubernetes
+// reads each container's output through the Kubernetes API (pods/log), and
+// loki.write pushes the lines to Loki. The labels are the same as in Compose
+// (service_name and container), so the dashboards work unchanged. Lines are
+// sent unchanged: Loki parses the JSON at query time (| json).
+
+// Only this namespace. The Role of the alloy ServiceAccount allows no other.
+discovery.kubernetes "pods" {
+	role = "pod"
+
+	namespaces {
+		own_namespace = true
+	}
+}
+
+// Loki indexes labels, so keep them few and low-cardinality. Job ids, checksums
+// and other per-request fields stay in the JSON line.
+discovery.relabel "pods" {
+	targets = discovery.kubernetes.pods.targets
+
+	// The Compose service name is the container name: parser-worker, redis, ...
+	// Init containers get their own name: migrate, wait-for-api, ...
+	rule {
+		source_labels = ["__meta_kubernetes_pod_container_name"]
+		target_label  = "service_name"
+	}
+
+	// Two containers in manifests/ have another name than their Compose service.
+	// The regex must match the whole name.
+	rule {
+		source_labels = ["__meta_kubernetes_pod_container_name"]
+		regex         = "bioparser-api"
+		target_label  = "service_name"
+		replacement   = "bioparser"
+	}
+
+	rule {
+		source_labels = ["__meta_kubernetes_pod_container_name"]
+		regex         = "mineru-cpu"
+		target_label  = "service_name"
+		replacement   = "mineru"
+	}
+
+	// Tells the pods of one service apart, e.g. parser-worker-6d9c7b8f5-x2k4p
+	rule {
+		source_labels = ["__meta_kubernetes_pod_name"]
+		target_label  = "container"
+	}
+}
+
+loki.source.kubernetes "pods" {
+	targets    = discovery.relabel.pods.output
+	forward_to = [loki.relabel.pods.receiver]
+}
+
+// loki.source.kubernetes adds job="loki.source.kubernetes.pods" and
+// instance="<namespace>/<pod>:<container>" to each line. Compose has neither, so
+// service_name and container stay the only labels.
+loki.relabel "pods" {
+	forward_to = [loki.write.local.receiver]
+
+	rule {
+		action = "labeldrop"
+		regex  = "job|instance"
+	}
+}
+
+loki.write "local" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+
+		// Retry forever instead of dropping a batch after ~8.5 min. While Loki is
+		// down, the tailers stop and continue from the positions file in
+		// --storage.path when Loki is back.
+		max_backoff_retries = 0
+	}
+}
