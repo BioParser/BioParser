@@ -26,15 +26,39 @@ ssh -N -L 3000:localhost:3000 you@gpu-server
 
 Then open http://localhost:3000 on your laptop.
 
-## Find and search logs
+## Dashboards
 
-**Dashboard:** after login you land on **BioParser logs**. It shows log lines, errors and warnings per service, API requests by status code, and the newest errors. Pick services with the **Service** filter at the top. **Line contains** shows only the lines with that text. The list is read when the page opens, so reload the page to see a new service. To change the dashboard, edit `docker/grafana/provisioning/dashboards/bioparser-logs.json`; changes made in the Grafana UI cannot be saved.
+After login you land on **BioParser overview**. The **BioParser dashboards** links at the top open the other dashboards. Each panel has a description: put the pointer on the **i** next to its title.
 
-**Health checks:** under the numbers at the top, the API, MinerU and vLLM each have a row. Docker calls their `/health` address every 10 to 30 seconds, and the panel reads those calls from their logs. Green (passing) means a check passed in that minute, red (failing) means the checks failed, and an empty stretch means no check was logged: the service was down or not answering. The parser worker, the extractor worker, and Redis do not log health checks, so they have no row.
+| Dashboard | What it shows |
+| --- | --- |
+| **BioParser overview** | The state of each service now and over time, uptime, errors and warnings per service, and the newest errors. |
+| **BioParser logs** | Log lines, errors and warnings per service, API requests by status code, and all lines. Filter them with **Service** and **Line contains** at the top. |
+
+The **Service** list is read when the page opens, so reload the page to see a new service. To change a dashboard, edit its file in `docker/grafana/provisioning/dashboards/`. Grafana reads the change within 30 seconds. You cannot save changes in the Grafana UI.
+
+## Uptime and container states
+
+`container-status` reads the list of containers from `docker-api` every 5 seconds, and writes one JSON line for each container every 60 seconds. The **BioParser overview** shows these states:
+
+| State | Meaning |
+| --- | --- |
+| up | The container runs. Its health check passes, if it has one. |
+| starting | The container runs, but its health check has not passed yet. |
+| stopped | The container exited with code 0, 130 (SIGINT) or 143 (SIGTERM), or it did not start. |
+| unhealthy | The health check of the container fails. |
+| restarting | Docker starts the container again after an exit. |
+| failed | The container exited with a different code. |
+
+**Uptime** is the percentage of minutes in which a service was `up`. A minute without a `container-status` line does not count, for example while Docker or Loki was down. `migrate` runs once and then exits, so it has no uptime.
+
+Alloy looks for new containers every 15 seconds. A container that exits sooner, such as `migrate`, can have no lines in Grafana. `container-status` still logs its exit code. Read the lines of the container with `docker compose logs migrate`.
+
+## Search logs
 
 **Browse:** in the left menu, open **Drilldown → Logs**. You see one row per service (`bioparser`, `mineru`, `vllm`, `redis` and the log services), each with a chart of how many lines it wrote. Click a service to read its lines and filter them by level.
 
-Drilldown shows only the services that wrote lines in the time range. It opens on the last 7 days, the time Loki keeps logs, because `docker-api`, `loki` and an idle `extractor-worker` write lines almost only when they start. For the newest lines only, set a shorter range at the top right. `migrate` is usually not in the list: it exits before Alloy finds it. The default range is in `docker/grafana/provisioning/plugins/logs-drilldown.yaml`.
+Drilldown shows only the services that wrote lines in the time range. It opens on the last 7 days, the time Loki keeps logs, because `docker-api`, `loki` and an idle `extractor-worker` write lines almost only when they start. For the newest lines only, set a shorter range at the top right. `migrate` is usually not in the list: it exits before Alloy finds it (see Uptime and container states). The default range is in `docker/grafana/provisioning/plugins/logs-drilldown.yaml`.
 
 **Search:** open **Explore**, choose the **Loki** data source, switch the editor to **Code**, paste a query and press **Run query**. Pick a short time range first (top right): small ranges are fast.
 
@@ -108,6 +132,7 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 | A service is not in **Drilldown → Logs** | The service wrote no lines in the time range. Set a longer range at the top right. Loki keeps lines for 7 days. `migrate` is usually not in the list: read its lines with `docker compose logs migrate`. |
 | Some minutes of logs are missing | Alloy keeps retrying while Loki is down and catches up from Docker's copy when Loki is back. If lines are still missing, read them with `docker compose logs <service>`. |
 | One very long line is missing | Lines over 256 KB are dropped. `docker compose logs alloy` shows `max entry size` or `line too big` for them. |
+| The Overview shows `No data` | Run `docker compose ps container-status`. Its STATUS must show `(healthy)`. If not, read `docker compose logs container-status`. |
 | `container-status` logs `cannot read the Docker API` with `HTTP 403` | `docker-api` refused the call. Recreate both services: `docker compose up -d --force-recreate docker-api container-status`. |
 | Port 3000 is already in use | Set `GRAFANA_PORT=3001` in `.env`, then run `docker compose up -d grafana`. |
 | Grafana warns `Skipping migration: Already executed, but not recorded in migration log` | Nothing to do. Grafana prints this once, on its first start with a new `grafana-data` volume, then records it and does not show it again. |
