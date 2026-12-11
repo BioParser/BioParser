@@ -1,0 +1,28 @@
+# Traefik sends the requests to the API, and the wait-for-api init containers of the
+# workers wait for it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-bioparser-api
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      app: bioparser-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: traefik
+        - podSelector:
+            matchLabels:
+              app: parser-worker
+        - podSelector:
+            matchLabels:
+              app: extractor-worker
+      ports:
+        - protocol: TCP
+          port: 8080

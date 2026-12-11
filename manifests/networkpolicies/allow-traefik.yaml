@@ -1,0 +1,23 @@
+# The OpenShift router sends the requests of Route bioparser-route to Traefik.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      app: traefik
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # The namespace label of the router, and no podSelector: OVN-Kubernetes then also
+        # matches a router on the host network (namespace openshift-host-network).
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - protocol: TCP
+          port: 8080
