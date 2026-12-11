@@ -75,7 +75,7 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
     async def _ensure_extraction_artifact(self, state: JobState) -> str:
         ref = state.parse_result_ref
         if ref is None:
-            LOGGER.error("job has no parser artifact. Marking the job failed (internal_error)")
+            LOGGER.error("job has no parser artifact")
             raise PermanentJobFailure("internal_error")
         expected_version = EXTRACTOR_VERSIONS.get(state.extractor)
         if expected_version is None:
@@ -103,10 +103,7 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
             raise PermanentJobFailure("internal_error") from exc
         except ExtractionFailedError as exc:
             cause = exc.__cause__ or exc
-            LOGGER.error(
-                f"extraction failed ({type(cause).__name__}: {cause}). "
-                "Marking the job failed (extraction_failed)"
-            )
+            LOGGER.error(f"extraction failed ({type(cause).__name__}: {cause})")
             raise PermanentJobFailure("extraction_failed") from exc
         payload = artifact.model_dump_json().encode()
         return await store_json_artifact(
@@ -130,12 +127,12 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
         try:
             raw = await self._storage.retrieve(ref)
         except ArtifactNotFoundError as exc:
-            LOGGER.error("parser artifact is missing. Marking the job failed (internal_error)")
+            LOGGER.error("parser artifact is missing")
             raise PermanentJobFailure("internal_error") from exc
         try:
             return ParserArtifact.model_validate_json(raw)
         except ValidationError as exc:
-            LOGGER.error("parser artifact is invalid. Marking the job failed (internal_error)")
+            LOGGER.error("parser artifact is invalid")
             raise PermanentJobFailure("internal_error") from exc
 
 
