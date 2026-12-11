@@ -29,7 +29,7 @@ case "$*" in
     [[ "$*" != *vllm-cpu-patch-configmap.yaml* ]] || echo "configmap/vllm-cpu-patch configured" ;;
   *"rollout status"*deployment/vllm-server*) [[ -z "${VLLM_ROLLOUT_FAILS-}" ]] || exit 1 ;;
   *"get deployment traefik"*) echo "${TRAEFIK_READY-1}" ;;
-  *"get route bioparser-route"*) echo "${ROUTE_TARGET-traefik}" ;;
+  *"get route bioparser-route"*) [[ -z "${ROUTE_ERROR-}" ]] || exit 1; echo "${ROUTE_TARGET-traefik}" ;;
   "create configmap"*) printf 'apiVersion: v1\\nkind: ConfigMap\\n' ;;
 esac
 """
@@ -166,3 +166,63 @@ def test_a_failed_manifest_stops_the_route_with_a_message(tmp_path: Path) -> Non
     assert proc.returncode != 0
     assert "the Route was not applied, because an earlier manifest failed" in proc.stderr
     assert not [call for call in calls if call.startswith("apply -n") and "api-route.yaml" in call]
+
+
+@pytest.mark.parametrize("phase", [[], ["--only", "netpol"]])
+def test_the_deny_policy_comes_after_the_allow_policies(phase: list[str]) -> None:
+    # In the other order, the pods accept no connection until the allow policies are there.
+    proc = _run("list", *phase)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    policies = [line for line in proc.stdout.splitlines() if "/networkpolicies/" in line]
+    assert policies[-1].endswith("/deny-all-ingress.yaml")
+    assert all("/allow-" in line for line in policies[:-1])
+    assert len(policies) > 1
+
+
+def test_the_policies_come_after_the_route(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    route = _index(calls, "apply -n test", "api-route.yaml")
+    policies = _index(calls, "apply -n test", "deny-all-ingress.yaml")
+    assert route < policies
+    assert "api-route.yaml" not in calls[policies]
+
+
+def test_the_policies_alone_need_the_route_to_traefik(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol", ROUTE_TARGET="bioparser")
+    assert proc.returncode != 0
+    assert "Route bioparser-route goes to Service bioparser, not traefik" in proc.stderr
+    assert not [call for call in calls if call.startswith("apply") and "networkpolicies" in call]
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol", TRAEFIK_READY="0")
+    assert proc.returncode != 0
+    assert "deployment/traefik has no ready pod" in proc.stderr
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert [call for call in calls if call.startswith("apply") and "deny-all-ingress" in call]
+
+
+def test_a_slow_vllm_restart_does_not_stop_the_policies(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path, "--wait", VLLM_EXISTS="1", VLLM_ROLLOUT_FAILS="1")
+    assert proc.returncode != 0
+    policies = _index(calls, "apply -n test", "deny-all-ingress.yaml")
+    restart = _index(calls, "rollout restart -n test deployment/vllm-server")
+    assert policies < restart
+
+
+def test_a_failed_manifest_stops_the_policies_with_a_message(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path, APPLY_FAILS="1")
+    assert proc.returncode != 0
+    assert "the NetworkPolicies were not applied, because an earlier manifest failed" in proc.stderr
+    assert not [call for call in calls if call.startswith("apply -n") and "networkpolicies" in call]
+
+
+def test_the_policies_alone_without_a_route_or_with_an_oc_error(tmp_path: Path) -> None:
+    # No Route: the policies cut no connection of the router.
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol", ROUTE_TARGET="")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert [call for call in calls if call.startswith("apply") and "deny-all-ingress" in call]
+    # Another error of oc stops the script: the check does not fail open.
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol", ROUTE_ERROR="1")
+    assert proc.returncode != 0
+    assert "cannot read Route bioparser-route" in proc.stderr
+    assert not [call for call in calls if call.startswith("apply") and "networkpolicies" in call]

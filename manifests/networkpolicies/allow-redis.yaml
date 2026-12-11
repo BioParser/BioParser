@@ -1,0 +1,27 @@
+# The API sends the jobs to Redis, and the two workers read them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-redis
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      io.kompose.service: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: bioparser-api
+        - podSelector:
+            matchLabels:
+              app: parser-worker
+        - podSelector:
+            matchLabels:
+              app: extractor-worker
+      ports:
+        - protocol: TCP
+          port: 6379

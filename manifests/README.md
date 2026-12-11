@@ -277,5 +277,48 @@ oc port-forward service/bioparser 8080:8080
 
 Then go to http://localhost:8080/ready.
 
+## Network policies
+
+The policies in [networkpolicies/](networkpolicies/) let each pod accept only the connections of this table. Then a pod of another project, or a pod that an attacker controls, cannot connect to Postgres, Redis, MinerU or vLLM. vLLM and MinerU have no authentication, and MinerU parses the PDF files of the users.
+
+| Server (port) | Policy | Clients |
+|---|---|---|
+| Traefik (8080) | `allow-traefik` | the OpenShift router |
+| API `bioparser` (8080) | `allow-bioparser-api` | Traefik, and the `wait-for-api` init containers of both workers |
+| Postgres (5432) | `allow-postgres` | the API pod (`wait-for-postgres`, `migrate`, `bioparser-api`) and both workers |
+| Redis (6379) | `allow-redis` | the API and both workers |
+| MinerU (8000) | `allow-mineru` | `parser-worker` |
+| vLLM (8000) | `allow-vllm` | `extractor-worker` |
+| Loki (3100) | `allow-loki` | Alloy and Grafana |
+
+`deny-all-ingress` selects each pod and allows nothing. Each `allow-<server>` policy names the server pods, their port and the client pods. OpenShift adds the policies together: a pod accepts a connection when one policy allows it. The policies do not limit egress, for example DNS (port 5353 on OKD) or the model download of vLLM. The kubelet probes, `oc exec`, `oc rsh` and `oc port-forward` work with the policies.
+
+Apply the policies only after the Route goes to Traefik, because `allow-bioparser-api` does not accept the router. Apply the allow policies first, then the deny policy. In the other order, the pods accept no connection until the allow policies are on the cluster. The phase `netpol` applies them in this order, and a full `apply` applies it after the Route. When the Route is on the cluster, `apply --only netpol` stops if the Route goes to another Service or Traefik has no ready pod. Without a Route, it applies the policies:
+
+```sh
+./manifests/okd-apply.sh apply --only netpol
+```
+
+To remove the policies, delete the deny policy first, then the allow policies:
+
+```sh
+oc delete networkpolicy deny-all-ingress
+oc delete networkpolicy -l app.kubernetes.io/part-of=bioparser
+```
+
+`oc get networkpolicy` must show only these eight policies. A project template can add a policy such as `allow-same-namespace`, which accepts each pod of the namespace. Then the allow policies have no effect: delete that policy. The default template of OKD adds no policy.
+
+Give a new Service an allow policy and a row in `CONNECTIONS` in `tests/test_manifest_networkpolicies.py`, or the test fails. An allow policy for a port that is not in `CONNECTIONS` also fails the test. The policies select pods by their labels, so a user who can make pods in the project can also make a pod with the labels of a client.
+
+`allow-traefik` selects the router by the namespace label `policy-group.network.openshift.io/ingress: ""`, and it has no `podSelector`. When the router uses the host network, the label is on the namespace `openshift-host-network`, and OVN-Kubernetes matches host traffic only for a peer without a `podSelector`.
+
+To test the policies, run a pod without the labels of the table. Each line must show `blocked`. With `--labels=app=parser-worker`, only `postgres`, `redis`, `mineru` and `bioparser` must show `OPEN`. Do not give the test pod the label of a server: then its Service sends real requests to the test pod.
+
+```sh
+oc run np-probe --rm -i --restart=Never --image=docker.io/library/busybox:1.36 -- sh -c 'for t in postgres:5432 redis:6379 mineru:8000 vllm-server:8000 bioparser:8080 loki:3100 traefik:8080; do nc -z -w 3 ${t%:*} ${t#*:} && echo "OPEN $t" || echo "blocked $t"; done'
+```
+
+On a cluster with one node, for example CRC, each process of the node can connect to each pod, also without a policy. There, the Route works also without `allow-traefik`, so only a cluster with more nodes tests that policy.
+
 ## Other variables that need to be manually set/changed
 If the public API hostname changes, edit `spec.host` in [api-route.yaml](api/api-route.yaml) and `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh) together. Until both match, `apply` and `diff` that include the Route will fail the host check.
