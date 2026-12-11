@@ -4,13 +4,19 @@ Also the Logs Drilldown settings. test_compose_logging_stack.py runs each query 
 real Loki, and reads the settings from a real Grafana.
 """
 
+import io
 import re
+import sys
 from pathlib import Path
 from typing import cast
 
 import pytest
 import yaml
 from grafana_dashboards import DASHBOARDS, ROOT, Json, dashboards, panels, queries
+
+sys.path.insert(0, str(ROOT / "docker" / "container-status"))
+
+from container_status import STATE_CODES, Container, json_lines, snapshot_record
 
 # Grafana sets these from the time range and the panel width.
 BUILT_IN = {"__auto", "__interval", "__interval_ms", "__range", "__range_ms", "__range_s"}
@@ -20,6 +26,8 @@ RANGE = re.compile(r"\[(?:\$\w+|\d+[smhdw])\]")
 # unless a later | __error__="" drops these lines.
 CAN_FAIL = re.compile(r"\| (?:json|logfmt|unwrap)\b")
 SERVICE_MATCHER = re.compile(r'service_name(=~?)"([^"]*)"')
+# A query that gives one row per label value, not one value
+GROUPED = re.compile(r"\b(?:by|without) \(|\b(?:topk|bottomk)\(")
 GROUP_LABELS = re.compile(r"\bby \(([^)]*)\)")
 PLUGINS = ROOT / "docker" / "grafana" / "provisioning" / "plugins"
 
@@ -38,7 +46,7 @@ def _compose_services() -> set[str]:
 
 def test_each_dashboard_has_its_own_uid_and_title() -> None:
     loaded = dashboards()
-    assert {"bioparser-logs.json"} <= set(loaded)
+    assert {"bioparser-overview.json", "bioparser-logs.json"} <= set(loaded)
     uids = [dashboard["uid"] for dashboard in loaded.values()]
     titles = [dashboard["title"] for dashboard in loaded.values()]
     assert len(set(uids)) == len(uids)
@@ -103,6 +111,27 @@ def test_metric_queries_drop_the_lines_a_parser_cannot_read() -> None:
             assert '| __error__=""' in pipeline, f"{query}: {parser.group()} without __error__"
 
 
+def test_panels_of_grouped_instant_queries_show_each_row() -> None:
+    """Grafana's Loki data source gives an instant query as one table with a column per label.
+
+    A stat or a bar gauge shows one value per row only with reduceOptions.values. Without
+    it, the panel shows one value for the whole table, named "Value #A".
+    """
+    checked = 0
+    for name, dashboard in dashboards().items():
+        for panel in panels(dashboard):
+            if panel["type"] not in {"stat", "bargauge"}:
+                continue
+            grouped = any(
+                target.get("queryType") == "instant" and GROUPED.search(target["expr"])
+                for target in panel["targets"]
+            )
+            each_row = panel["options"]["reduceOptions"]["values"]
+            assert each_row == grouped, f"{name}: {panel['title']}"
+            checked += grouped
+    assert checked >= 2
+
+
 def test_rows_are_sorted_by_a_column_of_the_table() -> None:
     for name, dashboard in dashboards().items():
         for panel in panels(dashboard):
@@ -114,6 +143,49 @@ def test_rows_are_sorted_by_a_column_of_the_table() -> None:
                 if transformation["id"] == "sortBy":
                     for sort in transformation["options"]["sort"]:
                         assert sort["field"] in columns, f"{name}: {panel['title']}"
+
+
+def test_state_timelines_color_by_their_value_mappings() -> None:
+    """With mergeValues and the thresholds color mode, Grafana colors by threshold only."""
+    checked = 0
+    for name, dashboard in dashboards().items():
+        for panel in panels(dashboard):
+            if panel["type"] != "state-timeline":
+                continue
+            defaults = panel["fieldConfig"]["defaults"]
+            if defaults.get("mappings") and panel["options"].get("mergeValues", True):
+                assert defaults["color"]["mode"] != "thresholds", f"{name}: {panel['title']}"
+                checked += 1
+    assert checked >= 1
+
+
+def test_the_state_colors_name_the_container_status_codes() -> None:
+    expected = {str(code): status for status, code in STATE_CODES.items()}
+    mapped = 0
+    for panel in panels(dashboards()["bioparser-overview.json"]):
+        for mapping in panel.get("fieldConfig", {}).get("defaults", {}).get("mappings", []):
+            texts = {value: option["text"] for value, option in mapping["options"].items()}
+            assert texts == expected, panel["title"]
+            mapped += 1
+    assert mapped == 2  # Services now, Service state over time
+
+
+def test_the_line_filters_match_container_status_lines() -> None:
+    """A |= filter that matches no line makes a panel empty without an error."""
+    stream = io.StringIO()
+    emit = json_lines(stream)
+    running = Container("bioparser-redis-1", "redis", "running", "healthy", None)
+    emit(snapshot_record(running, 0, trigger="interval"))
+    lines = stream.getvalue().splitlines()
+
+    checked = 0
+    for query in queries():
+        if '{service_name="container-status"}' not in query.expr:
+            continue
+        for literal in re.findall(r"\|= `([^`]*)`", query.expr):
+            assert any(literal in line for line in lines), f"{query}: {literal}"
+            checked += 1
+    assert checked >= 2
 
 
 def test_grafana_opens_a_provisioned_dashboard_first() -> None:
