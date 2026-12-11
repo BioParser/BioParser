@@ -164,7 +164,7 @@ services:
       GF_LOG_LEVEL: warn
       GF_LOG_FILTERS: middleware.gzip:error
       # The page you land on after login
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/bioparser-logs.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/bioparser-overview.json
     secrets: [grafana_admin_password]
     volumes:
       - ./docker/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
