@@ -12,7 +12,7 @@ Alloy, Loki and Grafana share the `logs` network, so the app containers cannot r
 2. Make the secret files, if you do not have them yet: `python3 scripts/generate_secrets.py`. The Grafana password is in `secrets/grafana_admin_password`.
 3. Check that `COMPOSE_FILE` in `.env` ends with `:docker-compose.logging.yml`. An `.env` made before this change does not: add it to the end of your line, and copy the `GRAFANA_*` and `LOKI_*` lines from `.env.example`.
 4. Start everything: `docker compose up -d --build`
-5. Check the state with `docker compose ps`. After 1 to 2 minutes, the STATUS of `loki` and `grafana` shows `(healthy)`, and `alloy` shows `Up`.
+5. Check the state with `docker compose ps`. After 1 to 2 minutes, the STATUS of `loki`, `grafana` and `container-status` shows `(healthy)`, and `alloy` and `docker-api` show `Up`.
 
 ## Open Grafana
 
@@ -94,6 +94,7 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 | Reset a lost password | Write the new password to `secrets/grafana_admin_password`, then `docker compose exec -T grafana grafana cli --homepath /usr/share/grafana admin reset-admin-password --password-from-stdin < secrets/grafana_admin_password` |
 | Keep logs longer, for example 14 days | Set `LOKI_RETENTION_PERIOD=336h` in `.env`, then run `docker compose up -d loki` |
 | Read Docker's own copy of the logs | `docker compose logs -f bioparser` |
+| See the container states in the terminal | `docker compose ps`, or the lines of `docker compose logs -f container-status` |
 | Turn central logs off | Remove `:docker-compose.logging.yml` from `COMPOSE_FILE` in `.env`, then run `docker compose up -d --remove-orphans` |
 
 ## FAQ
@@ -107,6 +108,7 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 | A service is not in **Drilldown → Logs** | The service wrote no lines in the time range. Set a longer range at the top right. Loki keeps lines for 7 days. `migrate` is usually not in the list: read its lines with `docker compose logs migrate`. |
 | Some minutes of logs are missing | Alloy keeps retrying while Loki is down and catches up from Docker's copy when Loki is back. If lines are still missing, read them with `docker compose logs <service>`. |
 | One very long line is missing | Lines over 256 KB are dropped. `docker compose logs alloy` shows `max entry size` or `line too big` for them. |
+| `container-status` logs `cannot read the Docker API` with `HTTP 403` | `docker-api` refused the call. Recreate both services: `docker compose up -d --force-recreate docker-api container-status`. |
 | Port 3000 is already in use | Set `GRAFANA_PORT=3001` in `.env`, then run `docker compose up -d grafana`. |
 | Grafana warns `Skipping migration: Already executed, but not recorded in migration log` | Nothing to do. Grafana prints this once, on its first start with a new `grafana-data` volume, then records it and does not show it again. |
 | `docker compose logs` mixes JSON and text lines | That is normal. BioParser writes JSON, and the other services keep their own formats. Read the logs in Grafana, where you can pick one service. In the terminal, follow one service, for example `docker compose logs -f mineru`, or hide the health checks: `docker compose logs -f \| grep -v /health`. |
@@ -116,4 +118,4 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 - **Never log secrets.** Passwords, tokens and API keys must not reach a log line. Everything a container prints is kept for 7 days, and everyone with the Grafana login can read it.
 - **Treat logs as personal data.** They can hold IP addresses. Do not copy them outside the team.
 - **Keep Loki closed.** Loki has no login. Do not publish its port, and do not add other services to the `logs` network.
-- **Keep the Docker socket in `docker-api` only.** Do not mount it into another container, do not add services to the `docker-api` network, and do not widen its `-allow...` rules without a review.
+- **Keep the Docker socket in `docker-api` only.** Do not mount it into another container. Add a service to the `docker-api` network only with a `socket-proxy.allow.*` label that allows only the calls it needs, as `container-status` has. Do not widen the `-allow...` rules or a label without a review.
