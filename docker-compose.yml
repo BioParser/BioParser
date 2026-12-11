@@ -273,6 +273,10 @@ services:
         target: bioparser_database_password
       - postgres_app_password
     restart: "no"
+    # container-status (docker-compose.logging.yml) shows the exit with code 0 of a one-shot
+    # service as stopped. Other exits without a stop signal from Docker show as failed.
+    labels:
+      bioparser.one-shot: "true"
     mem_limit: 512m
     memswap_limit: 512m
     networks: [backend]

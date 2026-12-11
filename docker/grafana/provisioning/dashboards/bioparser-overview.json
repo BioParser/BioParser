@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "State, uptime and errors of every container in this Compose project, from logs only. Source: docker/grafana/provisioning/dashboards/bioparser-overview.json",
+  "description": "State, uptime, crashes and errors of every container in this Compose project, from logs only. Source: docker/grafana/provisioning/dashboards/bioparser-overview.json",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -41,7 +41,7 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "The state of each Compose service at the end of the time range: the newest container-status line of each container, and the worst container of a service with replicas. up: running, and the health check passes if the service has one. starting: the health check has not passed yet. stopped: exited with code 0, 130 or 143, or never started. unhealthy: the health check fails. restarting: Docker restarts it after an exit. failed: exited with another code. A service without a container drops out after 90 seconds. No data: container-status, Alloy or Loki is not running.",
+      "description": "The state of each Compose service at the end of the time range: the newest container-status line of each container, and the worst container of a service with replicas. up: running, and the health check passes if the service has one. starting: the health check has not passed yet. stopped: exited after a stop signal from Docker, a one-shot service such as migrate exited with code 0, or it never started. unhealthy: the health check fails. restarting: Docker restarts it after an exit. failed: exited without a stop signal from Docker, also with code 0, or killed at its memory limit. A service without a container drops out after 90 seconds. No data: container-status, Alloy or Loki is not running.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -157,7 +157,7 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "The state of each Compose service over time. A time step shows the worst state in it, so a short crash stays visible on a long time range. up: running, and the health check passes if the service has one. starting: the health check has not passed yet. stopped: exited with code 0, 130 or 143, or never started. unhealthy: the health check fails. restarting: Docker restarts it after an exit. failed: exited with another code. Empty: no line for 3 minutes, for example while container-status or Loki was down. Over approximately 3 weeks, the points are more than 3 minutes apart, and the bars break into stripes.",
+      "description": "The state of each Compose service over time. A time step shows the worst state in it, so a short crash stays visible on a long time range. up: running, and the health check passes if the service has one. starting: the health check has not passed yet. stopped: exited after a stop signal from Docker, a one-shot service such as migrate exited with code 0, or it never started. unhealthy: the health check fails. restarting: Docker restarts it after an exit. failed: exited without a stop signal from Docker, also with code 0, or killed at its memory limit. Empty: no line for 3 minutes, for example while container-status or Loki was down. Over approximately 3 weeks, the points are more than 3 minutes apart, and the bars break into stripes.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -367,7 +367,279 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "Error, critical and fatal lines per service in each time step.",
+      "description": "Container starts in the time range: a deploy, `docker compose up` or `restart`, or Docker restarting a container after an exit.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 17
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({service_name=\"container-status\"} |= `\"kind\":\"event\"` | json kind=\"kind\", action=\"action\", status=\"status\", health=\"health\" | __error__=\"\" | kind=\"event\" | action=\"start\" [$__range]))",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Container starts",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Container exits with a code other than 0, without a stop signal from Docker before them. Find them in Container events.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 17
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({service_name=\"container-status\"} |= `\"kind\":\"event\"` | json kind=\"kind\", action=\"action\", status=\"status\", health=\"health\" | __error__=\"\" | kind=\"event\" | action=\"die\" | status=\"failed\" [$__range]))",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Crashes",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "A process in a container was killed at the container's memory limit (mem_limit in the Compose files).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 17
+      },
+      "id": 6,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({service_name=\"container-status\"} |= `\"kind\":\"event\"` | json kind=\"kind\", action=\"action\", status=\"status\", health=\"health\" | __error__=\"\" | kind=\"event\" | action=\"oom\" [$__range]))",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Out of memory kills",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "How often a health check changed to unhealthy in the time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 17
+      },
+      "id": 7,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "sum(count_over_time({service_name=\"container-status\"} |= `\"kind\":\"event\"` | json kind=\"kind\", action=\"action\", status=\"status\", health=\"health\" | __error__=\"\" | kind=\"event\" | action=\"health_status\" | health=\"unhealthy\" [$__range]))",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Health checks that failed",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Error, critical and fatal lines per service in each time step. container-status logs crashes and out of memory kills of other services.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -495,11 +767,52 @@
         "type": "loki",
         "uid": "loki"
       },
+      "description": "Starts, exits with their code, stop signals, out of memory kills and health check changes, newest first. Click a line for its fields.",
+      "gridPos": {
+        "h": 12,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "id": 10,
+      "options": {
+        "dedupStrategy": "none",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showLogContextToggle": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "{service_name=\"container-status\"} |= `\"kind\":\"event\"`",
+          "maxLines": 200,
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Container events",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
       "description": "Error, critical and fatal lines of every service.",
       "gridPos": {
         "h": 12,
-        "w": 24,
-        "x": 0,
+        "w": 12,
+        "x": 12,
         "y": 29
       },
       "id": 11,
