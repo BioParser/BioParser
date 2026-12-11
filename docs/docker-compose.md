@@ -11,10 +11,11 @@ Compose runs eight services:
 - `parser-worker` consumes the `parse` queue and sends `mineru` jobs to the `mineru` service. It is not published to the host, and the same image `bioparser-parser-worker` serves the CPU and GPU stacks.  
 - `extractor-worker` consumes the `extract` queue. It is not published to the host. Both stacks build `bioparser-extractor-worker` from `docker/extractor-worker.Dockerfile`. It calls the `vllm` service. The model is not in this image.  
 
-`docker-compose.logging.yml` adds four services for central logs. The `COMPOSE_FILE` lines in `.env.example` include it:
+`docker-compose.logging.yml` adds five services for central logs. The `COMPOSE_FILE` lines in `.env.example` include it:
 
 - `alloy` reads the output of every container in this Compose project through `docker-api` and sends it to Loki.  
-- `docker-api` is the only container with the Docker socket. It passes on the few read-only Docker API calls Alloy needs and refuses everything else. It is built from source: `docker/socket-proxy.Dockerfile`.  
+- `docker-api` is the only container with the Docker socket. It passes on the few read-only Docker API calls that Alloy and `container-status` need and refuses everything else. It is built from source: `docker/socket-proxy.Dockerfile`.  
+- `container-status` logs the state and the health check result of each container in this Compose project. The uptime panels in Grafana read these lines. It is built from `docker/container-status.Dockerfile`.  
 - `loki` stores the logs on the `loki-data` volume for `LOKI_RETENTION_PERIOD` (default 7 days). Only Alloy and Grafana can reach it.  
 - `grafana` shows them on host port `GRAFANA_PORT` (default 3000), user `admin`. It loads only the Loki plugins; to add another data source, remove its plugin from `GF_PLUGINS_DISABLE_PLUGINS` in `docker-compose.logging.yml`. It logs only its own warnings and errors (`GF_LOG_LEVEL`).
 
@@ -131,7 +132,7 @@ Stop with `Ctrl+C`, or `docker compose down`. Stop the dev overlay with `bash bi
 bash bioparser-compose up
 ```
 
-The overlay reloads the code under edit. MinerU, vLLM, Postgres, Redis, Loki, Alloy, Grafana, and Traefik stay on their built images. Reloading MinerU or vLLM reloads the models.
+The overlay reloads the code under edit. MinerU, vLLM, Postgres, Redis, Loki, Alloy, Grafana, docker-api, container-status, and Traefik stay on their built images. Reloading MinerU or vLLM reloads the models.
 
 - `frontend` is the Vite dev server from `docker/frontend.Dockerfile` (the Node pin in `.nvmrc`, the same pin as the `ui` stage in `docker/api.Dockerfile`). Open `http://localhost:5173/ui/`. It publishes `127.0.0.1:5173`, runs as the image user `node`, and mounts `./frontend/src`, `index.html`, and `vite.config.ts` read-only. Dependencies are installed in the image. `npm ci` runs when that image is built. A dependency change needs a rebuild. It shares an internal network with the API only. `VITE_GRAFANA_URL` is `http://localhost:` plus `GRAFANA_PORT` (3000 when that is unset). A save that replaces `index.html` or `vite.config.ts` with a new file can leave the container on the old one. Save those two in place, or restart `frontend`.
 - `frontend/vite.config.ts` proxies `/api` and `/ready` to `BIOPARSER_DEV_API_ORIGIN`, which defaults to `http://127.0.0.1:8080`, so `npm run dev` on the host is unchanged. The dev file sets `http://bioparser:8080`, because `127.0.0.1` inside the `frontend` container is that container.
@@ -155,9 +156,9 @@ Open `http://localhost:3000` and log in as `admin`. The home page is the **BioPa
 
 Lines are stored exactly as the services wrote them. BioParser's own code writes JSON, so `| json` turns keys such as `level`, `logger`, `status_code` and `checksum` into fields to filter on. The only labels are `service_name` (the Compose service) and `container`.
 
-`docker compose logs` still works: Docker keeps its own copy.
+`docker compose logs` still works: Docker keeps its own copy. Alloy looks for new containers every 15 seconds. A container that exits sooner, such as `migrate` on a fast start, can have no lines in Loki; read them with `docker compose logs migrate`. `container-status` still logs its exit code.
 
-The Docker socket gives full control of Docker, and so of the host. Only `docker-api` mounts it. It accepts requests only from `alloy`, only on the internal network `docker-api`, and only to list containers, inspect them and read their logs. Alloy runs as its own user with no capabilities. Loki has no login, so Loki and Alloy are only on the internal network `logs`, which the app containers are not on. To turn central logs off, remove `docker-compose.logging.yml` from `COMPOSE_FILE` and run `docker compose up -d --remove-orphans`.
+The Docker socket gives full control of Docker, and so of the host. Only `docker-api` mounts it, and it accepts requests only on the internal network `docker-api`. From `alloy` it accepts only the calls that list containers, inspect them and read their logs. `container-status` gets a shorter list from its `socket-proxy.allow.get` label: the container list. To read these labels, `docker-api` finds its own container by name: `-proxycontainername=^${COMPOSE_PROJECT_NAME}-docker-api-1$`. Docker reads this name as a regular expression, and `^` and `$` stop a match with the container of another project. Alloy and `container-status` run as their own users with no capabilities. Loki has no login, so Loki and Alloy are only on the internal network `logs`, which the app containers are not on. To turn central logs off, remove `docker-compose.logging.yml` from `COMPOSE_FILE` and run `docker compose up -d --remove-orphans`.
 
 ## HTTPS and Traefik
 

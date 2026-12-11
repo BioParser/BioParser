@@ -1,11 +1,12 @@
 # logs: Alloy reads every container's output. Loki stores; Grafana visualizes them.
+# container-status logs the state of each container, for the uptime panels.
 # Turned on by the COMPOSE_FILE line in .env. Grafana: http://localhost:3000 (GRAFANA_PORT)
 
 networks:
   logs:
     internal: true
-  # Only alloy and docker-api. docker-api is the one container that holds the
-  # Docker socket.
+  # Only alloy, container-status and docker-api. docker-api is the one container
+  # that holds the Docker socket.
   docker-api:
     internal: true
 
@@ -31,6 +32,13 @@ services:
       # (TTY check) and logs
       - -allowHEAD=(/v1\.[0-9]+)?/_ping
       - -allowGET=(/v1\.[0-9]+)?/(_ping|version|networks|containers/json|containers/[0-9a-f]{64}/(json|logs))
+      # Per-container allow lists: a container on the docker-api network with
+      # socket-proxy.allow.* labels gets only the calls in its labels, not the
+      # rules above (container-status). docker-api finds its own container by
+      # this name, and from it the networks where it looks for the labels. Docker
+      # reads the name as a regular expression: ^ and $ stop a match with the
+      # container of another project, such as dev-bioparser. $$ is a $ for Compose.
+      - -proxycontainername=^${COMPOSE_PROJECT_NAME}-docker-api-1$$
       # Exit when the socket breaks (e.g. after a Docker upgrade); restart reconnects.
       - -watchdoginterval=60
       - -stoponwatchdog
@@ -41,6 +49,34 @@ services:
     read_only: true
     mem_limit: 64m
     memswap_limit: 64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  # Logs the state and health check result of each container in this project:
+  # one JSON line per container every minute. The Overview dashboard reads them.
+  container-status:
+    build:
+      context: docker
+      dockerfile: container-status.Dockerfile
+    image: bioparser-container-status
+    environment:
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+    labels:
+      # docker-api allows this container only this read call: the list of
+      # containers. No inspect, no logs, no events.
+      socket-proxy.allow.get: '(/v1\.[0-9]+)?/containers/json'
+    depends_on:
+      docker-api:
+        condition: service_started
+    networks: [docker-api]
+    restart: unless-stopped
+    read_only: true
+    # The heartbeat file of the health check
+    tmpfs:
+      - /tmp:size=1m
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: "0.25"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 

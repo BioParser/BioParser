@@ -99,7 +99,7 @@ ignore = [
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["src", "scripts", "tests", "docker/patches"]
+files = ["src", "scripts", "tests", "docker/patches", "docker/container-status"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
