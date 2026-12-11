@@ -215,3 +215,4 @@ Run them on all files: `uv run pre-commit run --all-files`.
 - [Local PDF parser](docs/parser.md): parser backends and the dev viewer
 - [Collaboration practices](docs/collaboration.md): branching, PRs, reviews
 - [Definition of Done](docs/dod.md)
+- [Further development](docs/further-development.md): handover summary, known limitations, and recommended next steps
