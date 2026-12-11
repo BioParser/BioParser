@@ -1,0 +1,15 @@
+# Grafana writes these Logs Drilldown settings at each start. Change them here:
+# Grafana replaces a change made in the UI at the next start.
+apiVersion: 1
+
+apps:
+  - type: grafana-lokiexplore-app
+    jsonData:
+      # Drilldown lists only the services that wrote lines in its time range. The
+      # default of the app is the last 15 minutes. docker-api, loki and an idle
+      # extractor-worker write lines almost only when they start, so they were not in
+      # the list. 7 days is the default LOKI_RETENTION_PERIOD: the list shows each
+      # service that has lines in Loki.
+      defaultTimeRange:
+        from: now-7d
+        to: now
