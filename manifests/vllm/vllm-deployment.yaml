@@ -18,6 +18,8 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: vllm
+          # Pinned by digest because vllm-cpu-patch hooks internal vLLM 0.34.0 module paths
+          # (vllm.v1.worker.gpu.sample.logprob and vllm.model_executor.layers.utils).
           image: vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
           command: ["/bin/sh", "-ec"]
           args:
@@ -89,10 +91,10 @@ spec:
               readOnly: true
           resources:
             requests:
-              cpu: "14"
+              cpu: "12"
               memory: "32Gi"
             limits:
-              cpu: "14"
+              cpu: "12"
               memory: "40Gi"
       volumes:
         - name: qwen-storage
