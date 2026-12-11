@@ -229,8 +229,9 @@ jobs:
           validate -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.dev.yml
           validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.dev.yml
 
-      # The stack test builds four images and starts the stack: only for a change that can
-      # move a secret. It is in GitHub CI: on main, the deploy waits for it.
+      # The stack tests build images and start containers: only for a change that can move
+      # a secret or change the Compose services, the images or the Grafana dashboards. They
+      # are in GitHub CI: on main, the deploy waits for them.
       - name: Find a change that can move a secret
         id: changes
         env:
