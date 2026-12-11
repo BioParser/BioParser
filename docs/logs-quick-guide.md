@@ -35,6 +35,7 @@ After login you land on **BioParser overview**. The **BioParser dashboards** lin
 | **BioParser overview** | The state of each service now and over time, uptime, container starts, crashes, out of memory kills, failed health checks, errors and warnings per service, container events, and the newest errors. |
 | **BioParser logs** | Log lines, errors and warnings per service, and all lines. Filter them with **Service** and **Line contains** at the top. |
 | **BioParser jobs and API** | Parse and extract stages that finished or failed, with error codes and durations. MinerU and vLLM call times, vLLM tokens, waits for MinerU or vLLM, and API requests by status code and path. |
+| **BioParser Traefik** | Requests at the HTTPS entry: status codes, refused logins, rate limits, response times, and the warnings and errors of Traefik. It is empty when `docker-compose.traefik.yml` is not in `COMPOSE_FILE`. |
 
 **Follow one job:** open **BioParser jobs and API** and paste the job id into **Line contains** at the top. **Job lines** then shows the lines of the API and of the two workers for this job. A document checksum also works.
 
@@ -148,6 +149,7 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 | The Overview shows `No data` | Run `docker compose ps container-status`. Its STATUS must show `(healthy)`. If not, read `docker compose logs container-status`. |
 | `container-status` logs `cannot read the Docker API` with `HTTP 403` | `docker-api` refused the call. Recreate both services: `docker compose up -d --force-recreate docker-api container-status`. |
 | A service shows `failed` | Open **Container events** on the Overview. The line shows the exit code. Then read the last lines of the service in **BioParser logs**. |
+| The Traefik dashboard is empty | Traefik is not on. Add `:docker-compose.traefik.yml` to `COMPOSE_FILE` in `.env`, see [docker-compose.md](docker-compose.md). |
 | Port 3000 is already in use | Set `GRAFANA_PORT=3001` in `.env`, then run `docker compose up -d grafana`. |
 | Grafana warns `Skipping migration: Already executed, but not recorded in migration log` | Nothing to do. Grafana prints this once, on its first start with a new `grafana-data` volume, then records it and does not show it again. |
 | `docker compose logs` mixes JSON and text lines | That is normal. BioParser writes JSON, and the other services keep their own formats. Read the logs in Grafana, where you can pick one service. In the terminal, follow one service, for example `docker compose logs -f mineru`, or hide the health checks: `docker compose logs -f \| grep -v /health`. |
