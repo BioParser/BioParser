@@ -194,6 +194,104 @@ def test_success_stores_artifact_and_marks_parsed() -> None:
     assert storage.metadata[RESULT_PATH].created_by == "parser-worker"
 
 
+def _stage_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.name == "bioparser.worker.stage"]
+
+
+def test_a_parse_logs_its_start_and_its_duration(caplog: pytest.LogCaptureFixture) -> None:
+    jobs = StubJobs(_queued())
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    started, finished = _stage_records(caplog)
+    assert (started.getMessage(), started.stage) == ("stage started", "parsing")  # type: ignore[attr-defined]
+    assert (finished.getMessage(), finished.stage) == ("stage finished", "parsing")  # type: ignore[attr-defined]
+    assert finished.duration_ms >= 0  # type: ignore[attr-defined]
+    assert all(record.levelno == logging.INFO for record in (started, finished))
+
+
+def test_a_failed_parse_logs_its_error_code_and_no_finish(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    jobs = StubJobs(_queued())
+    parser = RecordingParser(_artifact(), error=UnsupportedDocumentError("empty"))
+    handler = _handler(jobs, _storage(), parser)
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    messages = [record.getMessage() for record in _stage_records(caplog)]
+    assert messages == ["stage started", "stage failed. Marked the job failed (invalid_pdf)"]
+    failed = _stage_records(caplog)[-1]
+    assert (failed.levelno, failed.stage, failed.error_code) == (  # type: ignore[attr-defined]
+        logging.ERROR,
+        "parsing",
+        "invalid_pdf",
+    )
+
+
+def test_a_failed_parse_of_a_cancelled_job_logs_no_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    jobs = StubJobs(_queued())
+
+    class CancelThenFail(RecordingParser):
+        async def parse(self, path: Path) -> ParserArtifact:
+            assert jobs.state is not None
+            await jobs.cancel_unfinished(None, jobs.state.job_id)
+            raise UnsupportedDocumentError("empty")
+
+    handler = _handler(jobs, _storage(), CancelThenFail(_artifact()))
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert jobs.state is not None and jobs.state.status == "cancelled"
+    last = _stage_records(caplog)[-1]
+    assert (last.getMessage(), last.levelno) == (
+        "stage failed. Not marking the job failed (invalid_pdf)",
+        logging.INFO,
+    )
+    assert last.error_code == "invalid_pdf"  # type: ignore[attr-defined]
+
+
+def test_a_start_at_the_claim_cap_logs_its_error_code(caplog: pytest.LogCaptureFixture) -> None:
+    jobs = StubJobs(_queued())
+    parser = RecordingParser(_artifact(), error=RuntimeError("backend blip"))
+    handler = _handler(jobs, _storage(), parser, max_claims=1)
+    with pytest.raises(RuntimeError, match="backend blip"):
+        asyncio.run(handler.handle(_message()))
+    parser.error = None
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    errors = [record for record in _stage_records(caplog) if record.levelno == logging.ERROR]
+    assert [record.getMessage() for record in errors] == [
+        "parsing was already claimed 1 times. Marked the job failed (retries_exhausted)"
+    ]
+    assert (errors[0].stage, errors[0].error_code) == (  # type: ignore[attr-defined]
+        "parsing",
+        "retries_exhausted",
+    )
+
+
+def test_a_skipped_delivery_logs_no_stage_start(caplog: pytest.LogCaptureFixture) -> None:
+    jobs = StubJobs(_queued())
+    handler = _handler(jobs, _storage(), RecordingParser(_artifact()))
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+        caplog.clear()
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    assert [record.getMessage() for record in _stage_records(caplog)] == [
+        "status is already 'parsed'. Skipping this delivery"
+    ]
+
+
 async def _record(woken: list[UUID], job_id: UUID) -> None:
     woken.append(job_id)
 

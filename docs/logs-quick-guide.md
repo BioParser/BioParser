@@ -34,6 +34,9 @@ After login you land on **BioParser overview**. The **BioParser dashboards** lin
 | --- | --- |
 | **BioParser overview** | The state of each service now and over time, uptime, container starts, crashes, out of memory kills, failed health checks, errors and warnings per service, container events, and the newest errors. |
 | **BioParser logs** | Log lines, errors and warnings per service, API requests by status code, and all lines. Filter them with **Service** and **Line contains** at the top. |
+| **BioParser jobs and API** | Parse and extract stages that finished or failed, with error codes and durations, and waits for MinerU or vLLM. |
+
+**Follow one job:** open **BioParser jobs and API** and paste the job id into **Line contains** at the top. **Job lines** then shows the lines of the API and of the two workers for this job. A document checksum also works.
 
 The **Service** list is read when the page opens, so reload the page to see a new service. To change a dashboard, edit its file in `docker/grafana/provisioning/dashboards/`. Grafana reads the change within 30 seconds. You cannot save changes in the Grafana UI.
 
@@ -81,6 +84,9 @@ Drilldown shows only the services that wrote lines in the time range. It opens o
 
 # Failed requests
 {service_name="bioparser"} | json | status_code >= 500
+
+# The lines of one job in the API and in the two workers
+{service_name=~"bioparser|parser-worker|extractor-worker"} |= "<job id>"
 
 # Container exits, with their exit codes
 {service_name="container-status"} | json | action="die"

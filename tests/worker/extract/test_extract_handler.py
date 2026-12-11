@@ -807,6 +807,23 @@ def test_an_artifact_for_another_extractor_fails_the_job() -> None:
     _failed_with(_artifact([], extractor_version="1"))
 
 
+def test_an_extraction_logs_its_start_and_its_duration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    jobs = StubJobs(_parsed())
+    handler = _handler(jobs, _storage(), _real_extract(_stub()))
+    with caplog.at_level(logging.INFO, logger="bioparser.worker.stage"):
+        asyncio.run(handler.handle(_message()))
+    asyncio.run(handler.aclose())
+
+    stage = [record for record in caplog.records if record.name == "bioparser.worker.stage"]
+    assert [(record.getMessage(), record.stage) for record in stage] == [  # type: ignore[attr-defined]
+        ("stage started", "extracting"),
+        ("stage finished", "extracting"),
+    ]
+    assert stage[-1].duration_ms >= 0  # type: ignore[attr-defined]
+
+
 def test_registered_extractor_stores_the_resolved_version() -> None:
     jobs = StubJobs(_parsed())
     storage = _storage()

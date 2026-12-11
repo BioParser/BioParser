@@ -54,7 +54,7 @@ def _compose_services() -> set[str]:
 
 def test_each_dashboard_has_its_own_uid_and_title() -> None:
     loaded = dashboards()
-    assert {"bioparser-overview.json", "bioparser-logs.json"} <= set(loaded)
+    assert {"bioparser-overview.json", "bioparser-logs.json", "bioparser-jobs.json"} <= set(loaded)
     uids = [dashboard["uid"] for dashboard in loaded.values()]
     titles = [dashboard["title"] for dashboard in loaded.values()]
     assert len(set(uids)) == len(uids)
