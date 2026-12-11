@@ -865,7 +865,7 @@ What is logged:
 | Logger | Message | Level | Fields |
 |---|---|---|---|
 | `bioparser.services.mineru.client` | `mineru-api request completed` / `mineru-api request failed` | INFO / WARNING | `status_code`, `bytes_read`, `latency_ms`, then `error` on failure |
-| `bioparser.services.vllm.vllm` | `vllm completion finished` / `vllm request failed` | INFO if `finish_reason` is `stop`, else WARNING | `model`, `latency_ms`, `finish_reason`, `prompt_tokens`, `completion_tokens`, or `latency_ms` and `error` |
+| `bioparser.services.vllm.vllm` | `vllm completion finished` / `vllm request failed` | INFO if `finish_reason` is `stop`, or `length` from the one-token `first_token_probability`, else WARNING | `model`, `latency_ms`, `finish_reason`, `prompt_tokens`, `completion_tokens`, or `latency_ms` and `error` |
 
 Never logged: PDF bytes, prompt text, generated text, quotations, the vLLM API
 key, or credentials in configured URLs. Exceptions are named by type (`error`,
