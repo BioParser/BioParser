@@ -16,7 +16,7 @@ Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster
 - `validate` runs local manifest checks without contacting the cluster.
 - `list` prints which manifest files would be used (whole set by default, or one `--only` phase).
 - `diff` runs `oc diff` on the same paths as `apply`. A non-zero exit code means the cluster differs.
-- `apply` runs `oc apply` on those paths. It does not create or rotate secrets. See `okd-apply.sh --help` for `--only` phases. A run that includes [api-route.yaml](api/api-route.yaml) aborts unless `spec.host` matches `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh).
+- `apply` runs `oc apply` on those paths. The `logging` phase also makes four ConfigMaps from repository files: see [Logs](#logs-loki-alloy-and-grafana). It does not create or rotate secrets. See `okd-apply.sh --help` for `--only` phases. A run that includes [api-route.yaml](api/api-route.yaml) aborts unless `spec.host` matches `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh).
 
 ```sh
 ./manifests/okd-apply.sh apply --only config
@@ -60,12 +60,13 @@ All secrets are in the Secret `bioparser-secret`. The containers read them from 
 | `redis` | `redis` | `REDIS_PASSWORD` | `/etc/bioparser/secrets/redis_password` |
 | `postgres` | `postgres` | `POSTGRES_PASSWORD` | `/etc/bioparser/secrets/postgres_password` |
 | `vllm-server` | `vllm` | `HF_TOKEN` | `/etc/bioparser/secrets/hf_token` |
+| `grafana` | `grafana` | `GRAFANA_ADMIN_PASSWORD` | `/etc/bioparser/secrets/grafana_admin_password` |
 
-No volume is mounted at `/run/secrets` itself. On OKD, CRI-O mounts the subscription files of the node at `/run/secrets` in each container (`/usr/share/containers/mounts.conf`), and it drops a pod volume at that path. Our images read the files in `/run/secrets` (`secrets_dir`). For this reason, each of their files has its own mount (`subPath`), and `ls /run/secrets` also shows files of the node, for example `redhat.repo`. The images of Redis, Postgres and vLLM read a path: their directory is `/etc/bioparser/secrets`.
+No volume is mounted at `/run/secrets` itself. On OKD, CRI-O mounts the subscription files of the node at `/run/secrets` in each container (`/usr/share/containers/mounts.conf`), and it drops a pod volume at that path. Our images read the files in `/run/secrets` (`secrets_dir`). For this reason, each of their files has its own mount (`subPath`), and `ls /run/secrets` also shows files of the node, for example `redhat.repo`. The images of Redis, Postgres, vLLM and Grafana read a path: their directory is `/etc/bioparser/secrets`.
 
 `POSTGRES_PASSWORD` is the password of the superuser `bioparser`. Only Postgres and the `migrate` init container receive it. The API and the workers receive files from users, and they connect as `bioparser_app` with `POSTGRES_APP_PASSWORD` (#286). At each start, `migrate` gives `bioparser_app` the password in `POSTGRES_APP_PASSWORD`.
 
-Each file has mode `0440`: only the owner (root) and the group of the file can read it. On OKD, the SCC `restricted-v2` gives each pod an `fsGroup`. Kubernetes gives the files that group, and the container user is in that group. On a cluster without an `fsGroup`, a container that does not run as root cannot read the files. No pod mounts the token of the Kubernetes API, because no pod uses the API.
+Each file has mode `0440`: only the owner (root) and the group of the file can read it. On OKD, the SCC `restricted-v2` gives each pod an `fsGroup`. Kubernetes gives the files that group, and the container user is in that group. On a cluster without an `fsGroup`, a container that does not run as root cannot read the files. Only the `alloy` pod mounts the token of the Kubernetes API: it reads the logs of the pods. Its Role lets it read only the pods of the namespace and their logs.
 
 #### Make the Secret
 
@@ -86,8 +87,10 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
      --from-file=POSTGRES_PASSWORD="$OKD_SECRETS_DIR/postgres_password" \
      --from-file=POSTGRES_APP_PASSWORD="$OKD_SECRETS_DIR/postgres_app_password" \
      --from-file=BIOPARSER_API_KEY="$OKD_SECRETS_DIR/bioparser_api_key" \
-     --from-file=HF_TOKEN="$OKD_SECRETS_DIR/hf_token"
+     --from-file=HF_TOKEN="$OKD_SECRETS_DIR/hf_token" \
+     --from-file=GRAFANA_ADMIN_PASSWORD="$OKD_SECRETS_DIR/grafana_admin_password"
    ```
+   To add a key to a Secret that exists, use `oc set data`, for example `oc set data secret/bioparser-secret --from-file=GRAFANA_ADMIN_PASSWORD="$OKD_SECRETS_DIR/grafana_admin_password"`.
 
 The script writes 64 hex digits. Your own Redis password must be printable ASCII without spaces, double quotes or backslashes. If it has other characters, Redis does not start, and the log of the pod shows the cause.
 
@@ -110,6 +113,7 @@ The containers read the files only at start. Kubernetes changes the files in `/e
 | `POSTGRES_APP_PASSWORD` | `bioparser-api-dep` first: its `migrate` init container sets the new password. Then `parser-worker` and `extractor-worker`. |
 | `BIOPARSER_API_KEY` | `bioparser-api-dep`. Give the new key to the clients of the API. |
 | `HF_TOKEN` | `vllm-server`. |
+| `GRAFANA_ADMIN_PASSWORD` | `grafana`. Each new pod starts with a new database and reads the password from the file. |
 | `POSTGRES_PASSWORD` | Postgres keeps this password in its data. Do the steps below. |
 
 For example, for `REDIS_PASSWORD`:
@@ -210,6 +214,40 @@ Each pod must show the SCC `restricted-v2`:
 
 ```sh
 oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.openshift\.io/scc'
+```
+
+## Logs: Loki, Alloy and Grafana
+
+[logging/](logging/) runs the logging service of `docker-compose.logging.yml` on OKD. Loki keeps the lines for 7 days (`LOKI_RETENTION_PERIOD`). Alloy reads the output of each container through the Kubernetes API, not the Docker API, and sends it to Loki. The lines get the labels of Compose (`service_name` and `container`), so the dashboards in `docker/grafana/provisioning/dashboards/` work on OKD too. `bioparser-api` logs as `bioparser` and `mineru-cpu` as `mineru`. The init containers log under their own names, for example `wait-for-api`.
+
+Before the first apply:
+
+- An admin of the project makes the ServiceAccount, the Role and the RoleBinding of Alloy once. A user with the role `edit` can neither make nor read a Role or a RoleBinding. For this reason, the other phases leave the three out:
+  ```sh
+  ./manifests/okd-apply.sh apply --only rbac
+  ```
+- Add the key `GRAFANA_ADMIN_PASSWORD` to `bioparser-secret` (see [Make the Secret](#make-the-secret)).
+- Grafana downloads the plugin Logs Drilldown from grafana.com at its first start. Without access to the internet, Grafana starts without the plugin. The PVC `grafana-plugins` keeps the plugin.
+- The phase makes three PVCs: `loki-data` (5 GiB), `alloy-data` (1 GiB) and `grafana-plugins` (256 MiB).
+
+```sh
+./manifests/okd-apply.sh apply --only logging --wait
+```
+
+The phase makes the ConfigMaps `loki-config` (from `docker/loki/loki.yaml`), `alloy-config` (from [logging/config.alloy](logging/config.alloy)), `grafana-datasources` and `grafana-dashboards` (from `docker/grafana/provisioning/`) and applies them server-side. For a new dashboard, add its JSON file to that folder. No manifest changes: Grafana shows the dashboard approximately 2 minutes after the apply. Loki, Alloy and the data source read their config only at start. After a change, restart the Deployment, for example `oc rollout restart deployment/alloy`.
+
+Grafana keeps its SQLite database in an `emptyDir`, not on a PVC. SQLite on NFS, for example on the storage class `cs-nfs` of the course cluster, stops Grafana with `disk I/O error`. The ConfigMaps and the Secret give each new pod the data sources, the dashboards and the admin password. Kubernetes deletes the `emptyDir` with the pod, and with it the changes in the Grafana UI, for example a user or a dashboard that you save in the UI. Add a dashboard as a JSON file in `docker/grafana/provisioning/dashboards/`. To change the admin password, change the Secret, then run `oc rollout restart deployment/grafana`.
+
+Grafana has no Service and no Route, as in Compose, where it listens on `127.0.0.1` only. The people who can open it can already read the logs with `oc logs`. Open it through the Kubernetes API, and log in as `admin` with the password in `$OKD_SECRETS_DIR/grafana_admin_password`:
+
+```sh
+oc port-forward deployment/grafana 3000:3000
+```
+
+Then go to http://localhost:3000. To see that Loki gets the lines of each service, ask Loki for the values of `service_name` from the Grafana pod. The list must show `bioparser`, the workers, `mineru`, `vllm`, `postgres` and `redis`:
+
+```sh
+oc exec deployment/grafana -- curl -s http://loki:3100/loki/api/v1/label/service_name/values
 ```
 
 ## Other variables that need to be manually set/changed

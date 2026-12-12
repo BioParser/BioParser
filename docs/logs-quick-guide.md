@@ -26,6 +26,18 @@ ssh -N -L 3000:localhost:3000 you@gpu-server
 
 Then open http://localhost:3000 on your laptop.
 
+## Open Grafana on OpenShift
+
+On OpenShift, Grafana has no Route. Log in with `oc login`, then forward the port through the Kubernetes API, and keep the command running. In a fork, use your own project:
+
+```sh
+oc port-forward -n biogpt-ohtu-s2026 deployment/grafana 3000:3000
+```
+
+Open http://localhost:3000 and log in as `admin` with the password of the key `GRAFANA_ADMIN_PASSWORD` in `bioparser-secret` (the file `grafana_admin_password` in your folder of OpenShift secrets).
+
+On OpenShift, each start of the Grafana pod makes a new Grafana database. The data sources, the dashboards and the admin password come from the repository and the Secret. Changes in the Grafana UI are lost at the next start, for example a user, a changed password or a dashboard that you saved in the UI. Add a dashboard as a JSON file in `docker/grafana/provisioning/dashboards/`. To change the admin password, change the Secret and restart Grafana: see [manifests/README.md](../manifests/README.md#logs-loki-alloy-and-grafana).
+
 ## Find and search logs
 
 **Dashboard:** after login you land on **BioParser logs**. It shows log lines, errors and warnings per service, API requests by status code, and the newest errors. Pick services with the **Service** filter at the top. The list is read when the page opens, so reload the page to see a new service. To change the dashboard, edit `docker/grafana/provisioning/dashboards/bioparser-logs.json`; changes made in the Grafana UI cannot be saved.
@@ -105,7 +117,7 @@ Do not turn such values into Loki labels in `docker/alloy/config.alloy`. Every n
 | Some minutes of logs are missing | Alloy keeps retrying while Loki is down and catches up from Docker's copy when Loki is back. If lines are still missing, read them with `docker compose logs <service>`. |
 | One very long line is missing | Lines over 256 KB are dropped. `docker compose logs alloy` shows `max entry size` or `line too big` for them. |
 | Port 3000 is already in use | Set `GRAFANA_PORT=3001` in `.env`, then run `docker compose up -d grafana`. |
-| Grafana warns `Skipping migration: Already executed, but not recorded in migration log` | Nothing to do. Grafana prints this once, on its first start with a new `grafana-data` volume, then records it and does not show it again. |
+| Grafana warns `Skipping migration: Already executed, but not recorded in migration log` | Nothing to do. Grafana prints this once, on its first start with a new `grafana-data` volume, then records it and does not show it again. On OpenShift, Grafana prints it at each start, because each start has a new database. |
 | `docker compose logs` mixes JSON and text lines | That is normal. BioParser writes JSON, and the other services keep their own formats. Read the logs in Grafana, where you can pick one service. In the terminal, follow one service, for example `docker compose logs -f mineru`, or hide the health checks: `docker compose logs -f \| grep -v /health`. |
 
 ## Rules

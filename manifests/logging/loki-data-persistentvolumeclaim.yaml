@@ -1,0 +1,14 @@
+# Loki chunks, index and compactor files. Loki deletes lines older than
+# LOKI_RETENTION_PERIOD (see loki-deployment.yaml).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loki-data
+  labels:
+    app: loki
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
