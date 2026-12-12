@@ -32,8 +32,8 @@ spec:
           # The same settings as docker-compose.logging.yml, except the password path and
           # GF_LOG_MODE.
           env:
-            # Read once, when grafana-data is new. Change it later in the Grafana UI or with
-            # grafana cli.
+            # Grafana reads it at each start: each pod starts with a new database (volume
+            # data). To change the password, change the Secret, then restart Grafana.
             - name: GF_SECURITY_ADMIN_PASSWORD__FILE
               value: /etc/bioparser/secrets/grafana_admin_password
             - name: GF_ANALYTICS_REPORTING_ENABLED
@@ -96,8 +96,15 @@ spec:
             capabilities:
               drop: [ALL]
           volumeMounts:
+            # The SQLite database of Grafana. Not on a PVC: SQLite on NFS (cs-nfs) stops
+            # Grafana with "disk I/O error". The ConfigMaps and the Secret give each new pod
+            # the data sources, the dashboards and the admin password.
             - name: data
               mountPath: /var/lib/grafana
+            # The plugin that Grafana downloads at its first start. Grafana only reads the
+            # plugin files, and it does not lock them.
+            - name: plugins
+              mountPath: /var/lib/grafana/plugins
             # The plugin download writes a temporary file.
             - name: tmp
               mountPath: /tmp
@@ -116,9 +123,15 @@ spec:
               readOnly: true
       restartPolicy: Always
       volumes:
+        # Kubernetes deletes it with the pod, and with it the changes in the Grafana UI, for
+        # example a user or a dashboard that you save in the UI. Add a dashboard as a file
+        # in docker/grafana/provisioning/dashboards/.
         - name: data
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: plugins
           persistentVolumeClaim:
-            claimName: grafana-data
+            claimName: grafana-plugins
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
