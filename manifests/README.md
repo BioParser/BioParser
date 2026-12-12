@@ -30,7 +30,7 @@ vLLM on CPU requires the patch ConfigMap and startup verification. See [vllm/REA
 
 ### Configs (ConfigMap)
 
-[bioparser-configmap.yaml](bioparser-configmap.yaml) is the ConfigMap for the OKD project `biogpt-ohtu-s2026`. Apply it with:
+[bioparser-configmap.yaml](bioparser-configmap.yaml) is the ConfigMap `bioparser-config`. Apply it with:
 
 ```sh
 ./manifests/okd-apply.sh apply --only config
@@ -38,7 +38,7 @@ vLLM on CPU requires the patch ConfigMap and startup verification. See [vllm/REA
 
 Changing `bioparser-config` updates the API object in the cluster but does not restart pods. Deployments that use `envFrom` only read those values at container start. After `apply --only config`, restart `bioparser-api-dep`, `parser-worker`, `extractor-worker`, and `mineru` when keys they consume changed (for example vLLM timeouts or queue limits). vLLM itself does not use this ConfigMap.
 
-Other manifests have no namespace in yaml: pass `-n <project>` to [okd-apply.sh](okd-apply.sh) or `oc apply -n <project> -f …` when you fork the course setup.
+No manifest sets a namespace in its YAML: pass `-n <project>` to [okd-apply.sh](okd-apply.sh) or `oc apply -n <project> -f …` when you fork the course setup. `tests/test_manifest_namespace.py` fails when a manifest sets a namespace.
 
 The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files. `tests/test_manifest_secrets.py` checks this file.
 

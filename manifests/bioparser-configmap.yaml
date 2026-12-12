@@ -1,4 +1,5 @@
-# ConfigMap for the OKD project biogpt-ohtu-s2026.
+# ConfigMap of BioParser on OKD. The file sets no namespace.
+# okd-apply.sh -n <project> (or oc apply -n <project>) gives the project.
 # The ConfigMap holds no secret. Do not put a password in it, also not in a URL.
 # Passwords and the API key are files in bioparser-secret. See manifests/README.md.
 
@@ -6,7 +7,6 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: bioparser-config
-  namespace: biogpt-ohtu-s2026
 data:
   # MinerU settings
   MINERU_API_CONCURRENCY: "1"
