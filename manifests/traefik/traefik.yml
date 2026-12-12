@@ -19,6 +19,17 @@ entryPoints:
       # under another name. Uvicorn does not do this. Without the setting, Traefik 3.8
       # logs a warning for each entry point at start. "reject" answers 400 instead.
       aliasHeadersStrategy: delete
+      # Traefik refuses a path with one of these encoded characters, for example %2F.
+      # Uvicorn decodes them: then Traefik and the API read a different path. No path
+      # of the API has them. Without the settings, Traefik 3.8 logs a warning at start.
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
+        allowEncodedNullCharacter: false
+        allowEncodedSemicolon: false
+        allowEncodedPercent: false
+        allowEncodedQuestionMark: false
+        allowEncodedHash: false
     forwardedHeaders:
       # Traefik keeps the X-Forwarded-For header only from these addresses, and the
       # rate limit reads the client address from it. The router connects from a pod

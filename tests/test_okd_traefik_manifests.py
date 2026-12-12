@@ -91,6 +91,21 @@ def test_each_entry_point_deletes_the_alias_headers() -> None:
         assert entry_point["http"]["aliasHeadersStrategy"] == "delete", name
 
 
+def test_the_api_entry_point_refuses_the_encoded_path_characters() -> None:
+    # Uvicorn decodes %2F and the others: then Traefik and the API read a different path.
+    encoded = _static()["entryPoints"]["web"]["http"]["encodedCharacters"]
+    assert set(encoded) == {
+        "allowEncodedSlash",
+        "allowEncodedBackSlash",
+        "allowEncodedNullCharacter",
+        "allowEncodedSemicolon",
+        "allowEncodedPercent",
+        "allowEncodedQuestionMark",
+        "allowEncodedHash",
+    }
+    assert not any(encoded.values()), encoded
+
+
 def test_traefik_loads_one_file_and_does_not_watch_it() -> None:
     # A ConfigMap folder has a ..<time> subfolder: a folder provider loads the file twice.
     file_provider = _static()["providers"]["file"]
