@@ -12,6 +12,13 @@ entryPoints:
   # here. A port above 1023: the container user of OKD is not root.
   web:
     address: ":8080"
+    http:
+      # Traefik deletes each request header with a character other than a letter, a
+      # digit or a dash in its name, for example X_Api_Key. CGI, WSGI and PHP servers
+      # read X_Api_Key as X-Api-Key: then a client can give a header that Traefik sets,
+      # under another name. Uvicorn does not do this. Without the setting, Traefik 3.8
+      # logs a warning for each entry point at start. "reject" answers 400 instead.
+      aliasHeadersStrategy: delete
     forwardedHeaders:
       # Traefik keeps the X-Forwarded-For header only from these addresses, and the
       # rate limit reads the client address from it. The router connects from a pod
@@ -26,6 +33,8 @@ entryPoints:
   # cannot reach /ping.
   ping:
     address: ":8082"
+    http:
+      aliasHeadersStrategy: delete
 
 ping:
   entryPoint: ping
