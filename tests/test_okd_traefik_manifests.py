@@ -1,6 +1,7 @@
 """Traefik on OKD (manifests/traefik/) keeps the limits and users of Compose behind the router."""
 
 import ipaddress
+import re
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,28 @@ def test_the_api_entry_point_refuses_the_encoded_path_characters() -> None:
         "allowEncodedHash",
     }
     assert not any(encoded.values()), encoded
+
+
+def _compose_flags() -> dict[str, str]:
+    command = _load(ROOT / "docker-compose.traefik.yml")["services"]["traefik"]["command"]
+    flags: dict[str, str] = {}
+    for flag in command:
+        key, _, value = flag.removeprefix("--").partition("=")
+        flags[key] = value
+    return flags
+
+
+def test_compose_has_the_header_and_path_settings_of_okd() -> None:
+    flags = _compose_flags()
+    entry_points = {
+        key.split(".")[1] for key in flags if re.fullmatch(r"entrypoints\.\w+\.address", key)
+    }
+    assert entry_points == {"websecure", "ping"}
+    for name in entry_points:
+        assert flags[f"entrypoints.{name}.http.aliasHeadersStrategy"] == "delete", name
+    # The entry point of the API: web on OKD, websecure in Compose.
+    for option, value in _static()["entryPoints"]["web"]["http"]["encodedCharacters"].items():
+        assert flags[f"entrypoints.websecure.http.encodedCharacters.{option}"] == str(value).lower()
 
 
 def test_traefik_loads_one_file_and_does_not_watch_it() -> None:
