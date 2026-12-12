@@ -308,7 +308,23 @@ oc delete networkpolicy deny-all-ingress
 oc delete networkpolicy -l app.kubernetes.io/part-of=bioparser
 ```
 
-`oc get networkpolicy` must show only these eight policies. A project template can add a policy such as `allow-same-namespace`, which accepts each pod of the namespace. Then the allow policies have no effect: delete that policy. The default template of OKD adds no policy.
+`oc get networkpolicy` must show only these eight policies. A project template can add more policies, and OpenShift adds their connections to the connections of the table. The default template of OKD adds no policy. The template of the course cluster adds four policies:
+
+| Policy | Connections that it allows | What to do |
+|---|---|---|
+| `allow-same-namespace` | From each pod of the namespace to each pod. Then the allow policies have no effect. | Delete it. |
+| `allow-from-openshift-ingress` | From the router to each pod. Then a Route to Service `bioparser` skips Traefik, and `allow-traefik` has no effect. | Delete it. |
+| `allow-from-openshift-monitoring` | From the monitoring of the cluster to each pod. | Keep it. |
+| `deny-by-default` | None, as `deny-all-ingress`. | Keep it. |
+
+Keep a copy of a template policy before you delete it. `oc create -f template-networkpolicies.yaml` puts the copy back:
+
+```sh
+oc get networkpolicy allow-same-namespace allow-from-openshift-ingress -o yaml > template-networkpolicies.yaml
+oc delete networkpolicy allow-same-namespace allow-from-openshift-ingress
+```
+
+After `okd-apply.sh` applies the policies, it names the other policies of the namespace.
 
 Give a new Service an allow policy and a row in `CONNECTIONS` in `tests/test_manifest_networkpolicies.py`, or the test fails. An allow policy for a port that is not in `CONNECTIONS` also fails the test. The policies select pods by their labels, so a user who can make pods in the project can also make a pod with the labels of a client.
 

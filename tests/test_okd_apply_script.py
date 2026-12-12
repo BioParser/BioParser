@@ -30,6 +30,7 @@ case "$*" in
   *"rollout status"*deployment/vllm-server*) [[ -z "${VLLM_ROLLOUT_FAILS-}" ]] || exit 1 ;;
   *"get deployment traefik"*) echo "${TRAEFIK_READY-1}" ;;
   *"get route bioparser-route"*) [[ -z "${ROUTE_ERROR-}" ]] || exit 1; echo "${ROUTE_TARGET-traefik}" ;;
+  *"get networkpolicy"*) echo "${OTHER_POLICIES-}" ;;
   "create configmap"*) printf 'apiVersion: v1\\nkind: ConfigMap\\n' ;;
 esac
 """
@@ -199,6 +200,21 @@ def test_the_policies_alone_need_the_route_to_traefik(tmp_path: Path) -> None:
     proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol")
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert [call for call in calls if call.startswith("apply") and "deny-all-ingress" in call]
+
+
+def test_the_policy_phase_names_the_policies_of_other_sources(tmp_path: Path) -> None:
+    # A policy of a project template adds its connections, for example allow-same-namespace.
+    other = "allow-same-namespace allow-from-openshift-ingress"
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "netpol", OTHER_POLICIES=other)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert f"NetworkPolicies that okd-apply.sh did not apply: {other}" in proc.stdout
+    [query] = [call for call in calls if call.startswith("get networkpolicy")]
+    assert "-l app.kubernetes.io/part-of!=bioparser" in query
+    # After the policies: then the note names only the policies of other sources.
+    assert calls.index(query) > _index(calls, "apply -n test", "deny-all-ingress.yaml")
+    proc, _ = _apply_with_fake_oc(tmp_path, "--only", "netpol")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "did not apply" not in proc.stdout
 
 
 def test_a_slow_vllm_restart_does_not_stop_the_policies(tmp_path: Path) -> None:
