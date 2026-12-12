@@ -56,6 +56,7 @@ SECRETS_OF = {
     ("postgres", "postgres"): {"postgres_password": "POSTGRES_PASSWORD"},
     ("vllm-server", "vllm"): {"hf_token": "HF_TOKEN"},
     ("grafana", "grafana"): {"grafana_admin_password": "GRAFANA_ADMIN_PASSWORD"},
+    ("traefik", "traefik"): {"traefik_users": "TRAEFIK_USERS"},
 }
 # The settings that read the files of each of our containers, in /run/secrets.
 SETTINGS_OF: dict[tuple[str, str], type[BaseSettings]] = {

@@ -9,7 +9,7 @@ MANIFESTS="${ROOT}/manifests"
 DEFAULT_OKD_NAMESPACE="biogpt-ohtu-s2026"
 EXPECTED_ROUTE_HOST="bioparser-biogpt-ohtu-s2026.ext.okd-cs-test-0.k8s.cs.helsinki.fi"
 # The phases of the default apply, in order.
-DEFAULT_PHASES=(config storage services core app redis logging route)
+DEFAULT_PHASES=(config storage services core app redis logging traefik route)
 # A ConfigMap holds at most 1 MiB. Keep a margin for the keys and the metadata.
 CONFIGMAP_MAX_BYTES=1000000
 
@@ -25,8 +25,8 @@ Commands:
 
 Options:
   -n NAMESPACE   OKD project (default: OKD_NAMESPACE, else ${DEFAULT_OKD_NAMESPACE})
-  --only PHASE   config | storage | services | core | app | redis | logging | route | vllm |
-                 rbac
+  --only PHASE   config | storage | services | core | app | redis | logging | traefik | route |
+                 vllm | rbac
                  (default: every manifest below; validate ignores --only)
   --wait         After apply, run oc rollout status for touched Deployments (10m timeout each)
 
@@ -38,15 +38,16 @@ Phases apply in this order (default apply uses the full list):
   5. app         API and worker Deployments
   6. redis       redis Deployment
   7. logging     Loki, Alloy and Grafana (manifests/logging/), and their ConfigMaps
-  8. route       api-route.yaml (course host for ${DEFAULT_OKD_NAMESPACE})
+  8. traefik     Traefik (manifests/traefik/) and its ConfigMap
+  9. route       api-route.yaml to Traefik (course host for ${DEFAULT_OKD_NAMESPACE})
 
 Not in the default apply:
   rbac           The ServiceAccount, Role and RoleBinding of Alloy. An admin of the project
                  applies them once: the role edit can neither make nor read a Role.
 
-The logging phase makes ConfigMaps loki-config, alloy-config, grafana-datasources and
-grafana-dashboards from the repository files (docker/loki/, manifests/logging/config.alloy,
-docker/grafana/provisioning/) and applies them server-side. list prints only manifest files.
+The logging and traefik phases make ConfigMaps from repository files (loki-config,
+alloy-config, grafana-datasources, grafana-dashboards and traefik-config) and apply them
+server-side. list prints only manifest files.
 
 Secrets are not applied by this script. See manifests/README.md.
 
@@ -163,6 +164,11 @@ files_for_phase() {
         "$MANIFESTS/logging/alloy-deployment.yaml" \
         "$MANIFESTS/logging/grafana-deployment.yaml"
       ;;
+    traefik)
+      emit_required_files \
+        "$MANIFESTS/traefik/traefik-service.yaml" \
+        "$MANIFESTS/traefik/traefik-deployment.yaml"
+      ;;
     route)
       emit_required_files "$MANIFESTS/api/api-route.yaml"
       ;;
@@ -170,7 +176,7 @@ files_for_phase() {
       emit_required_files "$MANIFESTS/logging/alloy-rbac.yaml"
       ;;
     *)
-      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|logging|route|vllm|rbac)" >&2
+      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|logging|traefik|route|vllm|rbac)" >&2
       return 1
       ;;
   esac
@@ -218,7 +224,35 @@ generated_configmaps() {
         grafana-datasources "$ROOT/docker/grafana/provisioning/datasources" \
         grafana-dashboards "$ROOT/docker/grafana/provisioning/dashboards"
       ;;
+    traefik)
+      printf '%s\t%s\t%s\n' \
+        traefik-config "$MANIFESTS/traefik/traefik.yml" "$MANIFESTS/traefik/bioparser.yml"
+      ;;
   esac
+}
+
+# The keys of bioparser-secret that a phase needs, besides the keys of the app.
+secret_keys_for_phase() {
+  case "$1" in
+    logging) echo GRAFANA_ADMIN_PASSWORD ;;
+    traefik) echo TRAEFIK_USERS ;;
+  esac
+}
+
+# Without its key, a pod waits in ContainerCreating (FailedMount). The template prints
+# "yes" for a key that exists, never its value.
+check_secret_keys() {
+  local ns="$1" phase key found
+  local -a phases=("${DEFAULT_PHASES[@]}")
+  [[ -z "$OPT_ONLY" ]] || phases=("$OPT_ONLY")
+  for phase in "${phases[@]}"; do
+    while IFS= read -r key; do
+      [[ -n "$key" ]] || continue
+      found="$(oc get secret bioparser-secret -n "$ns" \
+        -o go-template="{{if index .data \"$key\"}}yes{{end}}")"
+      [[ "$found" == yes ]] || die "bioparser-secret has no key $key (see manifests/README.md)"
+    done < <(secret_keys_for_phase "$phase")
+  done
 }
 
 collect_generated() {
@@ -247,7 +281,7 @@ validate_generated_configmaps() {
     done
     (( total < CONFIGMAP_MAX_BYTES )) \
       || die "configmap/$name would hold $total bytes; a ConfigMap holds at most 1 MiB"
-  done < <(generated_configmaps logging)
+  done < <(generated_configmaps logging; generated_configmaps traefik)
 }
 
 render_configmap() {
@@ -324,6 +358,7 @@ preflight_cluster() {
   fi
   oc get secret bioparser-secret -n "$ns" >/dev/null \
     || die "secret bioparser-secret not found in $ns (create it first; see manifests/README.md)"
+  check_secret_keys "$ns"
 }
 
 guard_route_phase() {
@@ -380,6 +415,37 @@ run_oc() {
     printf '%s\n' "$out" >&2
   fi
   return "$code"
+}
+
+# The Route goes to Traefik. It changes only after Traefik is ready: before that, the
+# router answers 503.
+split_route_files() {
+  BEFORE_ROUTE=()
+  ROUTE_FILES=()
+  local file
+  for file in "$@"; do
+    if [[ "$file" == */api/api-route.yaml ]]; then
+      ROUTE_FILES+=("$file")
+    else
+      BEFORE_ROUTE+=("$file")
+    fi
+  done
+}
+
+wait_for_traefik() {
+  local ns="$1"
+  shift
+  local file ready
+  for file in "$@"; do
+    if [[ "$file" == */traefik/traefik-deployment.yaml ]]; then
+      echo "waiting for deployment/traefik before the Route changes"
+      oc rollout status -n "$ns" deployment/traefik --timeout=10m
+      return
+    fi
+  done
+  ready="$(oc get deployment traefik -n "$ns" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
+  [[ "${ready:-0}" -ge 1 ]] \
+    || die "deployment/traefik has no ready pod: run apply --only traefik --wait before the Route"
 }
 
 deployments_in_files() {
@@ -465,6 +531,8 @@ OPT_ONLY=""
 OPT_WAIT=0
 FILES=()
 GENERATED=()
+BEFORE_ROUTE=()
+ROUTE_FILES=()
 APPLY_OUTPUT=""
 VLLM_TEMPLATE_BEFORE=""
 
@@ -548,10 +616,32 @@ capture_vllm_template_before_apply "$NS"
 apply_rc=0
 if (( ${#GENERATED[@]} > 0 )); then
   run_generated apply "$NS" || apply_rc=$?
-  echo "note: Loki, Alloy and the Grafana data sources read their config only at start. After a change, run oc rollout restart deployment/<name>."
+  echo "note: Loki, Alloy, Traefik and the Grafana data sources read their config only at start. After a change, run oc rollout restart deployment/<name>."
 fi
-(( apply_rc != 0 )) || run_oc apply "$NS" "${FILES[@]}" || apply_rc=$?
-maybe_restart_vllm_for_patch_configmap "$NS" "$APPLY_OUTPUT" "${FILES[@]}"
+split_route_files "${FILES[@]}"
+first_output=""
+first_applied=0
+if (( apply_rc == 0 && ${#BEFORE_ROUTE[@]} > 0 )); then
+  first_applied=1
+  run_oc apply "$NS" "${BEFORE_ROUTE[@]}" || apply_rc=$?
+  first_output="$APPLY_OUTPUT"
+fi
+if (( ${#ROUTE_FILES[@]} > 0 )); then
+  if (( apply_rc != 0 )); then
+    echo "error: the Route was not applied, because an earlier manifest failed" >&2
+  else
+    if (( ${#BEFORE_ROUTE[@]} > 0 )); then
+      wait_for_traefik "$NS" "${BEFORE_ROUTE[@]}" || apply_rc=$?
+    else
+      wait_for_traefik "$NS" || apply_rc=$?
+    fi
+    (( apply_rc != 0 )) || run_oc apply "$NS" "${ROUTE_FILES[@]}" || apply_rc=$?
+  fi
+fi
+# After the last batch: a slow restart of vLLM does not stop the Route.
+if (( first_applied )); then
+  maybe_restart_vllm_for_patch_configmap "$NS" "$first_output" "${BEFORE_ROUTE[@]}"
+fi
 if [[ "$OPT_WAIT" -eq 1 && "$apply_rc" -eq 0 ]]; then
   cmd_apply_wait "$NS" "${FILES[@]}"
 fi

@@ -1,0 +1,70 @@
+# Traefik static configuration on OKD. Compose sets the same values with flags in
+# docker-compose.traefik.yml. okd-apply.sh puts this file and bioparser.yml in
+# ConfigMap traefik-config. Traefik reads both only at start: after a change, run
+# oc rollout restart deployment/traefik.
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+entryPoints:
+  # Plain HTTP. The OpenShift router ends TLS (an edge Route) and sends the requests
+  # here. A port above 1023: the container user of OKD is not root.
+  web:
+    address: ":8080"
+    http:
+      # Traefik deletes each request header with a character other than a letter, a
+      # digit or a dash in its name, for example X_Api_Key. CGI, WSGI and PHP servers
+      # read X_Api_Key as X-Api-Key: then a client can give a header that Traefik sets,
+      # under another name. Uvicorn does not do this. Without the setting, Traefik 3.8
+      # logs a warning for each entry point at start. "reject" answers 400 instead.
+      aliasHeadersStrategy: delete
+      # Traefik refuses a path with one of these encoded characters, for example %2F.
+      # Uvicorn decodes them: then Traefik and the API read a different path. No path
+      # of the API has them. Without the settings, Traefik 3.8 logs a warning at start.
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
+        allowEncodedNullCharacter: false
+        allowEncodedSemicolon: false
+        allowEncodedPercent: false
+        allowEncodedQuestionMark: false
+        allowEncodedHash: false
+    forwardedHeaders:
+      # Traefik keeps the X-Forwarded-For header only from these addresses, and the
+      # rate limit reads the client address from it. The router connects from a pod
+      # address or, on the host network (CRC), from a node address. Clusters use
+      # private addresses for both. Never set insecure: true.
+      trustedIPs:
+        - "10.0.0.0/8"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
+        - "100.64.0.0/10"
+  # For the kubelet probes only. The Service has no port for it: the Route
+  # cannot reach /ping.
+  ping:
+    address: ":8082"
+    http:
+      aliasHeadersStrategy: delete
+
+ping:
+  entryPoint: ping
+
+providers:
+  file:
+    # One file, not a folder: a ConfigMap folder has a ..<time> subfolder, and
+    # Traefik loads the file in it a second time.
+    filename: /etc/traefik/bioparser.yml
+    # Kubernetes changes the files of a ConfigMap with a symbolic link, and the
+    # watch does not see that. Restart Traefik after a change.
+    watch: false
+
+# JSON for Loki and Alloy, as in Compose.
+log:
+  level: INFO
+  format: json
+
+# To stdout, with the default fields: the Grafana dashboard of Traefik reads
+# DownstreamStatus, Duration, RequestMethod, RequestPath and ClientHost.
+accessLog:
+  format: json
