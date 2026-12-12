@@ -235,7 +235,6 @@ generated_configmaps() {
 secret_keys_for_phase() {
   case "$1" in
     logging) echo GRAFANA_ADMIN_PASSWORD ;;
-    traefik) echo TRAEFIK_USERS ;;
   esac
 }
 

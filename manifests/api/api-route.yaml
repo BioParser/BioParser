@@ -12,8 +12,8 @@ metadata:
 spec:
   # set your own host URL
   host: bioparser-biogpt-ohtu-s2026.ext.okd-cs-test-0.k8s.cs.helsinki.fi
-  # Traefik checks Basic Auth and the rate limit, then sends the request to Service bioparser.
-  # No Route goes to Service bioparser: it would skip both.
+  # Traefik limits the requests of each client, then sends them to Service bioparser.
+  # No Route goes to Service bioparser: Traefik does not limit the requests of a Route there.
   port:
     targetPort: 8080
   to:

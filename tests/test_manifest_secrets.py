@@ -56,7 +56,6 @@ SECRETS_OF = {
     ("postgres", "postgres"): {"postgres_password": "POSTGRES_PASSWORD"},
     ("vllm-server", "vllm"): {"hf_token": "HF_TOKEN"},
     ("grafana", "grafana"): {"grafana_admin_password": "GRAFANA_ADMIN_PASSWORD"},
-    ("traefik", "traefik"): {"traefik_users": "TRAEFIK_USERS"},
 }
 # The settings that read the files of each of our containers, in /run/secrets.
 SETTINGS_OF: dict[tuple[str, str], type[BaseSettings]] = {
@@ -167,6 +166,17 @@ def _environment(container: dict[str, Any], config: dict[str, str]) -> dict[str,
         elif "configMapKeyRef" in var.get("valueFrom", {}):
             values[var["name"]] = config[var["valueFrom"]["configMapKeyRef"]["key"]]
     return values
+
+
+def test_no_manifest_disables_the_api_key() -> None:
+    # Traefik on OKD has no login: the API key is the only login of the API.
+    assert _config()["BIOPARSER_AUTH_DISABLED"] == "false"
+    for key, _, container in _containers():
+        names = {var["name"] for var in container.get("env", [])}
+        assert "BIOPARSER_AUTH_DISABLED" not in names, key
+    for configmap in _objects("ConfigMap"):
+        if configmap["metadata"]["name"] != "bioparser-config":
+            assert "BIOPARSER_AUTH_DISABLED" not in configmap.get("data", {}), configmap["metadata"]
 
 
 def test_only_alloy_mounts_the_kubernetes_api_token() -> None:

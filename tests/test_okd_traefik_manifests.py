@@ -1,4 +1,4 @@
-"""Traefik on OKD (manifests/traefik/) keeps the limits and users of Compose behind the router."""
+"""Traefik on OKD (manifests/traefik/) keeps the rate limit of Compose behind the router."""
 
 import ipaddress
 import re
@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 TRAEFIK = ROOT / "manifests" / "traefik"
 COMPOSE_DYNAMIC = ROOT / "docker" / "traefik" / "bioparser.yml"
 RATE_LIMIT = "bioparser-ratelimit"
-SECRETS_DIR = "/etc/bioparser/secrets"
 NOT_ON_THE_INTERNET = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
 
 
@@ -48,16 +47,17 @@ def _service(name: str) -> dict[str, Any]:
     return service
 
 
-def test_the_rate_limit_and_the_middlewares_are_the_compose_values() -> None:
+def test_the_rate_limit_is_the_compose_value_and_the_only_middleware() -> None:
     compose = _load(COMPOSE_DYNAMIC)["http"]
     okd = _http()
     for key in ("average", "period", "burst"):
         okd_limit = okd["middlewares"][RATE_LIMIT]["rateLimit"]
         assert okd_limit[key] == compose["middlewares"][RATE_LIMIT]["rateLimit"][key], key
     assert okd["routers"].keys() == compose["routers"].keys()
+    # Compose also has Basic Auth. OKD has no login in Traefik: the API key is the only login.
     for name, router in okd["routers"].items():
-        assert router["middlewares"] == compose["routers"][name]["middlewares"], name
-        assert router["middlewares"][0] == RATE_LIMIT, name
+        assert router["middlewares"] == [RATE_LIMIT], name
+    assert okd["middlewares"].keys() == {RATE_LIMIT}
     assert okd["services"] == compose["services"]
 
 
@@ -139,13 +139,10 @@ def test_traefik_loads_one_file_and_does_not_watch_it() -> None:
     assert mount["mountPath"] == "/etc/traefik"
 
 
-def test_the_users_file_is_the_key_of_the_secret() -> None:
-    users_file = _http()["middlewares"]["bioparser-auth"]["basicAuth"]["usersFile"]
+def test_traefik_mounts_no_secret() -> None:
+    # Without Basic Auth, Traefik reads no users file.
     pod = _deployment()["spec"]["template"]["spec"]
-    [volume] = [v for v in pod["volumes"] if "secret" in v]
-    [item] = volume["secret"]["items"]
-    assert item["key"] == "TRAEFIK_USERS"
-    assert users_file == f"{SECRETS_DIR}/{item['path']}"
+    assert [v["name"] for v in pod["volumes"] if "secret" in v or "projected" in v] == []
 
 
 def test_the_image_is_the_compose_image() -> None:
@@ -168,7 +165,7 @@ def test_only_the_route_reaches_the_api_through_traefik() -> None:
 
 
 def test_the_ping_port_is_only_for_the_probes() -> None:
-    # The Route reaches each port of the Service, and /ping needs no login.
+    # The Route reaches each port of the Service, and the ping entry point has no rate limit.
     ping_port = int(_static()["entryPoints"]["ping"]["address"].rsplit(":", 1)[1])
     service_ports = {port["targetPort"] for port in _service("traefik")["spec"]["ports"]}
     assert ping_port not in service_ports

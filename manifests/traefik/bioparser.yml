@@ -1,6 +1,7 @@
-# Traefik dynamic configuration for the BioParser API on OKD. The same limits and
-# users as docker/traefik/bioparser.yml, with four changes for OKD: no TLS, the
-# client address from X-Forwarded-For, the users file, and removeHeader.
+# Traefik dynamic configuration for the BioParser API on OKD. The same rate limit as
+# docker/traefik/bioparser.yml, with three changes for OKD: no TLS, the client address
+# from X-Forwarded-For, and no Basic Auth. The API key is the only login: the API
+# refuses each request without it, except to its public paths.
 
 http:
   routers:
@@ -10,9 +11,8 @@ http:
         - "web"
       service: "bioparser"
       middlewares:
-        # The rate limit runs first. It also limits the Basic Auth password tries.
+        # The rate limit also limits the API keys that a client can try.
         - "bioparser-ratelimit"
-        - "bioparser-auth"
       # No tls section: the router sends plain HTTP, and a router with a tls
       # section accepts only TLS requests.
 
@@ -29,14 +29,6 @@ http:
         sourceCriterion:
           ipStrategy:
             depth: 1
-    bioparser-auth:
-      basicAuth:
-        # Key TRAEFIK_USERS of bioparser-secret. Not /run/secrets: CRI-O on OKD mounts
-        # the subscription files of the node at that path, and it drops a pod volume
-        # there. Traefik reads the file only at start.
-        usersFile: "/etc/bioparser/secrets/traefik_users"
-        # The API reads its key from X-API-Key, not from Authorization.
-        removeHeader: true
 
   services:
     bioparser:

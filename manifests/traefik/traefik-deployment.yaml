@@ -74,11 +74,6 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-            # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at
-            # that path, and it drops a pod volume there.
-            - name: secrets
-              mountPath: /etc/bioparser/secrets
-              readOnly: true
       restartPolicy: Always
       volumes:
         - name: config
@@ -88,11 +83,3 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 16Mi
-        # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
-        - name: secrets
-          secret:
-            secretName: bioparser-secret
-            defaultMode: 0440
-            items:
-              - key: TRAEFIK_USERS
-                path: traefik_users

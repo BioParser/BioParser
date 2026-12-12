@@ -61,9 +61,8 @@ All secrets are in the Secret `bioparser-secret`. The containers read them from 
 | `postgres` | `postgres` | `POSTGRES_PASSWORD` | `/etc/bioparser/secrets/postgres_password` |
 | `vllm-server` | `vllm` | `HF_TOKEN` | `/etc/bioparser/secrets/hf_token` |
 | `grafana` | `grafana` | `GRAFANA_ADMIN_PASSWORD` | `/etc/bioparser/secrets/grafana_admin_password` |
-| `traefik` | `traefik` | `TRAEFIK_USERS` | `/etc/bioparser/secrets/traefik_users` |
 
-No volume is mounted at `/run/secrets` itself. On OKD, CRI-O mounts the subscription files of the node at `/run/secrets` in each container (`/usr/share/containers/mounts.conf`), and it drops a pod volume at that path. Our images read the files in `/run/secrets` (`secrets_dir`). For this reason, each of their files has its own mount (`subPath`), and `ls /run/secrets` also shows files of the node, for example `redhat.repo`. The images of Redis, Postgres, vLLM, Grafana and Traefik read a path: their directory is `/etc/bioparser/secrets`.
+No volume is mounted at `/run/secrets` itself. On OKD, CRI-O mounts the subscription files of the node at `/run/secrets` in each container (`/usr/share/containers/mounts.conf`), and it drops a pod volume at that path. Our images read the files in `/run/secrets` (`secrets_dir`). For this reason, each of their files has its own mount (`subPath`), and `ls /run/secrets` also shows files of the node, for example `redhat.repo`. The images of Redis, Postgres, vLLM and Grafana read a path: their directory is `/etc/bioparser/secrets`.
 
 `POSTGRES_PASSWORD` is the password of the superuser `bioparser`. Only Postgres and the `migrate` init container receive it. The API and the workers receive files from users, and they connect as `bioparser_app` with `POSTGRES_APP_PASSWORD` (#286). At each start, `migrate` gives `bioparser_app` the password in `POSTGRES_APP_PASSWORD`.
 
@@ -80,12 +79,8 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
    OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
    BIOPARSER_SECRETS_DIR="$OKD_SECRETS_DIR" python3 scripts/generate_secrets.py
    ```
-2. Make the Basic Auth users file of Traefik. `htpasswd` asks for the password, so it is not in the shell history. Without `htpasswd` on the host, use `docker run --rm -it --user "$(id -u):$(id -g)" -v "$OKD_SECRETS_DIR:/out" httpd:2.4-alpine htpasswd -cB /out/traefik_users <name>`.
-   ```sh
-   htpasswd -cB "$OKD_SECRETS_DIR/traefik_users" <name>
-   ```
-3. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The OKD vLLM manifest serves `bioparser/bioparser-qwen3.5-4b-b4v6`, a private Hugging Face repository that requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
-4. Make the Secret. The command line holds the file names, not the values.
+2. Write your Hugging Face **read** token to `$OKD_SECRETS_DIR/hf_token`. The OKD vLLM manifest serves `bioparser/bioparser-qwen3.5-4b-b4v6`, a private Hugging Face repository that requires a read token with access to it; if the file is empty, vLLM downloads without authentication (public models only).
+3. Make the Secret. The command line holds the file names, not the values.
    ```sh
    oc create secret generic bioparser-secret \
      --from-file=REDIS_PASSWORD="$OKD_SECRETS_DIR/redis_password" \
@@ -93,8 +88,7 @@ The commands below give `BIOPARSER_SECRETS_DIR` only to the script, and they do 
      --from-file=POSTGRES_APP_PASSWORD="$OKD_SECRETS_DIR/postgres_app_password" \
      --from-file=BIOPARSER_API_KEY="$OKD_SECRETS_DIR/bioparser_api_key" \
      --from-file=HF_TOKEN="$OKD_SECRETS_DIR/hf_token" \
-     --from-file=GRAFANA_ADMIN_PASSWORD="$OKD_SECRETS_DIR/grafana_admin_password" \
-     --from-file=TRAEFIK_USERS="$OKD_SECRETS_DIR/traefik_users"
+     --from-file=GRAFANA_ADMIN_PASSWORD="$OKD_SECRETS_DIR/grafana_admin_password"
    ```
    To add a key to a Secret that exists, use `oc set data`, for example `oc set data secret/bioparser-secret --from-file=GRAFANA_ADMIN_PASSWORD="$OKD_SECRETS_DIR/grafana_admin_password"`.
 
@@ -119,7 +113,6 @@ The containers read the files only at start. Kubernetes changes the files in `/e
 | `POSTGRES_APP_PASSWORD` | `bioparser-api-dep` first: its `migrate` init container sets the new password. Then `parser-worker` and `extractor-worker`. |
 | `BIOPARSER_API_KEY` | `bioparser-api-dep`. Give the new key to the clients of the API. |
 | `HF_TOKEN` | `vllm-server`. |
-| `TRAEFIK_USERS` | `traefik`. Traefik reads the users file only at start. |
 | `GRAFANA_ADMIN_PASSWORD` | `grafana`. Each new pod starts with a new database and reads the password from the file. |
 | `POSTGRES_PASSWORD` | Postgres keeps this password in its data. Do the steps below. |
 
@@ -205,16 +198,15 @@ oc exec deployment/postgres -- ls -lL /etc/bioparser/secrets
 oc exec deployment/vllm-server -- ls -lL /etc/bioparser/secrets
 ```
 
-Through the Route, Traefik asks for the Basic Auth login first: `/ready` must give 401 without the login and 200 with it. Then `/api/documents` must give 401 without the API key and 200 with the key. `curl` reads the login from a netrc file (`machine <host> login <name> password <password>`, mode 0600) and the key from a header file, both in the directory of the cluster files, not from a command line. On a cluster with a self-signed certificate, give `curl` the certificate with `--cacert`:
+Through the Route, `/ready` must give 200 without a key. `/api/documents` must give 401 without the API key and 200 with the key. `curl` reads the key from a header file in the directory of the cluster files, not from a command line. On a cluster with a self-signed certificate, give `curl` the certificate with `--cacert`:
 
 ```sh
 OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
 HOST="$(oc get route bioparser-route -o jsonpath='{.spec.host}')"
 curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/ready"
-curl -s -o /dev/null -w '%{http_code}\n' --netrc-file "$OKD_SECRETS_DIR/traefik_netrc" "https://$HOST/ready"
-curl -s -o /dev/null -w '%{http_code}\n' --netrc-file "$OKD_SECRETS_DIR/traefik_netrc" "https://$HOST/api/documents"
+curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/api/documents"
 printf 'X-API-Key: %s\n' "$(cat "$OKD_SECRETS_DIR/bioparser_api_key")" > "$OKD_SECRETS_DIR/api_key_header"
-curl -s -o /dev/null -w '%{http_code}\n' --netrc-file "$OKD_SECRETS_DIR/traefik_netrc" -H @"$OKD_SECRETS_DIR/api_key_header" "https://$HOST/api/documents"
+curl -s -o /dev/null -w '%{http_code}\n' -H @"$OKD_SECRETS_DIR/api_key_header" "https://$HOST/api/documents"
 rm "$OKD_SECRETS_DIR/api_key_header"
 ```
 
@@ -260,18 +252,18 @@ oc exec deployment/grafana -- curl -s http://loki:3100/loki/api/v1/label/service
 
 ## HTTPS entry: Traefik
 
-The Route `bioparser-route` sends the requests to [Traefik](traefik/), as `docker-compose.traefik.yml` does in Compose. Traefik checks the Basic Auth login and a rate limit for each client address, then sends the request to Service `bioparser`. The rate limit runs first, so it also limits the password tries. The router ends TLS and replaces `X-Forwarded-For` with the address of the client (annotation `haproxy.router.openshift.io/set-forwarded-headers: replace`). Traefik reads the client address from that header, because each connection comes from the router. Traefik accepts the header only from private addresses (`trustedIPs` in [traefik/traefik.yml](traefik/traefik.yml)). Traefik deletes each request header with a character other than a letter, a digit or a dash in its name, for example `X_Api_Key` (`aliasHeadersStrategy`). Some servers read such a name as the name with dashes. Traefik also answers 400 to a path with an encoded `/`, `\`, `;`, `%`, `?`, `#` or null character, for example `%2F` (`encodedCharacters`). Uvicorn decodes them, and then Traefik and the API read a different path.
+The Route `bioparser-route` sends the requests to [Traefik](traefik/), as `docker-compose.traefik.yml` does in Compose. Traefik limits the requests of each client address, then sends them to Service `bioparser`. In Compose, Traefik also asks for a Basic Auth login. On OKD it does not: the API key is the only login. The API refuses each request without the key, except to its public paths (`PUBLIC_PATHS` in `src/bioparser/api/auth.py`): `/health`, `/ready`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json`, `/ui` and each path under `/ui/`. These paths are open to each client that can reach the Route. The rate limit also limits the keys that a client can try. The router ends TLS and replaces `X-Forwarded-For` with the address of the client (annotation `haproxy.router.openshift.io/set-forwarded-headers: replace`). Traefik reads the client address from that header, because each connection comes from the router. Traefik accepts the header only from private addresses (`trustedIPs` in [traefik/traefik.yml](traefik/traefik.yml)). Traefik deletes each request header with a character other than a letter, a digit or a dash in its name, for example `X_Api_Key` (`aliasHeadersStrategy`). Some servers read such a name as the name with dashes. Traefik also answers 400 to a path with an encoded `/`, `\`, `;`, `%`, `?`, `#` or null character, for example `%2F` (`encodedCharacters`). Uvicorn decodes them, and then Traefik and the API read a different path.
 
-Add the key `TRAEFIK_USERS` to `bioparser-secret` first (see [Make the Secret](#make-the-secret)). A full `apply` starts Traefik and waits until it is ready, then it changes the Route: before that, the router answers 503. `apply --only route` stops when Traefik has no ready pod. To do the two steps one at a time:
+A full `apply` starts Traefik and waits until it is ready, then it changes the Route: before that, the router answers 503. `apply --only route` stops when Traefik has no ready pod. To do the two steps one at a time:
 
 ```sh
 ./manifests/okd-apply.sh apply --only traefik --wait
 ./manifests/okd-apply.sh apply --only route
 ```
 
-The phase makes the ConfigMap `traefik-config` from [traefik/traefik.yml](traefik/traefik.yml) and [traefik/bioparser.yml](traefik/bioparser.yml). Traefik reads them and the users file only at start. After a change, run `oc rollout restart deployment/traefik`.
+The phase makes the ConfigMap `traefik-config` from [traefik/traefik.yml](traefik/traefik.yml) and [traefik/bioparser.yml](traefik/bioparser.yml). Traefik reads them only at start. After a change, run `oc rollout restart deployment/traefik`.
 
-To test the API without Traefik, connect to its Service through the Kubernetes API. No Route goes to Service `bioparser`, because a Route there skips the login and the rate limit:
+To test the API without Traefik, connect to its Service through the Kubernetes API. No Route goes to Service `bioparser`, because Traefik does not limit the requests of a Route there:
 
 ```sh
 oc port-forward service/bioparser 8080:8080
