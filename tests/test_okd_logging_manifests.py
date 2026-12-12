@@ -84,6 +84,20 @@ def test_grafana_has_the_compose_settings() -> None:
     assert okd["GF_LOG_MODE"] == "console"
 
 
+def test_grafana_keeps_its_database_off_the_pvc() -> None:
+    """SQLite on NFS (cs-nfs) stops Grafana with "disk I/O error". Only the plugin is on a PVC."""
+    pod = _deployments()["grafana"]["spec"]["template"]["spec"]
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    container = _container("grafana")
+    mounts = {mount["mountPath"]: volumes[mount["name"]] for mount in container["volumeMounts"]}
+    assert "emptyDir" in mounts["/var/lib/grafana"]
+    on_a_pvc = {path for path, volume in mounts.items() if "persistentVolumeClaim" in volume}
+    assert on_a_pvc == {"/var/lib/grafana/plugins"}
+    # These settings move the database to another path or to a database server.
+    env = {var["name"] for var in container["env"]}
+    assert not env & {"GF_PATHS_DATA", "GF_DATABASE_PATH", "GF_DATABASE_TYPE", "GF_DATABASE_URL"}
+
+
 def test_each_container_logs_as_its_compose_service() -> None:
     """The dashboards select by service_name: on OKD it must have the Compose values."""
     services = _compose_services()

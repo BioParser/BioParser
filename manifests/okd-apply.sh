@@ -158,7 +158,7 @@ files_for_phase() {
       emit_required_files \
         "$MANIFESTS/logging/loki-data-persistentvolumeclaim.yaml" \
         "$MANIFESTS/logging/alloy-data-persistentvolumeclaim.yaml" \
-        "$MANIFESTS/logging/grafana-data-persistentvolumeclaim.yaml" \
+        "$MANIFESTS/logging/grafana-plugins-persistentvolumeclaim.yaml" \
         "$MANIFESTS/logging/loki-service.yaml" \
         "$MANIFESTS/logging/loki-deployment.yaml" \
         "$MANIFESTS/logging/alloy-deployment.yaml" \

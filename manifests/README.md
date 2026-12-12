@@ -120,7 +120,7 @@ The containers read the files only at start. Kubernetes changes the files in `/e
 | `BIOPARSER_API_KEY` | `bioparser-api-dep`. Give the new key to the clients of the API. |
 | `HF_TOKEN` | `vllm-server`. |
 | `TRAEFIK_USERS` | `traefik`. Traefik reads the users file only at start. |
-| `GRAFANA_ADMIN_PASSWORD` | No restart. Grafana reads the file only when `grafana-data` is new. After the change of the Secret, set the password from the file: `oc exec deployment/grafana -- sh -c 'grafana cli admin reset-admin-password --password-from-stdin < /etc/bioparser/secrets/grafana_admin_password'`. Kubernetes changes the file in the pod after some time. |
+| `GRAFANA_ADMIN_PASSWORD` | `grafana`. Each new pod starts with a new database and reads the password from the file. |
 | `POSTGRES_PASSWORD` | Postgres keeps this password in its data. Do the steps below. |
 
 For example, for `REDIS_PASSWORD`:
@@ -235,14 +235,16 @@ Before the first apply:
   ./manifests/okd-apply.sh apply --only rbac
   ```
 - Add the key `GRAFANA_ADMIN_PASSWORD` to `bioparser-secret` (see [Make the Secret](#make-the-secret)).
-- Grafana downloads the plugin Logs Drilldown from grafana.com at its first start. Without access to the internet, Grafana starts without the plugin. The PVC `grafana-data` keeps the plugin.
-- The phase makes three PVCs: `loki-data` (5 GiB), `alloy-data` and `grafana-data` (1 GiB each).
+- Grafana downloads the plugin Logs Drilldown from grafana.com at its first start. Without access to the internet, Grafana starts without the plugin. The PVC `grafana-plugins` keeps the plugin.
+- The phase makes three PVCs: `loki-data` (5 GiB), `alloy-data` (1 GiB) and `grafana-plugins` (256 MiB).
 
 ```sh
 ./manifests/okd-apply.sh apply --only logging --wait
 ```
 
 The phase makes the ConfigMaps `loki-config` (from `docker/loki/loki.yaml`), `alloy-config` (from [logging/config.alloy](logging/config.alloy)), `grafana-datasources` and `grafana-dashboards` (from `docker/grafana/provisioning/`) and applies them server-side. For a new dashboard, add its JSON file to that folder. No manifest changes: Grafana shows the dashboard approximately 2 minutes after the apply. Loki, Alloy and the data source read their config only at start. After a change, restart the Deployment, for example `oc rollout restart deployment/alloy`.
+
+Grafana keeps its SQLite database in an `emptyDir`, not on a PVC. SQLite on NFS, for example on the storage class `cs-nfs` of the course cluster, stops Grafana with `disk I/O error`. The ConfigMaps and the Secret give each new pod the data sources, the dashboards and the admin password. Kubernetes deletes the `emptyDir` with the pod, and with it the changes in the Grafana UI, for example a user or a dashboard that you save in the UI. Add a dashboard as a JSON file in `docker/grafana/provisioning/dashboards/`. To change the admin password, change the Secret, then run `oc rollout restart deployment/grafana`.
 
 Grafana has no Service and no Route, as in Compose, where it listens on `127.0.0.1` only. The people who can open it can already read the logs with `oc logs`. Open it through the Kubernetes API, and log in as `admin` with the password in `$OKD_SECRETS_DIR/grafana_admin_password`:
 
