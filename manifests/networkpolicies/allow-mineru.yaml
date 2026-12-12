@@ -1,0 +1,21 @@
+# Only the parser worker sends PDF files to MinerU. MinerU has no authentication.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mineru
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      app: mineru
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: parser-worker
+      ports:
+        - protocol: TCP
+          port: 8000

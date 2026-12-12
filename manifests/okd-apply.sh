@@ -9,7 +9,7 @@ MANIFESTS="${ROOT}/manifests"
 DEFAULT_OKD_NAMESPACE="biogpt-ohtu-s2026"
 EXPECTED_ROUTE_HOST="bioparser-biogpt-ohtu-s2026.ext.okd-cs-test-0.k8s.cs.helsinki.fi"
 # The phases of the default apply, in order.
-DEFAULT_PHASES=(config storage services core app redis logging traefik route)
+DEFAULT_PHASES=(config storage services core app redis logging traefik route netpol)
 # A ConfigMap holds at most 1 MiB. Keep a margin for the keys and the metadata.
 CONFIGMAP_MAX_BYTES=1000000
 
@@ -26,7 +26,7 @@ Commands:
 Options:
   -n NAMESPACE   OKD project (default: OKD_NAMESPACE, else ${DEFAULT_OKD_NAMESPACE})
   --only PHASE   config | storage | services | core | app | redis | logging | traefik | route |
-                 vllm | rbac
+                 netpol | vllm | rbac
                  (default: every manifest below; validate ignores --only)
   --wait         After apply, run oc rollout status for touched Deployments (10m timeout each)
 
@@ -40,6 +40,7 @@ Phases apply in this order (default apply uses the full list):
   7. logging     Loki, Alloy and Grafana (manifests/logging/), and their ConfigMaps
   8. traefik     Traefik (manifests/traefik/) and its ConfigMap
   9. route       api-route.yaml to Traefik (course host for ${DEFAULT_OKD_NAMESPACE})
+ 10. netpol      NetworkPolicies: the allow policies, then deny-all-ingress
 
 Not in the default apply:
   rbac           The ServiceAccount, Role and RoleBinding of Alloy. An admin of the project
@@ -99,6 +100,20 @@ gather_vllm_yamls() {
   done < <(find "$MANIFESTS/vllm" -maxdepth 1 -name '*.yaml' -print 2>/dev/null | LC_ALL=C sort)
   if [[ "$found" -ne 1 ]]; then
     echo "error: no YAML under manifests/vllm" >&2
+    return 1
+  fi
+}
+
+# The allow policies come before deny-all-ingress. In the other order, the pods accept no
+# connection until the allow policies are on the cluster.
+gather_allow_policies() {
+  local path found=0
+  while IFS= read -r path; do
+    found=1
+    printf '%s\n' "$path"
+  done < <(find "$MANIFESTS/networkpolicies" -maxdepth 1 -name 'allow-*.yaml' -print 2>/dev/null | LC_ALL=C sort)
+  if [[ "$found" -ne 1 ]]; then
+    echo "error: no allow-*.yaml under manifests/networkpolicies" >&2
     return 1
   fi
 }
@@ -172,11 +187,15 @@ files_for_phase() {
     route)
       emit_required_files "$MANIFESTS/api/api-route.yaml"
       ;;
+    netpol)
+      gather_allow_policies
+      emit_required_files "$MANIFESTS/networkpolicies/deny-all-ingress.yaml"
+      ;;
     rbac)
       emit_required_files "$MANIFESTS/logging/alloy-rbac.yaml"
       ;;
     *)
-      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|logging|traefik|route|vllm|rbac)" >&2
+      echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|logging|traefik|route|netpol|vllm|rbac)" >&2
       return 1
       ;;
   esac
@@ -418,18 +437,44 @@ run_oc() {
 }
 
 # The Route goes to Traefik. It changes only after Traefik is ready: before that, the
-# router answers 503.
+# router answers 503. The NetworkPolicies come after the Route: allow-bioparser-api does
+# not accept the router.
 split_route_files() {
   BEFORE_ROUTE=()
   ROUTE_FILES=()
+  AFTER_ROUTE=()
   local file
   for file in "$@"; do
-    if [[ "$file" == */api/api-route.yaml ]]; then
-      ROUTE_FILES+=("$file")
-    else
-      BEFORE_ROUTE+=("$file")
-    fi
+    case "$file" in
+      */api/api-route.yaml) ROUTE_FILES+=("$file") ;;
+      */networkpolicies/*) AFTER_ROUTE+=("$file") ;;
+      *) BEFORE_ROUTE+=("$file") ;;
+    esac
   done
+}
+
+# Without the route phase, the policies can come before the Route goes to Traefik. Then the
+# router loses its connection to the API on a cluster with more nodes.
+guard_route_goes_to_traefik() {
+  local ns="$1" target
+  # No Route gives no output. Another error stops the script: the guard does not fail open.
+  target="$(oc get route bioparser-route -n "$ns" --ignore-not-found -o jsonpath='{.spec.to.name}')" \
+    || die "cannot read Route bioparser-route in $ns"
+  [[ -n "$target" ]] || return 0
+  [[ "$target" == traefik ]] \
+    || die "Route bioparser-route goes to Service $target, not traefik: apply --only traefik --wait and --only route first"
+  wait_for_traefik "$ns"
+}
+
+# A policy that this script did not apply, for example from a project template, adds its
+# connections to the connections of our policies. Only a note: a read error gives no note.
+note_other_networkpolicies() {
+  local ns="$1" others
+  others="$(oc get networkpolicy -n "$ns" -l 'app.kubernetes.io/part-of!=bioparser' \
+    -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)" || return 0
+  [[ -n "$others" ]] || return 0
+  echo "note: NetworkPolicies that okd-apply.sh did not apply: $others"
+  echo "note: OpenShift adds their connections to ours. See Network policies in manifests/README.md."
 }
 
 wait_for_traefik() {
@@ -533,6 +578,7 @@ FILES=()
 GENERATED=()
 BEFORE_ROUTE=()
 ROUTE_FILES=()
+AFTER_ROUTE=()
 APPLY_OUTPUT=""
 VLLM_TEMPLATE_BEFORE=""
 
@@ -638,7 +684,16 @@ if (( ${#ROUTE_FILES[@]} > 0 )); then
     (( apply_rc != 0 )) || run_oc apply "$NS" "${ROUTE_FILES[@]}" || apply_rc=$?
   fi
 fi
-# After the last batch: a slow restart of vLLM does not stop the Route.
+if (( ${#AFTER_ROUTE[@]} > 0 )); then
+  if (( apply_rc != 0 )); then
+    echo "error: the NetworkPolicies were not applied, because an earlier manifest failed" >&2
+  else
+    (( ${#ROUTE_FILES[@]} > 0 )) || guard_route_goes_to_traefik "$NS" || apply_rc=$?
+    (( apply_rc != 0 )) || run_oc apply "$NS" "${AFTER_ROUTE[@]}" || apply_rc=$?
+    (( apply_rc != 0 )) || note_other_networkpolicies "$NS"
+  fi
+fi
+# After the last batch: a slow restart of vLLM does not stop the Route or the policies.
 if (( first_applied )); then
   maybe_restart_vllm_for_patch_configmap "$NS" "$first_output" "${BEFORE_ROUTE[@]}"
 fi

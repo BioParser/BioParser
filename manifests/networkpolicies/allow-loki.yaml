@@ -1,0 +1,25 @@
+# Alloy pushes the log lines to Loki, and Grafana queries Loki. Grafana itself has no
+# Service: oc port-forward reaches a pod without the pod network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-loki
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      app: loki
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: alloy
+        - podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - protocol: TCP
+          port: 3100
