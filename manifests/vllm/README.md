@@ -2,6 +2,10 @@
 
 Apply through [okd-apply.sh](../okd-apply.sh) (`apply --only vllm` or a full `apply`). Do not apply `vllm-deployment.yaml` without the `vllm-cpu-patch` ConfigMap.
 
+## Usage reports
+
+`vllm-deployment.yaml` sets `VLLM_NO_USAGE_STATS=1`. vLLM 0.34 sends usage reports to `stats.vllm.ai` only from its GPU worker, so this CPU image sends none, but an image update can change that. At start, vLLM connects to `huggingface.co` for the model files. That is the model download, not a usage report.
+
 ## CPU startup patches (AVX2)
 
 The `vllm-cpu-patch` ConfigMap mounts `sitecustomize.py` and `verify-cpu-logprob-patch.py` at `/etc/bioparser/vllm-cpu-patch` (`PYTHONPATH` points at the mount). Both hooks target internal `vllm` `0.34.0` module paths, so keep the image pinned by digest and re-verify when bumping the image:
