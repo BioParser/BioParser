@@ -466,6 +466,17 @@ guard_route_goes_to_traefik() {
   wait_for_traefik "$ns"
 }
 
+# A policy that this script did not apply, for example from a project template, adds its
+# connections to the connections of our policies. Only a note: a read error gives no note.
+note_other_networkpolicies() {
+  local ns="$1" others
+  others="$(oc get networkpolicy -n "$ns" -l 'app.kubernetes.io/part-of!=bioparser' \
+    -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)" || return 0
+  [[ -n "$others" ]] || return 0
+  echo "note: NetworkPolicies that okd-apply.sh did not apply: $others"
+  echo "note: OpenShift adds their connections to ours. See Network policies in manifests/README.md."
+}
+
 wait_for_traefik() {
   local ns="$1"
   shift
@@ -679,6 +690,7 @@ if (( ${#AFTER_ROUTE[@]} > 0 )); then
   else
     (( ${#ROUTE_FILES[@]} > 0 )) || guard_route_goes_to_traefik "$NS" || apply_rc=$?
     (( apply_rc != 0 )) || run_oc apply "$NS" "${AFTER_ROUTE[@]}" || apply_rc=$?
+    (( apply_rc != 0 )) || note_other_networkpolicies "$NS"
   fi
 fi
 # After the last batch: a slow restart of vLLM does not stop the Route or the policies.
