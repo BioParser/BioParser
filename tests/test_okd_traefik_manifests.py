@@ -84,6 +84,13 @@ def test_the_rate_limit_reads_the_client_address_that_the_router_writes() -> Non
     assert all(any(network.subnet_of(a) for a in allowed) for network in networks), networks
 
 
+def test_each_entry_point_deletes_the_alias_headers() -> None:
+    # The default "keep" forwards X_Api_Key, which CGI, WSGI and PHP servers read as X-Api-Key.
+    # Traefik 3.8 logs a warning for each entry point without the setting.
+    for name, entry_point in _static()["entryPoints"].items():
+        assert entry_point["http"]["aliasHeadersStrategy"] == "delete", name
+
+
 def test_traefik_loads_one_file_and_does_not_watch_it() -> None:
     # A ConfigMap folder has a ..<time> subfolder: a folder provider loads the file twice.
     file_provider = _static()["providers"]["file"]
