@@ -215,17 +215,19 @@ describe("JobDetailPage results", () => {
     expect(within(row).getByText("21.5 g")).toBeDefined();
   });
 
-  it("shows the printed trait and value, not a trait list's standardized ones", async () => {
+  it("prefers traitName in the Trait column while keeping the printed reported value", async () => {
     stubRows([
       etsRow({ traitID: "T1", traitName: "Body mass", traitValue: "0.0215", traitUnit: "kg" }),
+      etsRow({ measurementID: "2", traitName: null, verbatimTraitName: "FA" }),
     ]);
     renderPage();
-    const [row] = await bodyRows();
-    expect(within(row).getByText("body mass")).toBeDefined();
-    expect(within(row).getByText("21.5 g")).toBeDefined();
-    expect(within(row).queryByText("Body mass")).toBeNull();
-    expect(within(row).queryByText("0.0215 kg")).toBeNull();
-    expect(screen.getByRole("columnheader", { name: "Verbatim trait name" })).toBeDefined();
+    const [first, second] = await bodyRows();
+    expect(within(first).getByText("Body mass")).toBeDefined();
+    expect(within(first).getByText("21.5 g")).toBeDefined();
+    expect(within(first).queryByText("body mass")).toBeNull();
+    expect(within(first).queryByText("0.0215 kg")).toBeNull();
+    expect(within(second).getByText("FA")).toBeDefined();
+    expect(screen.getByRole("columnheader", { name: "Trait" })).toBeDefined();
     expect(screen.queryByRole("columnheader", { name: "Normalized value" })).toBeNull();
   });
 

@@ -9,7 +9,13 @@ const citation = {
   text: "12",
   evidence: [{ block_id: "b0", start: 0, end: 2 }],
 };
+const interpretation = {
+  kind: "interpretation" as const,
+  value: "body mass",
+  passage: citation,
+};
 const observation: Observation = {
+  traitName: interpretation,
   verbatimTraitName: citation,
   verbatimTraitValue: citation,
   taxonClass: citation,
@@ -18,16 +24,16 @@ const observation: Observation = {
 };
 
 describe("field evidence", () => {
-  it("maps ETS aliases to the observation's source fields", () => {
+  it("maps ETS aliases and derived interpretation fields to the observation's source fields", () => {
     for (const column of ["class", "measurementValue_min", "measurementValue_max"]) {
       expect(fieldEvidence(observation, column)).toBe(citation);
     }
+    expect(fieldEvidence(observation, "traitName")).toBe(interpretation);
   });
 
   it("has no evidence for derived columns, absent fields, or inherited keys", () => {
     for (const column of [
       "traitID",
-      "traitName",
       "taxonID",
       "taxonRank",
       "measurementID",
@@ -43,6 +49,7 @@ describe("field evidence", () => {
 
   it("accepts only source field names from the URL", () => {
     expect(parseEvidenceField("sex")).toBe("sex");
+    expect(parseEvidenceField("traitName")).toBe("traitName");
     expect(parseEvidenceField("measurementValue_min")).toBe("measurementValue_min");
     for (const value of [
       null,
@@ -51,7 +58,6 @@ describe("field evidence", () => {
       "measurementValueMin",
       "constructor",
       "traitID",
-      "traitName",
       "taxonID",
       "taxonRank",
       "measurementID",

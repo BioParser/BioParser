@@ -96,10 +96,19 @@ describe("rowFields", () => {
 
   it("marks a field clickable when the observation cites it on the PDF", () => {
     const observation = {
+      traitName: {
+        kind: "interpretation",
+        value: "body mass",
+        passage: {
+          kind: "citation",
+          text: "BM = body mass",
+          evidence: [{ block_id: "b1", start: 0, end: 14 }],
+        },
+      },
       verbatimTraitName: {
         kind: "citation",
-        text: "mass",
-        evidence: [{ block_id: "b1", start: 0, end: 4 }],
+        text: "BM",
+        evidence: [{ block_id: "b1", start: 0, end: 2 }],
       },
       verbatimTraitValue: {
         kind: "citation",
@@ -107,10 +116,16 @@ describe("rowFields", () => {
         evidence: [{ block_id: "b1", start: 5, end: 7 }],
       },
     } satisfies Observation;
-    const fields = rowFields(row({ taxonRank: "species" }), [], observation);
+    const fields = rowFields(
+      row({ traitName: "body mass", verbatimTraitName: "BM", taxonRank: "species" }),
+      [],
+      observation,
+    );
     const rank = fields.find((field) => field.column === "taxonRank");
+    const derivedTrait = fields.find((field) => field.column === "traitName");
     const trait = fields.find((field) => field.column === "verbatimTraitName");
     expect(rank).toMatchObject({ clickable: false });
+    expect(derivedTrait).toMatchObject({ clickable: true });
     expect(trait).toMatchObject({ clickable: true });
   });
 

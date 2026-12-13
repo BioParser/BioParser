@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Observation } from "../api/client";
-import { resolveObservation } from "./observation";
+import { fieldClass, resolveObservation } from "./observation";
 import type { Artifact, Block } from "./parserBlocks";
 import { indexBlocks } from "./parserBlocks";
 
@@ -153,6 +153,7 @@ describe("resolveObservation", () => {
       reading: "body_mass",
     });
     expect(resolved.targets[0]).toMatchObject({ passage: true });
+    expect(fieldClass("traitName")).toBe("insp-f-trait");
   });
 
   it("keeps a correction's printed token and the passage behind it", () => {

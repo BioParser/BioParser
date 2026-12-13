@@ -6,7 +6,7 @@ type Observation = components["schemas"]["Observation"];
 // ETS aliases differ from the stored observation. Derived columns have no source field.
 const FIELD_KEYS = {
   traitID: null,
-  traitName: null,
+  traitName: "traitName",
   verbatimTraitName: "verbatimTraitName",
   scientificName: "scientificName",
   verbatimScientificName: "verbatimScientificName",

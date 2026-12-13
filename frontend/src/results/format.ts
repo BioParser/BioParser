@@ -5,6 +5,11 @@ export function taxonText(row: EtsRow): string | null {
   return row.scientificName ?? row.verbatimScientificName ?? null;
 }
 
+// The trait as shown: the derived or standardized trait name, or the printed name when there is none.
+export function traitText(row: EtsRow): string | null {
+  return row.traitName ?? row.verbatimTraitName ?? null;
+}
+
 // The printed value with the printed unit. A paper that prints only a range has no single
 // value, so the minimum and the maximum are shown instead (#340: they share the unit).
 export function reportedText(row: EtsRow): string | null {

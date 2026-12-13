@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EtsRow } from "../api/client";
-import { reportedText, taxonText } from "./format";
+import { reportedText, taxonText, traitText } from "./format";
 
 function row(overrides: Partial<EtsRow> = {}): EtsRow {
   return {
@@ -18,6 +18,16 @@ describe("taxonText", () => {
     expect(taxonText(row({ scientificName: "Mus musculus" }))).toBe("Mus musculus");
     expect(taxonText(row({ scientificName: null }))).toBe("M. musculus");
     expect(taxonText(row({ scientificName: null, verbatimScientificName: null }))).toBeNull();
+  });
+});
+
+describe("traitText", () => {
+  it("prefers traitName and falls back to the printed trait name", () => {
+    expect(traitText(row({ traitName: "forearm length", verbatimTraitName: "FA" }))).toBe(
+      "forearm length",
+    );
+    expect(traitText(row({ traitName: null, verbatimTraitName: "FA" }))).toBe("FA");
+    expect(traitText(row({ traitName: null, verbatimTraitName: null }))).toBeNull();
   });
 });
 
