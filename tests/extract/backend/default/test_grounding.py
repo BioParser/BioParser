@@ -351,8 +351,12 @@ def test_ground_records_handles_categorical_commas_trait_fallback_and_context_fa
     reject_mismatched_ranges(observations, paper)
 
     rows = to_ets_dataset(
-        ExtractionArtifact(extractor="default", extractor_version="7", observations=observations),
-        bibliographic_citation="doc-2",
+        ExtractionArtifact(
+            extractor="default",
+            extractor_version="7",
+            bibliographicCitation="doc-2",
+            observations=observations,
+        )
     ).rows
     num_row, cat_row = rows
     # Ungrounded trait keeps Interpretation rather than dropping row or falling back to unit header "g".
