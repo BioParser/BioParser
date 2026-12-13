@@ -136,6 +136,47 @@ async def test_a_completion_cut_off_by_max_tokens_logs_a_warning(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("finish_reason", "level"),
+    [("length", logging.INFO), ("abort", logging.WARNING)],
+    ids=["length", "abort"],
+)
+async def test_the_one_token_gate_expects_length_and_warns_on_other_finishes(
+    vllm_log: pytest.LogCaptureFixture,
+    make_service: Callable[[Handler], VLLMService],
+    finish_reason: str,
+    level: int,
+) -> None:
+    # max_tokens=1, so "length" is the normal end of a gate call, not a cut-off answer
+    body = {
+        "id": "cmpl-gate",
+        "object": "text_completion",
+        "created": 0,
+        "model": "stub-model",
+        "choices": [{"index": 0, "text": "no", "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 2712, "completion_tokens": 1, "total_tokens": 2713},
+    }
+    service = make_service(lambda _request: httpx2.Response(200, json=body))
+    try:
+        await service.first_token_probability([1, 2, 3], "no")
+    finally:
+        await service.aclose()
+
+    assert _completions(vllm_log) == [
+        (
+            level,
+            {
+                "model": "stub-model",
+                "latency_ms": 250.0,
+                "finish_reason": finish_reason,
+                "prompt_tokens": 2712,
+                "completion_tokens": 1,
+            },
+        )
+    ]
+
+
+@pytest.mark.anyio
 async def test_a_body_that_does_not_match_the_model_is_a_schema_error(
     make_service: Callable[[Handler], VLLMService],
 ) -> None:
