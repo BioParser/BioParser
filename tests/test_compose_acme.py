@@ -202,8 +202,17 @@ def _generate_pebble_tls_files(cert_dir: Path) -> None:
         p.chmod(0o644)
 
 
+def _tls_context(*, cafile: Path | None = None, cadata: str | None = None) -> ssl.SSLContext:
+    ctx = ssl.create_default_context(
+        cafile=str(cafile) if cafile is not None else None,
+        cadata=cadata,
+    )
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
 def _wait_pebble_root_ca(mgmt_port: int, ca_file: Path) -> str:
-    ctx = ssl.create_default_context(cafile=str(ca_file))
+    ctx = _tls_context(cafile=ca_file)
     url = f"https://127.0.0.1:{mgmt_port}/roots/0"
     for _ in range(60):
         try:
@@ -454,7 +463,7 @@ def test_compose_http01_issues_verified_cert_and_persists_across_restart(tmp_pat
         # Restart traefik once DNS A record is registered so HTTP-01 completes immediately.
         subprocess.run([*base_cmd, "restart", "traefik"], env=env, check=True)
 
-        pebble_ctx = ssl.create_default_context(cadata=pebble_root_pem)
+        pebble_ctx = _tls_context(cadata=pebble_root_pem)
         cert = _wait_for_pebble_cert(https_port, _HTTP_TEST_DOMAIN, pebble_ctx)
         assert ("DNS", _HTTP_TEST_DOMAIN) in cert["subjectAltName"]
         issuer = dict(x[0] for x in cert["issuer"])
@@ -582,7 +591,7 @@ def test_compose_dns01_issues_verified_cert_using_file_secrets_without_port_80(
         # Restart traefik once Pebble and the DNS bridge are up so DNS-01 runs cleanly.
         subprocess.run([*base_cmd, "restart", "traefik"], env=env, check=True)
 
-        pebble_ctx = ssl.create_default_context(cadata=pebble_root_pem)
+        pebble_ctx = _tls_context(cadata=pebble_root_pem)
         cert = _wait_for_pebble_cert(https_port, _DNS_TEST_DOMAIN, pebble_ctx)
         assert ("DNS", _DNS_TEST_DOMAIN) in cert["subjectAltName"]
         issuer = dict(x[0] for x in cert["issuer"])
