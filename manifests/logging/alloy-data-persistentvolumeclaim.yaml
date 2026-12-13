@@ -1,0 +1,14 @@
+# The positions file of Alloy. Without it, a new Alloy pod reads again every log
+# that the kubelet still keeps, and Loki gets those lines twice.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: alloy-data
+  labels:
+    app: alloy
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,0 +1,14 @@
+# The plugin that Grafana downloads at its first start (GF_PLUGINS_PREINSTALL). The
+# Grafana database is not here: it is in an emptyDir (see grafana-deployment.yaml).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-plugins
+  labels:
+    app: grafana
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 256Mi

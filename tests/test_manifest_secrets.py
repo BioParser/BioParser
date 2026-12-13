@@ -55,6 +55,7 @@ SECRETS_OF = {
     ("redis", "redis"): {"redis_password": "REDIS_PASSWORD"},
     ("postgres", "postgres"): {"postgres_password": "POSTGRES_PASSWORD"},
     ("vllm-server", "vllm"): {"hf_token": "HF_TOKEN"},
+    ("grafana", "grafana"): {"grafana_admin_password": "GRAFANA_ADMIN_PASSWORD"},
 }
 # The settings that read the files of each of our containers, in /run/secrets.
 SETTINGS_OF: dict[tuple[str, str], type[BaseSettings]] = {
@@ -68,7 +69,10 @@ FILE_SETTINGS = {
     ("redis", "redis"): (None, "redis_password"),
     ("postgres", "postgres"): ("POSTGRES_PASSWORD_FILE", "postgres_password"),
     ("vllm-server", "vllm"): ("HF_TOKEN_PATH", "hf_token"),
+    ("grafana", "grafana"): ("GF_SECURITY_ADMIN_PASSWORD__FILE", "grafana_admin_password"),
 }
+# The only pod that uses the Kubernetes API: Alloy reads the logs of the pods (manifests/logging/).
+API_READERS = {"alloy"}
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'`]+")
 _VARIABLE = re.compile(r"\$\(([A-Z_][A-Z0-9_]*)\)")
 
@@ -164,9 +168,34 @@ def _environment(container: dict[str, Any], config: dict[str, str]) -> dict[str,
     return values
 
 
-def test_no_pod_mounts_the_kubernetes_api_token() -> None:
+def test_only_alloy_mounts_the_kubernetes_api_token() -> None:
     for name, pod in _pods().items():
-        assert pod.get("automountServiceAccountToken") is False, name  # no pod uses the API
+        if name in API_READERS:
+            assert pod.get("automountServiceAccountToken") is True, name
+            assert pod.get("serviceAccountName") == name, name
+        else:
+            assert pod.get("automountServiceAccountToken") is False, name
+
+
+def test_alloy_can_only_read_the_pods_of_its_namespace_and_their_logs() -> None:
+    assert _objects("ClusterRole") == []
+    assert _objects("ClusterRoleBinding") == []
+    [role] = _objects("Role")
+    rules = {
+        (tuple(rule["apiGroups"]), tuple(rule["resources"]), tuple(sorted(rule["verbs"])))
+        for rule in role["rules"]
+    }
+    assert rules == {
+        (("",), ("pods",), ("get", "list", "watch")),
+        (("",), ("pods/log",), ("get",)),
+    }
+    [binding] = _objects("RoleBinding")
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": role["metadata"]["name"],
+    }
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "alloy"}]
 
 
 def test_no_volume_is_mounted_at_run_secrets() -> None:

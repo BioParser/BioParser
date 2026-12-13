@@ -1,0 +1,40 @@
+# Alloy reads the logs of the pods in this namespace through the Kubernetes API.
+# A Role, not a ClusterRole: it gives access to this namespace only. To make a
+# Role and a RoleBinding, you must be an admin of the project.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloy
+  labels:
+    app: alloy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: alloy-read-pod-logs
+  labels:
+    app: alloy
+rules:
+  # discovery.kubernetes lists and watches the pods, and each tailer gets its pod.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  # loki.source.kubernetes reads the output of each container.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: alloy-read-pod-logs
+  labels:
+    app: alloy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: alloy-read-pod-logs
+subjects:
+  # No namespace: the ServiceAccount is in the namespace of this RoleBinding.
+  - kind: ServiceAccount
+    name: alloy
