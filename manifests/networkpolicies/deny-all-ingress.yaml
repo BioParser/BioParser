@@ -1,0 +1,14 @@
+# Each pod of the namespace accepts no connection, except the connections of an allow
+# policy: OpenShift adds the policies together. Apply this policy after the allow
+# policies, and delete it first. The kubelet probes, oc exec, oc rsh and
+# oc port-forward work as before. The policies do not limit egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all-ingress
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress

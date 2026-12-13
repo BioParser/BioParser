@@ -1,0 +1,28 @@
+# The API pod (its init containers wait-for-postgres and migrate, and the API) and the
+# two workers use the database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: bioparser-api
+        - podSelector:
+            matchLabels:
+              app: parser-worker
+        - podSelector:
+            matchLabels:
+              app: extractor-worker
+      ports:
+        - protocol: TCP
+          port: 5432
