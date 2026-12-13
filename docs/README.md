@@ -22,6 +22,7 @@ Start with the [root README](../README.md) to get the stack running. These guide
 | [extraction-artifact.md](extraction-artifact.md) | The JSON an extractor writes, with evidence |
 | [ets-adapter.md](ets-adapter.md) | How extracted observations become ETS rows |
 | [annotation.md](annotation.md) | The 20 ETS columns and the labelling rules |
+| [Model fine-tuning](https://github.com/BioParser/fine-tuning) | Companion repository for training datasets, fine-tuning, and F1 evaluation |
 
 ## Contributing
 

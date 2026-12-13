@@ -64,7 +64,7 @@ vLLM serves the model named by `VLLM_MODEL`. Both fine-tuned models are on Huggi
 | `bioparser/bioparser-qwen3.5-0.8b-b08v7` | Faster, slightly less accurate overall. |
 | `Qwen/Qwen3.5-4B` | Base model, not fine-tuned. For trying the stack without access. Expect poor extraction quality. |
 
-Switch by setting `VLLM_MODEL` in `.env` and running `docker compose up -d vllm`. The extractor prompt and output format are written for the fine-tuned models. The service does not send usage reports (`VLLM_NO_USAGE_STATS=1`).
+Switch by setting `VLLM_MODEL` in `.env` and running `docker compose up -d vllm`. The extractor prompt and output format are written for the fine-tuned models (trained and evaluated in the [fine-tuning repository](https://github.com/BioParser/fine-tuning)). The service does not send usage reports (`VLLM_NO_USAGE_STATS=1`).
 
 ## Secrets
 

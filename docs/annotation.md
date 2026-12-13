@@ -1,7 +1,8 @@
 # Annotation guide for ETS trait labels
 
 This guide defines the 20 Ecological Trait-data Standard (ETS) columns and the annotation rules used by
-BioParser's default extractor and the model trained on them. Read it to label articles or to
+BioParser's default extractor and the models trained on them in the companion
+[fine-tuning repository](https://github.com/BioParser/fine-tuning). Read it to label articles or to
 understand what the extractor is meant to produce. See [extraction-artifact.md](extraction-artifact.md)
 for how observations are grounded to parser blocks and table cells, and
 [ets-adapter.md](ets-adapter.md) for how stored observations become ETS rows.
@@ -24,8 +25,8 @@ for how observations are grounded to parser blocks and table cells, and
 ## 2. The 20 ETS columns
 
 Note: section 5 (ETS output format rules) refines the rules below for `verbatimScientificName`,
-`scientificName`, `taxonRank`, `verbatimTraitName`, `statisticalMethod`, `sex`, `lifeStage`,
-`bibliographicCitation`, and `references`.
+`scientificName`, `taxonRank`, `verbatimTraitName`, `traitName`, `statisticalMethod`, `sex`,
+`lifeStage`, `bibliographicCitation`, and `references`.
 
 | Column | Rule |
 |---|---|

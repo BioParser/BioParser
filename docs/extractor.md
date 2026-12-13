@@ -17,7 +17,7 @@ The code is under `src/bioparser/extract/backend/default/`.
 3. **Gate.** For each block the model is asked for one token first. If the probability of "no records" is above the threshold, the block is skipped. That skip is not logged as a warning.
 4. **Sample.** Each remaining block is sent to the model, which writes trait records as text.
 5. **Vote.** On the GPU stack, several samples are drawn and a record is kept only when enough samples agree. On CPU, one greedy pass is used and there is no voting.
-6. **Post-process.** Taxon names, trait names, sex and life stage are normalised with deterministic rules.
+6. **Post-process.** Taxon names, trait labels, article-defined `traitName` expansions, sex and life stage are normalised with deterministic rules.
 7. **Ground.** Each value is located in the parser blocks or table cells it came from. Values that cannot be located are dropped, and so are observations missing a required field.
 
 The worker then validates the result before storing it. See [architecture.md](architecture.md#data-flow-between-stages).
