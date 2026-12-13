@@ -79,6 +79,7 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
 const INFORMATIONAL: Record<string, string> = {
   "not_verified:scientificName": "Name not verified",
   "not_verified:taxonRank": "Rank not verified",
+  "not_verified:traitName": "Trait not verified",
 };
 
 export function isHandEdited(code: string): boolean {
@@ -145,6 +146,8 @@ export function informationalLabel(code: string): string | null {
 const COMBINED: Record<string, string> = {
   "not_verified:taxonRank":
     "The taxon rank is inferred from the printed scientific name. No taxonomy lookup has confirmed it.",
+  "not_verified:traitName":
+    "The trait name is derived from the article text. No trait list lookup has confirmed it.",
   "not_in_vocabulary:basisOfRecord":
     "The basis of record is not one of the accepted values. The column is left empty.",
   "not_in_vocabulary:aggregateMeasure":

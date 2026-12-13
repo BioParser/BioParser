@@ -4482,8 +4482,33 @@
               }
             ]
           },
+          "traitName": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Interpretation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "verbatimTraitName": {
-            "$ref": "#/components/schemas/Citation"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Citation"
+              },
+              {
+                "$ref": "#/components/schemas/Interpretation"
+              }
+            ],
+            "title": "Verbatimtraitname",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "citation": "#/components/schemas/Citation",
+                "interpretation": "#/components/schemas/Interpretation"
+              }
+            }
           },
           "scientificName": {
             "anyOf": [
@@ -4538,12 +4563,27 @@
           "verbatimTraitUnit": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Citation"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Citation"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Interpretation"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "citation": "#/components/schemas/Citation",
+                    "interpretation": "#/components/schemas/Interpretation"
+                  }
+                }
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Verbatimtraitunit"
           },
           "kingdom": {
             "anyOf": [
