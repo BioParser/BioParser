@@ -72,7 +72,7 @@ Stop with `Ctrl+C` or `docker compose down`.
 | Web UI | `http://localhost:8080/ui/` |
 | vLLM (OpenAI-compatible) | `http://localhost:8000/v1` |
 | Grafana (logs of all services) | `http://localhost:3000` (user `admin`) |
-| MinerU, Redis, Postgres, Loki, Alloy, docker-api | not published (internal network only) |
+| MinerU, Redis, Postgres, Loki, Alloy, docker-api, container-status | not published (internal network only) |
 
 Published ports bind to `127.0.0.1` only. Ports, environment variables, log queries, and `scripts/test_prompt.py`: [docs/docker-compose.md](docs/docker-compose.md).
 

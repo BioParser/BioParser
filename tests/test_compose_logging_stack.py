@@ -1,7 +1,8 @@
-"""The logging overlay in real containers: docker-api, Alloy, Loki, Grafana.
+"""The logging overlay in real containers: docker-api, container-status, Alloy, Loki, Grafana.
 
-The test builds the docker-api image and starts it with Loki, Alloy and Grafana. It
-checks that Grafana loads every dashboard and the Logs Drilldown settings, and that Loki
+The test builds the docker-api and container-status images and starts them with Loki,
+Alloy and Grafana. It checks that docker-api gives container-status only the call in its
+label, that Grafana loads every dashboard and the Logs Drilldown settings, and that Loki
 runs every dashboard query.
 
 The test needs the Docker daemon and some minutes. It uses its own project, image names,
@@ -35,9 +36,22 @@ pytestmark = [
 ]
 
 FILES = ("docker-compose.yml", "docker-compose.cpu.yml", "docker-compose.logging.yml")
-BUILT = ("docker-api",)
-STARTED = ("loki", "docker-api", "alloy", "grafana")
+BUILT = ("docker-api", "container-status")
+STARTED = ("loki", "docker-api", "container-status", "alloy", "grafana")
 DRILLDOWN = ROOT / "docker" / "grafana" / "provisioning" / "plugins" / "logs-drilldown.yaml"
+
+# The HTTP status docker-api gives container-status for each call. Its label allows only
+# the container list. /version and inspect are in the default list, for Alloy.
+PROBE = """
+import http.client, json
+for path in ("/containers/json", "/events?since=0&until=1", "/version",
+             "/containers/" + "0" * 64 + "/json"):
+    connection = http.client.HTTPConnection("docker-api", 2375, timeout=10)
+    connection.request("GET", path)
+    response = connection.getresponse()
+    response.read()
+    print(json.dumps([path, response.status]))
+"""
 
 
 class LoggingStack:
@@ -113,6 +127,20 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LoggingStack]:
     finally:
         stack.compose("down", "--volumes", "--remove-orphans", check=False)
         subprocess.run(["docker", "image", "rm", *stack.images], capture_output=True, check=False)
+
+
+def test_docker_api_gives_container_status_only_the_calls_in_its_label(
+    stack: LoggingStack,
+) -> None:
+    probe = stack.compose("exec", "-T", "container-status", "python", "-I", "-c", PROBE)
+
+    statuses = dict(json.loads(line) for line in probe.stdout.splitlines())
+    assert statuses == {
+        "/containers/json": 200,
+        "/events?since=0&until=1": 403,
+        "/version": 403,
+        f"/containers/{'0' * 64}/json": 403,
+    }
 
 
 def test_grafana_loads_every_dashboard(stack: LoggingStack) -> None:
