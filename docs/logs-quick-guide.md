@@ -33,8 +33,8 @@ After login you land on **BioParser overview**. The **BioParser dashboards** lin
 | Dashboard | What it shows |
 | --- | --- |
 | **BioParser overview** | The state of each service now and over time, uptime, container starts, crashes, out of memory kills, failed health checks, errors and warnings per service, container events, and the newest errors. |
-| **BioParser logs** | Log lines, errors and warnings per service, API requests by status code, and all lines. Filter them with **Service** and **Line contains** at the top. |
-| **BioParser jobs and API** | Parse and extract stages that finished or failed, with error codes and durations, and waits for MinerU or vLLM. |
+| **BioParser logs** | Log lines, errors and warnings per service, and all lines. Filter them with **Service** and **Line contains** at the top. |
+| **BioParser jobs and API** | Parse and extract stages that finished or failed, with error codes and durations. MinerU and vLLM call times, vLLM tokens, waits for MinerU or vLLM, and API requests by status code and path. |
 
 **Follow one job:** open **BioParser jobs and API** and paste the job id into **Line contains** at the top. **Job lines** then shows the lines of the API and of the two workers for this job. A document checksum also works.
 

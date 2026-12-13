@@ -137,7 +137,7 @@ def test_panels_of_grouped_instant_queries_show_each_row() -> None:
             each_row = panel["options"]["reduceOptions"]["values"]
             assert each_row == grouped, f"{name}: {panel['title']}"
             checked += grouped
-    assert checked >= 2
+    assert checked >= 3
 
 
 def test_rows_are_sorted_by_a_column_of_the_table() -> None:
