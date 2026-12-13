@@ -124,7 +124,7 @@ stateDiagram-v2
 
 ## Artifacts and storage
 
-Every stored artifact is a file with a schema version and metadata (`ArtifactMetadata`): its path, media type, creator, creation time and size.
+Every stored artifact is a file with a schema version and metadata (`ArtifactMetadata`): its path, media type, creator, creation time, size, and a checksum of the bytes.
 
 | Artifact | Written by | Path |
 |----------|-----------|------|
@@ -138,7 +138,7 @@ Rules that matter when you touch paths:
 
 - Build paths with the builders in `bioparser.artifact_paths`, never by string formatting.
 - A path has a strict allowed character set and length limit, validated in one place, which also blocks path traversal.
-- Queue messages carry no paths. Workers read `document_checksum`, `parse_result_ref` and `extract_result_ref` from the job row.
+- Queue messages carry no paths. Workers read `document_checksum`, `parse_result_ref` and `extract_result_ref` from the job row. `extract_result_ref` is set only when the job is `done`.
 - Uploaded filenames are metadata only and are never used as storage paths.
 
 The `ArtifactStorage` protocol (`store`, `retrieve`, `retrieve_metadata`, `exists`) hides where bytes live. The shipped implementation writes to a directory: a named volume in Compose, a persistent volume on OKD. A write is atomic, and an existing artifact is never overwritten. An S3-compatible backend can implement the same interface without changing the pipeline.
@@ -172,7 +172,7 @@ New jobs use the `mineru` parser and the `default` extractor. The GPU stack samp
 
 ## Health and readiness
 
-The API and both workers expose `/health` (the process is alive). The API also exposes `/ready`, which checks that Redis, Postgres and the artifact storage path are reachable. Checks time out after `BIOPARSER_DEPENDENCY_CHECK_TIMEOUT_SECONDS` and do not expose secrets.
+The API and both workers expose `/health` (the process is alive). The API also exposes `/ready`, which checks that Redis, Postgres and the artifact storage path are reachable. Workers do not expose `/ready`. When MinerU or vLLM cannot take a job, the worker defers it instead. Checks time out after `BIOPARSER_DEPENDENCY_CHECK_TIMEOUT_SECONDS` and do not expose secrets.
 
 ## Deployment
 

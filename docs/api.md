@@ -281,7 +281,7 @@ List jobs across all documents, with optional query filters. The default row is 
 
 - **Query parameters:**
   - `status` (optional): Filter by job status (`queued`, `parsing`, `parsed`, `extracting`, `done`, `failed`, `cancelled`).
-  - `parser` (optional): Filter by parser name on the job row (e.g. `mineru`). Retired parser names may still appear on old jobs.
+  - `parser` (optional): Filter by parser name on the job row (for example `mineru`). Retired names, including `default`, still match old jobs.
 
 **Success:** `200 OK`
 

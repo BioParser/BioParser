@@ -5,7 +5,7 @@ The extraction artifact is the file an extractor writes for one parsed paper. It
 ## Principles
 
 - The artifact stores what the paper said. A field is the printed text, or a value read from printed text.
-- Observation text is grounded. A citation on an observation always has a range in the parsed text, so the field can be traced to its source. `bibliographicCitation` is the exception, documented below.
+- Observation text is grounded. A citation on an observation always has a range in the parsed text. `bibliographicCitation` is the exception: a plain string with no range.
 - The artifact checks shape only. It does not decide whether a measurement is good enough to show. An unresolved name or a unit that cannot be converted is still stored, because it is grounded. The adapter decides what happens to it.
 - The artifact does not contain ETS columns that the adapter derives. It does not store the standardized value, the taxon id, or the trait id.
 - The artifact is independent of the ETS version. A new ETS version changes the adapter, not stored artifacts.
@@ -31,6 +31,11 @@ One observation is one measurement, which becomes one ETS row. The artifact reco
           "evidence": [{"block_id": "b0", "start": 0, "end": 28}]
         }
       },
+      "verbatimTraitName": {
+        "kind": "citation",
+        "text": "weighed",
+        "evidence": [{"block_id": "b0", "start": 13, "end": 20}]
+      },
       "verbatimScientificName": {
         "kind": "citation",
         "text": "Mus musculus",
@@ -53,7 +58,7 @@ One observation is one measurement, which becomes one ETS row. The artifact reco
 
 Every other observation field is optional and is `null` when the observation has no value for it. The example omits them.
 
-`bibliographicCitation` is the bibliographic reference for the source article, stored once on the artifact beside the observations. It is a plain string, not a citation object, and it is not grounded to a range in the parsed text. Null when the extractor does not set it. A stored file may omit the key; the schema treats a missing key as null.
+`bibliographicCitation` is the article citation, stored once beside the observations. It is a plain string, not a citation object, and it has no range in the parsed text. Null when the extractor does not set one. A missing key means null. A blank string is stored as null.
 
 ## Field shapes
 
@@ -131,7 +136,7 @@ Each field has one of four shapes. The shape says which kinds of value it accept
 
 Ask these questions in order for a field.
 
-1. **Is it a required verbatim column?** (`verbatimTraitName`.) It is **printed**. It is an exact citation of the printed token. A correction must not rewrite it. `verbatimScientificName` is printed too, and it is omitted when the paper does not name a subject. `verbatimTraitValue` is printed too, but it is optional when the paper prints a minimum or a maximum and no single value. `verbatimTraitUnit` is printed and optional, because a measurement can be printed without a unit.
+1. **Is it a required verbatim column?** (`verbatimTraitName`.) It is **printed or interpreted**: the printed token, or a reading when that token is not stored as a citation. `verbatimScientificName` is printed, and it is omitted when the paper does not name a subject. `verbatimTraitValue` is printed, and it is optional when the paper prints a minimum or a maximum and no single value. `verbatimTraitUnit` is printed or interpreted, and optional, because a measurement can be printed without a unit.
 2. **Does the paper ever print the value itself?** If not, it is **interpreted**. `basisOfRecord` is `LivingSpecimen`, and a paper does not print that.
 3. **Does the column keep the printed token beside a reading?** Free text does. `sex` does too, because the printed word and a reading of it can both be tried. The field is **printed + correction**.
 4. Otherwise the field is **printed or interpreted**. It is the printed token, or a value read from a wider phrase. A number, a date, a country code, and an occurrence id take this shape. The passage grounds the value. It is not a second column value.
@@ -152,12 +157,13 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | Field | Shape | Required | ETS term | Notes |
 |---|---|---|---|---|
 | `traitCode` | interpreted | | - | Optional. The extractor's code for the measurement, such as `body_mass`. A measurement with no code is still an observation. It is not the printed name. A later trait list looks it up. |
-| `verbatimTraitName` | printed | yes | `verbatimTraitName` | An exact citation of the printed trait name. A row without it cannot be read. The trait code is what a later list standardizes. |
+| `traitName` | interpreted | | `traitName` | Optional reading of the trait name. The row copies it and warns `not_verified:traitName` until a trait list verifies it. |
+| `verbatimTraitName` | printed or interpreted | yes | `verbatimTraitName` | The printed trait name, or a reading of it. A row without it cannot be read. |
 | `verbatimScientificName` | printed | | `verbatimScientificName` | An exact citation of the printed name, such as `M. musculus`. Omitted when the paper does not name a subject. |
 | `scientificName` | interpreted | | `scientificName` | Paired with `verbatimScientificName`. A name read from the printed citation, such as `Mus musculus`. The printed citation may be absent. A consumer checks it when it needs the printed name. The row copies the reading and warns `not_verified:scientificName` until a taxonomy hit replaces it. |
 | `verbatimTraitValue` | printed | | `verbatimTraitValue` | An exact citation of the printed value. Optional when the paper prints a minimum or a maximum and no single value. An observation needs this value or one of those bounds. |
 | `traitValue` | interpreted | | `traitValue` | Paired with `verbatimTraitValue`. A cleaned reading of the printed number, in the unit the paper printed. |
-| `verbatimTraitUnit` | printed | | `verbatimTraitUnit` | Optional. A measurement can be printed without a unit. |
+| `verbatimTraitUnit` | printed or interpreted | | `verbatimTraitUnit` | Optional. A measurement can be printed without a unit. |
 | `traitUnit` | interpreted | | `traitUnit` | Paired with `verbatimTraitUnit`. A cleaned reading of the printed unit, such as `kg` for `kilograms`. |
 | `kingdom` | printed + correction | | `kingdom` | |
 | `phylum` | printed + correction | | `phylum` | |
@@ -203,7 +209,7 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `countryCode` | printed or interpreted | | `countryCode` | Two letters, matched ignoring case and written in uppercase. A paper prints `Germany`, read as `DE`. |
 | `occurrenceRemarks` | printed + correction | | `occurrenceRemarks` | |
 
-Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitName`, `traitID`, `measurementID`, and `warnings`. `taxonRank` is the rank of the accepted name, filled with `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
+Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitID`, `measurementID`, and `warnings`. `taxonRank` is the rank of the accepted name, filled with `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
 
 ## Names and values
 
@@ -225,7 +231,7 @@ The schema does not open the parsed text, so check 3 is done by the worker.
 
 - Return the whole artifact. An extractor returns an `ExtractionArtifact` the way a parser returns a `ParserArtifact`.
 - Ground every observation field. A field you cannot locate is not stored. If the field is required, drop the observation.
-- You may set `bibliographicCitation` to an article citation you already have. Leave it null when you have none. Do not add an evidence range for it.
+- You may set `bibliographicCitation` to an article citation you already have. Leave it null when you have none. It has no evidence range.
 - Keep failed attempts out of the artifact. What the model tried and could not ground belongs in the extractor's logs.
 - Keep the number and the unit as the paper printed them. `traitValue`, when stored, is a cleaned reading of the printed number. `traitUnit`, when stored, is a cleaned reading of the printed unit, such as `kg` for `kilograms`.
 - `statisticalMethod` is the phrase the paper printed. When the paper gives none, leave it empty. The minimum, the maximum, and the dispersion are the printed numbers, read with `verbatimTraitUnit`.

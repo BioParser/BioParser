@@ -37,6 +37,8 @@ MinerU quality is set by `BIOPARSER_MINERU_TIER` on the parser worker.
 
 A MinerU service serves its configured tier and everything below it. The CPU image serves up to `basic`, the GPU image up to `advanced`. Each tier is stored under its own artifact path, so changing the tier never reuses another tier's results.
 
+In tables, numeric superscripts and subscripts stay as Unicode script digits. Footnote letter marks on table cells are dropped.
+
 ## MinerU service
 
 MinerU runs as its own service, built from `docker/mineru.Dockerfile` with two targets: `cpu` and `gpu`.

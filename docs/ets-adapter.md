@@ -15,7 +15,7 @@ BioParser outputs the [Ecological Trait-data Standard (ETS)](https://ecologicalt
 These need external sources that are not chosen yet:
 
 - **Taxonomy lookup** for `scientificName` and `taxonID`. Until it exists, `taxonID` is empty and every stored name warns `not_verified:scientificName`.
-- **Trait list** for `traitName`, `traitID`, `traitValue` and `traitUnit`. ETS does not define one. Until it exists, those four columns stay empty. The artifact's `traitCode` and optional `traitValue` and `traitUnit` readings are what a trait list will use.
+- **Trait list** for `traitID`, `traitValue` and `traitUnit`. ETS does not define one. Until it exists, those three stay empty. A stored `traitName` is copied and warns `not_verified:traitName` until a list verifies it. The artifact's `traitCode` and optional `traitValue` and `traitUnit` readings are what a list will use.
 
 ## Deviations from ETS
 
