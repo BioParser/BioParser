@@ -59,3 +59,71 @@ Validation of in-text and table-cell evidence citations (`src/bioparser/extract/
 - **End-to-end pipeline testing (#34):** CI already runs unit tests, Redis/Postgres integration tests, Playwright UI tests against fixture data, and a conditional Compose stack test (`tests/test_compose_stack.py`, without MinerU or vLLM). What remains is a deterministic full-pipeline E2E test (PDF upload → `parser-worker` → `extractor-worker` → ETS output with stubbed model services) and, optionally, a separate GPU-hosted smoke test against real MinerU and vLLM models.
 - **Dependency and static asset hygiene:** MinerU container Python dependencies are now locked via `uv.lock` (#495), but Dependabot rules and manual CI/Compose image pins still need auditing (#447), and `/docs` and `/redoc` still load unpinned third-party CDN scripts (#304).
 - **Schema versioning and documentation upkeep:** Include `content_schema_version` in artifact paths (#382) and clean up/synchronize documentation (#483, e.g., outdated extractor version references in `docs/architecture.md`).
+
+## List
+
+### UI
+- Add users, admin panel, groups with role-based access control (RBAC)
+- Users have unique visibility of PDFs unless PDF checksums match then shared results
+- Users can be part of groups that share PDF visibility
+- Login with username/password
+- Reset password via email
+- MFA authentification during login
+- OAuth support
+- csrf/session tokens etc
+- Further improve the visual look
+- Include more simple service UP checks; not all services are in the UI
+- Add an option to delete PDFs and their results
+- Add a mechanism to reprocess PDFs when parsing or extraction algorithms are improved
+- Allow users to download all their data and results
+- User limits for data extraction for PDF (especially important if cloud models are used)
+
+### Fine-tuning ([repo](https://github.com/BioParser/fine-tuning))
+- Get 10x more data for fine-tuning
+- Train a larger model e.g. Qwen4 35B
+- Use e.g. Gemini Neon for distillation of correct traits for the PDFs (should get over 0.9 F1 baseline)
+- Cross-check and edit the distillation answers to purify the dataset and perfect the training dataset
+- Try more techniques, try different hyperparameters
+- Implement automated regression testing to detect when a new model performs worse than an older one.
+
+### API (FastApi)
+- Consider which endpoints to expose, currently docs, ready checks are pingable
+- Pipeline for cloud models without mineru/vllm
+- Pipeline for cloud models with mineru but without vllm (so PDFs are still parsed locally)
+
+### Parser (MinerU)
+- Consider comparing standard/advanced results on papers with poor F1 score
+- Keep up with the updates
+
+### Extractor (vLLM)
+- Explore settings and keep up to date
+- Profiling performance (e.g. https://docs.vllm.ai/en/latest/contributing/profiling/)
+
+### Database
+- Consider levels of compression (e.g. RocksDB); older, less used settings could be compressed more compared to recently used ones
+- See if adding pdfs in each own table to database would result in much faster performance than using artifact storage in a local cluster (however dont delete the artifact storage implementation as it could be used with e.g. AWS s3)
+- Index, link the pdf table to metadata table (dont load pdfs in the same table with metadata)
+- Consider an external backup system for results/users/admins/rules
+- encrypt, encrypt, encrypt, ...
+
+### Logging (grafana)
+- Improve widgets
+- Add prometheus a pod and hardware metric widgets to Grafana to follow CPU/GPU/memory/disk usage, and create alerts for these
+- Add audit logs for important actions and user actions (login, downloads, uploads, deletions, admin changes,...).
+
+### Redis
+- Activate cache, and have a retry/force button or flag when we want to rerun pdf's that already have a result
+
+### Reverse proxy (Traefik)
+- More cyber security rules/alerts
+- Consider routing traffic via wireguard if the service is kept private
+- Consider cloudflare routing if public
+
+### Client-side app
+- Similar to UI, but can send pdf checksum first to see if results exist already if not send pdf
+- Tokens/passwords encrypted in a sqlite db
+
+### Phone-app / discord-bot / X -bot:
+- Send a pdf link / DOI and it will download and parse and extract the pdf and keep the results, which would be downloadable from UI/client-app
+- Keep cybersecurity in mind so that its not spammable by other people
+- Protect against SSRF when downloading PDFs from external URLs or DOIs
