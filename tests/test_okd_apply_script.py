@@ -96,14 +96,15 @@ def test_vllm_restart_compares_pod_template_not_deployment_configured_line() -> 
     assert "pod template changed in this apply" in text
 
 
-def test_the_alloy_rbac_is_only_in_its_own_phase() -> None:
+def test_the_rbac_files_are_only_in_their_own_phase() -> None:
     # A user with the role edit can neither make nor read a Role: the default apply leaves it out.
+    rbac_files = ["alloy-rbac.yaml", "container-status-rbac.yaml"]
     default = _run("list")
     assert default.returncode == 0, default.stderr + default.stdout
-    assert not any(line.endswith("alloy-rbac.yaml") for line in default.stdout.splitlines())
+    assert not any(line.endswith("-rbac.yaml") for line in default.stdout.splitlines())
     rbac = _run("list", "--only", "rbac")
     assert rbac.returncode == 0, rbac.stderr + rbac.stdout
-    assert [line.rsplit("/", 1)[-1] for line in rbac.stdout.splitlines()] == ["alloy-rbac.yaml"]
+    assert [line.rsplit("/", 1)[-1] for line in rbac.stdout.splitlines()] == rbac_files
 
 
 def _apply_with_fake_oc(

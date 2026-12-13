@@ -66,7 +66,7 @@ No volume is mounted at `/run/secrets` itself. On OKD, CRI-O mounts the subscrip
 
 `POSTGRES_PASSWORD` is the password of the superuser `bioparser`. Only Postgres and the `migrate` init container receive it. The API and the workers receive files from users, and they connect as `bioparser_app` with `POSTGRES_APP_PASSWORD` (#286). At each start, `migrate` gives `bioparser_app` the password in `POSTGRES_APP_PASSWORD`.
 
-Each file has mode `0440`: only the owner (root) and the group of the file can read it. On OKD, the SCC `restricted-v2` gives each pod an `fsGroup`. Kubernetes gives the files that group, and the container user is in that group. On a cluster without an `fsGroup`, a container that does not run as root cannot read the files. Only the `alloy` pod mounts the token of the Kubernetes API: it reads the logs of the pods. Its Role lets it read only the pods of the namespace and their logs.
+Each file has mode `0440`: only the owner (root) and the group of the file can read it. On OKD, the SCC `restricted-v2` gives each pod an `fsGroup`. Kubernetes gives the files that group, and the container user is in that group. On a cluster without an `fsGroup`, a container that does not run as root cannot read the files. Only `alloy` and `container-status` mount the token of the Kubernetes API: `alloy`'s Role lets it read only the pods of the namespace and their logs, and `container-status`'s Role lets it only list the pods of the namespace.
 
 #### Make the Secret
 
@@ -218,14 +218,15 @@ oc get pods -o custom-columns='POD:.metadata.name,SCC:.metadata.annotations.open
 
 ## Logs: Loki, Alloy and Grafana
 
-[logging/](logging/) runs the logging service of `docker-compose.logging.yml` on OKD. Loki keeps the lines for 7 days (`LOKI_RETENTION_PERIOD`). Alloy reads the output of each container through the Kubernetes API, not the Docker API, and sends it to Loki. The lines get the labels of Compose (`service_name` and `container`), so the dashboards in `docker/grafana/provisioning/dashboards/` work on OKD too. `bioparser-api` logs as `bioparser` and `mineru-cpu` as `mineru`. The init containers log under their own names, for example `wait-for-api`.
+[logging/](logging/) runs the logging service of `docker-compose.logging.yml` on OKD. Loki keeps the lines for 7 days (`LOKI_RETENTION_PERIOD`). Alloy reads the output of each container through the Kubernetes API, not the Docker API, and sends it to Loki. The lines get the labels of Compose (`service_name` and `container`), so the dashboards in `docker/grafana/provisioning/dashboards/` work on OKD too. `bioparser-api` logs as `bioparser` and `mineru-cpu` as `mineru`. The init containers log under their own names, for example `wait-for-api`. `container-status` lists the pods through the Kubernetes API and logs their state for the panels of **BioParser overview**, as it does with the Docker API in Compose (see [docs/logs-quick-guide.md](../docs/logs-quick-guide.md)). The phase makes its ConfigMap `container-status-script` from `docker/container-status/container_status.py`. After a change of the script, run `oc rollout restart deployment/container-status`.
 
 Before the first apply:
 
-- An admin of the project makes the ServiceAccount, the Role and the RoleBinding of Alloy once. A user with the role `edit` can neither make nor read a Role or a RoleBinding. For this reason, the other phases leave the three out:
+- An admin of the project makes the ServiceAccounts, the Roles and the RoleBindings of Alloy and `container-status` once. A user with the role `edit` can neither make nor read a Role or a RoleBinding. For this reason, the other phases leave them out. `container-status` can only list the pods of the namespace:
   ```sh
   ./manifests/okd-apply.sh apply --only rbac
   ```
+  A namespace that ran the logging phase before `container-status` came: an admin runs this again before the next apply. Without the ServiceAccount `container-status`, its Deployment gets no pod, and `apply --wait` waits until its time limit.
 - Add the key `GRAFANA_ADMIN_PASSWORD` to `bioparser-secret` (see [Make the Secret](#make-the-secret)).
 - Grafana downloads the plugin Logs Drilldown from grafana.com before its first start (`GF_PLUGINS_PREINSTALL_SYNC`, needed by `docker/grafana/provisioning/plugins/`). The PVC `grafana-plugins` keeps the plugin across restarts.
 - The phase makes three PVCs: `loki-data` (5 GiB), `alloy-data` (1 GiB) and `grafana-plugins` (256 MiB).
@@ -234,7 +235,7 @@ Before the first apply:
 ./manifests/okd-apply.sh apply --only logging --wait
 ```
 
-The phase makes the ConfigMaps `loki-config` (from `docker/loki/loki.yaml`), `alloy-config` (from [logging/config.alloy](logging/config.alloy)), `grafana-datasources`, `grafana-dashboards` and `grafana-plugins-config` (from `docker/grafana/provisioning/`) and applies them server-side. For a new dashboard, add its JSON file to that folder. No manifest changes: Grafana shows the dashboard approximately 2 minutes after the apply. Loki, Alloy, the data source and the plugin settings read their config only at start. After a change, restart the Deployment, for example `oc rollout restart deployment/alloy`.
+The phase makes the ConfigMaps `loki-config` (from `docker/loki/loki.yaml`), `alloy-config` (from [logging/config.alloy](logging/config.alloy)), `container-status-script` (from `docker/container-status/container_status.py`), `grafana-datasources`, `grafana-dashboards` and `grafana-plugins-config` (from `docker/grafana/provisioning/`) and applies them server-side. For a new dashboard, add its JSON file to that folder. No manifest changes: Grafana shows the dashboard approximately 2 minutes after the apply. Loki, Alloy, `container-status`, the data source and the plugin settings read their config only at start. After a change, restart the Deployment, for example `oc rollout restart deployment/alloy`.
 
 Grafana keeps its SQLite database in an `emptyDir`, not on a PVC. SQLite on NFS, for example on the storage class `cs-nfs` of the course cluster, stops Grafana with `disk I/O error`. The ConfigMaps and the Secret give each new pod the data sources, the dashboards and the admin password. Kubernetes deletes the `emptyDir` with the pod, and with it the changes in the Grafana UI, for example a user or a dashboard that you save in the UI. Add a dashboard as a JSON file in `docker/grafana/provisioning/dashboards/`. To change the admin password, change the Secret, then run `oc rollout restart deployment/grafana`.
 
@@ -285,22 +286,22 @@ The policies in [networkpolicies/](networkpolicies/) let each pod accept only th
 | vLLM (8000) | `allow-vllm` | `extractor-worker` |
 | Loki (3100) | `allow-loki` | Alloy and Grafana |
 
-`deny-all-ingress` selects each pod and allows nothing. Each `allow-<server>` policy names the server pods, their port and the client pods. OpenShift adds the policies together: a pod accepts a connection when one policy allows it. The policies do not limit egress, for example DNS (port 5353 on OKD) or the model download of vLLM. The kubelet probes, `oc exec`, `oc rsh` and `oc port-forward` work with the policies.
+`deny-all-ingress` and `deny-all-egress` select each pod and allow nothing. Each `allow-<server>` policy names the server pods, their port and the client pods, and each `allow-egress-<client>` policy allows only the outbound traffic that workload needs (DNS on `openshift-dns`, internal service peers, kube-apiserver for `alloy` and `container-status`, and public HTTPS 443 for `vllm-server` and `grafana`). OpenShift adds the policies together: a pod accepts or initiates a connection when one policy allows it. The kubelet probes, `oc exec`, `oc rsh` and `oc port-forward` work with the policies.
 
-Apply the policies only after the Route goes to Traefik, because `allow-bioparser-api` does not accept the router. Apply the allow policies first, then the deny policy. In the other order, the pods accept no connection until the allow policies are on the cluster. The phase `netpol` applies them in this order, and a full `apply` applies it after the Route. When the Route is on the cluster, `apply --only netpol` stops if the Route goes to another Service or Traefik has no ready pod. Without a Route, it applies the policies:
+Apply the policies only after the Route goes to Traefik, because `allow-bioparser-api` does not accept the router. Apply the allow policies first, then the deny policies. In the other order, the pods accept or make no connection until the allow policies are on the cluster. The phase `netpol` applies them in this order, and a full `apply` applies it after the Route. When the Route is on the cluster, `apply --only netpol` stops if the Route goes to another Service or Traefik has no ready pod. Without a Route, it applies the policies:
 
 ```sh
 ./manifests/okd-apply.sh apply --only netpol
 ```
 
-To remove the policies, delete the deny policy first, then the allow policies:
+To remove the policies, delete the deny policies first, then the allow policies:
 
 ```sh
-oc delete networkpolicy deny-all-ingress
+oc delete networkpolicy deny-all-ingress deny-all-egress
 oc delete networkpolicy -l app.kubernetes.io/part-of=bioparser
 ```
 
-`oc get networkpolicy` must show only these eight policies. A project template can add more policies, and OpenShift adds their connections to the connections of the table. The default template of OKD adds no policy. The template of the course cluster adds four policies:
+`oc get networkpolicy` must show only these 17 policies (2 deny, 7 ingress allow and 8 egress allow). A project template can add more policies, and OpenShift adds their connections to the connections of the table. The default template of OKD adds no policy. The template of the course cluster adds four policies:
 
 | Policy | Connections that it allows | What to do |
 |---|---|---|

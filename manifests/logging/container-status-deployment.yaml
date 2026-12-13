@@ -1,0 +1,78 @@
+# Runs docker/container-status/container_status.py (from ConfigMap container-status-script)
+# against the Kubernetes API to populate the BioParser overview panels on OKD.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: container-status
+  labels:
+    app: container-status
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: container-status
+  template:
+    metadata:
+      labels:
+        app: container-status
+    spec:
+      serviceAccountName: container-status
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: container-status
+          image: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+          command: ["python", "-I", "/app/container_status.py"]
+          env:
+            - name: CONTAINER_STATUS_SOURCE
+              value: kubernetes
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          readinessProbe:
+            exec:
+              command: ["python", "-I", "/app/container_status.py", "--check-heartbeat"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: ["python", "-I", "/app/container_status.py", "--check-heartbeat"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: script
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: container-status-script
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

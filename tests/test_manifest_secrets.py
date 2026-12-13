@@ -71,8 +71,15 @@ FILE_SETTINGS = {
     ("vllm-server", "vllm"): ("HF_TOKEN_PATH", "hf_token"),
     ("grafana", "grafana"): ("GF_SECURITY_ADMIN_PASSWORD__FILE", "grafana_admin_password"),
 }
-# The only pod that uses the Kubernetes API: Alloy reads the logs of the pods (manifests/logging/).
-API_READERS = {"alloy"}
+# The pods that use the Kubernetes API (manifests/logging/): Alloy reads the logs of the pods,
+# and container-status lists the pods.
+API_READERS = {"alloy", "container-status"}
+# The rules of the Role of each one: (apiGroups, resources, verbs). container-status only lists
+# the pods for the overview dashboard.
+API_RULES = {
+    "alloy": {(("",), ("pods",), ("get", "list", "watch")), (("",), ("pods/log",), ("get",))},
+    "container-status": {(("",), ("pods",), ("list",))},
+}
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s\"'`]+")
 _VARIABLE = re.compile(r"\$\(([A-Z_][A-Z0-9_]*)\)")
 
@@ -179,7 +186,7 @@ def test_no_manifest_disables_the_api_key() -> None:
             assert "BIOPARSER_AUTH_DISABLED" not in configmap.get("data", {}), configmap["metadata"]
 
 
-def test_only_alloy_mounts_the_kubernetes_api_token() -> None:
+def test_only_the_api_readers_mount_the_kubernetes_api_token() -> None:
     for name, pod in _pods().items():
         if name in API_READERS:
             assert pod.get("automountServiceAccountToken") is True, name
@@ -188,25 +195,27 @@ def test_only_alloy_mounts_the_kubernetes_api_token() -> None:
             assert pod.get("automountServiceAccountToken") is False, name
 
 
-def test_alloy_can_only_read_the_pods_of_its_namespace_and_their_logs() -> None:
+def test_each_api_reader_can_only_read_the_pods_of_its_namespace() -> None:
     assert _objects("ClusterRole") == []
     assert _objects("ClusterRoleBinding") == []
-    [role] = _objects("Role")
-    rules = {
-        (tuple(rule["apiGroups"]), tuple(rule["resources"]), tuple(sorted(rule["verbs"])))
-        for rule in role["rules"]
-    }
-    assert rules == {
-        (("",), ("pods",), ("get", "list", "watch")),
-        (("",), ("pods/log",), ("get",)),
-    }
-    [binding] = _objects("RoleBinding")
-    assert binding["roleRef"] == {
-        "apiGroup": "rbac.authorization.k8s.io",
-        "kind": "Role",
-        "name": role["metadata"]["name"],
-    }
-    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "alloy"}]
+    roles = {role["metadata"]["name"]: role for role in _objects("Role")}
+    bindings = _objects("RoleBinding")
+    assert len(bindings) == len(roles) == len(API_READERS)
+    readers = set()
+    for binding in bindings:
+        [subject] = binding["subjects"]
+        assert subject.keys() == {"kind", "name"}, subject
+        assert subject["kind"] == "ServiceAccount", subject
+        readers.add(subject["name"])
+        role_ref = binding["roleRef"]
+        assert role_ref["apiGroup"] == "rbac.authorization.k8s.io", role_ref
+        assert role_ref["kind"] == "Role", role_ref
+        rules = {
+            (tuple(rule["apiGroups"]), tuple(rule["resources"]), tuple(sorted(rule["verbs"])))
+            for rule in roles[role_ref["name"]]["rules"]
+        }
+        assert rules == API_RULES[subject["name"]], subject["name"]
+    assert readers == API_READERS
 
 
 def test_no_volume_is_mounted_at_run_secrets() -> None:

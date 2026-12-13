@@ -28,8 +28,8 @@ KUBE_API_PEERS = (
 )
 # Workloads allowed public HTTPS (443) egress (excluding private/cluster ranges).
 HTTPS_EGRESS_WORKLOADS = {"grafana", "vllm-server"}
-# Workloads allowed Kubernetes API egress (Alloy reads pod logs).
-KUBE_API_EGRESS_WORKLOADS = {"alloy"}
+# Workloads allowed Kubernetes API egress (Alloy reads pod logs; container-status lists pods).
+KUBE_API_EGRESS_WORKLOADS = {"alloy", "container-status"}
 # Workloads with zero outbound egress allowed (not even DNS).
 NO_EGRESS_WORKLOADS = {"mineru", "postgres", "redis", "loki"}
 # The OpenShift router. Without a podSelector key: OVN-Kubernetes then also matches a router on
@@ -151,6 +151,8 @@ def _egress_problems(
 ) -> list[str]:
     found: list[str] = []
     egress_edges: set[tuple[str, str, int]] = set()
+    kube_api_sources: set[str] = set()
+    https_sources: set[str] = set()
     for policy in policies:
         name, spec = policy["metadata"]["name"], policy["spec"]
         if not name.startswith("allow-egress-"):
@@ -183,6 +185,8 @@ def _egress_problems(
                         found.append(
                             f"{name}: only {sorted(KUBE_API_EGRESS_WORKLOADS)} may reach kube-apiserver"
                         )
+                    else:
+                        kube_api_sources |= sources
                     continue
                 if "ipBlock" in peer:
                     if sources <= KUBE_API_EGRESS_WORKLOADS:
@@ -201,6 +205,8 @@ def _egress_problems(
                             for p in ports
                         ):
                             found.append(f"{name}: kube-apiserver egress may only use TCP 443/6443")
+                        else:
+                            kube_api_sources |= sources
                         continue
                     if not sources <= HTTPS_EGRESS_WORKLOADS:
                         found.append(
@@ -212,6 +218,8 @@ def _egress_problems(
                         found.append(f"{name}: ipBlock egress may only allow TCP 443")
                     elif not peer["ipBlock"].get("except"):
                         found.append(f"{name}: ipBlock egress must exclude private ranges")
+                    else:
+                        https_sources |= sources
                     continue
                 labels = peer.get("podSelector", {}).get("matchLabels", {})
                 if (
@@ -252,6 +260,12 @@ def _egress_problems(
         missing = sorted(expected_edges - egress_edges)
         extra = sorted(egress_edges - expected_edges)
         found.append(f"egress edges mismatch CONNECTIONS: missing={missing}, extra={extra}")
+    missing_kube_api = sorted(KUBE_API_EGRESS_WORKLOADS - kube_api_sources)
+    if missing_kube_api:
+        found.append(f"missing kube-apiserver egress policy for {missing_kube_api}")
+    missing_https = sorted(HTTPS_EGRESS_WORKLOADS - https_sources)
+    if missing_https:
+        found.append(f"missing HTTPS egress policy for {missing_https}")
     return found
 
 
@@ -434,6 +448,10 @@ MUTATIONS: dict[str, tuple[Callable[[list[Object]], None], str]] = {
     "a policy for a pod without a Service": (
         _open_grafana,
         "is open, but it is not in CONNECTIONS",
+    ),
+    "a missing container-status egress policy": (
+        lambda o: o.remove(_policy(o, "allow-egress-container-status")),
+        "missing kube-apiserver egress policy for ['container-status']",
     ),
     "a quoted port": (
         lambda o: _first_rule(o, "allow-redis")["ports"][0].update({"port": "6379"}),

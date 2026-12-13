@@ -1,0 +1,34 @@
+# container-status lists the pods of its namespace and reads nothing else: no get, no watch,
+# no logs and no Secrets. An admin of the project applies this file, with alloy-rbac.yaml:
+#   ./manifests/okd-apply.sh apply --only rbac
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: container-status
+  labels:
+    app: container-status
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: container-status-list-pods
+  labels:
+    app: container-status
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: container-status-list-pods
+  labels:
+    app: container-status
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: container-status-list-pods
+subjects:
+  - kind: ServiceAccount
+    name: container-status
