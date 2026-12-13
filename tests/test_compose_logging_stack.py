@@ -1,9 +1,10 @@
 """The logging overlay in real containers: docker-api, container-status, Alloy, Loki, Grafana.
 
 The test builds the docker-api and container-status images and starts them with Loki,
-Alloy and Grafana. It checks that docker-api gives container-status only the call in its
-label, that Grafana loads every dashboard and the Logs Drilldown settings, and that Loki
-runs every dashboard query.
+Alloy, Grafana and Redis. It checks that docker-api gives container-status only the calls
+in its label, that a Redis restart gets to Loki as container-status lines, that the
+Overview panels show it, that Grafana loads every dashboard and the Logs Drilldown
+settings, and that Loki runs every dashboard query.
 
 The test needs the Docker daemon and some minutes. It uses its own project, image names,
 port and secrets, and removes them at the end. Opt in:
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 import yaml
-from grafana_dashboards import ROOT, dashboards, queries
+from grafana_dashboards import ROOT, dashboards, queries, query
 from scripts.generate_secrets import make_secrets
 
 pytestmark = [
@@ -37,11 +38,13 @@ pytestmark = [
 
 FILES = ("docker-compose.yml", "docker-compose.cpu.yml", "docker-compose.logging.yml")
 BUILT = ("docker-api", "container-status")
-STARTED = ("loki", "docker-api", "container-status", "alloy", "grafana")
+STARTED = ("redis", "loki", "docker-api", "container-status", "alloy", "grafana")
+# container-status reads the events every 5 s and all containers every 60 s.
+LOG_WAIT_S = 150.0
 DRILLDOWN = ROOT / "docker" / "grafana" / "provisioning" / "plugins" / "logs-drilldown.yaml"
 
-# The HTTP status docker-api gives container-status for each call. Its label allows only
-# the container list. /version and inspect are in the default list, for Alloy.
+# The HTTP status docker-api gives container-status for each call. Its label allows the
+# container list and the events. /version and inspect are in the default list, for Alloy.
 PROBE = """
 import http.client, json
 for path in ("/containers/json", "/events?since=0&until=1", "/version",
@@ -106,8 +109,14 @@ class LoggingStack:
         assert status == 200, body
         return json.loads(body)["data"]
 
+    def services_now(self) -> dict[str, str]:
+        """The Services now panel of the Overview: service -> state code."""
+        now = query("bioparser-overview.json", "Services now")
+        data = self.loki_data("/loki/api/v1/query", query=now.filled())
+        return {item["metric"]["service"]: item["value"][1] for item in data["result"]}
 
-def wait_for(what: str, ready: Callable[[], bool], seconds: float) -> None:
+
+def wait_for(what: str, ready: Callable[[], bool], seconds: float = LOG_WAIT_S) -> None:
     deadline = time.monotonic() + seconds
     while not ready():
         if time.monotonic() > deadline:
@@ -137,10 +146,43 @@ def test_docker_api_gives_container_status_only_the_calls_in_its_label(
     statuses = dict(json.loads(line) for line in probe.stdout.splitlines())
     assert statuses == {
         "/containers/json": 200,
-        "/events?since=0&until=1": 403,
+        "/events?since=0&until=1": 200,
         "/version": 403,
         f"/containers/{'0' * 64}/json": 403,
     }
+
+
+def test_a_restart_shows_in_loki_and_on_the_overview(stack: LoggingStack) -> None:
+    stack.compose("restart", "redis")
+
+    def redis_events() -> list[tuple[str, str | None]]:
+        data = stack.loki_data(
+            "/loki/api/v1/query_range",
+            query='{service_name="container-status"} |= `"kind":"event"` |= `"service":"redis"`',
+            since="15m",
+            limit="200",
+        )
+        lines = [json.loads(value[1]) for stream in data["result"] for value in stream["values"]]
+        return [(line["action"], line.get("status")) for line in lines]
+
+    # Docker stops redis with SIGTERM: an exit after a stop signal is "stopped".
+    wait_for(
+        "the restart in Loki",
+        lambda: {("die", "stopped"), ("start", None)} <= set(redis_events()),
+    )
+    # The snapshot after the start can say "starting": the next one says "up".
+    wait_for("every service up", lambda: set(STARTED) <= _up(stack.services_now()))
+
+    timeline = query("bioparser-overview.json", "Service state over time")
+    data = stack.loki_data(
+        "/loki/api/v1/query_range", query=timeline.filled(), since="15m", step="60"
+    )
+    redis = next(item for item in data["result"] if item["metric"]["service"] == "redis")
+    assert "2" in {value for _time, value in redis["values"]}  # stopped during the restart
+
+
+def _up(states: dict[str, str]) -> set[str]:
+    return {service for service, code in states.items() if code == "0"}
 
 
 def test_grafana_loads_every_dashboard(stack: LoggingStack) -> None:

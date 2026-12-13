@@ -15,7 +15,7 @@ Compose runs eight services:
 
 - `alloy` reads the output of every container in this Compose project through `docker-api` and sends it to Loki.  
 - `docker-api` is the only container with the Docker socket. It passes on the few read-only Docker API calls that Alloy and `container-status` need and refuses everything else. It is built from source: `docker/socket-proxy.Dockerfile`.  
-- `container-status` logs the state and the health check result of each container in this Compose project. The uptime panels in Grafana read these lines. It is built from `docker/container-status.Dockerfile`.  
+- `container-status` logs the state and the health check result of each container in this Compose project, and each start, exit and out of memory kill. The uptime panels in Grafana read these lines. It is built from `docker/container-status.Dockerfile`.  
 - `loki` stores the logs on the `loki-data` volume for `LOKI_RETENTION_PERIOD` (default 7 days). Only Alloy and Grafana can reach it.  
 - `grafana` shows them on host port `GRAFANA_PORT` (default 3000), user `admin`. It loads only the Loki plugins; to add another data source, remove its plugin from `GF_PLUGINS_DISABLE_PLUGINS` in `docker-compose.logging.yml`. It logs only its own warnings and errors (`GF_LOG_LEVEL`).
 
@@ -144,9 +144,9 @@ Port 8080 still serves the UI that was built into the API image. That copy does 
 
 ## Logs
 
-Open `http://localhost:3000` and log in as `admin`. The home page is the **BioParser overview** dashboard: the state and uptime of each service, and errors per service. One more dashboard shows all log lines (**BioParser logs**). Their files are in `docker/grafana/provisioning/dashboards/`. Grafana picks up changes to these files within 30 seconds; changes made in the Grafana UI cannot be saved. [logs-quick-guide.md](logs-quick-guide.md) explains each dashboard.
+Open `http://localhost:3000` and log in as `admin`. The home page is the **BioParser overview** dashboard: the state and uptime of each service, container starts, crashes, out of memory kills, failed health checks, and errors per service. One more dashboard shows all log lines (**BioParser logs**). Their files are in `docker/grafana/provisioning/dashboards/`. Grafana picks up changes to these files within 30 seconds; changes made in the Grafana UI cannot be saved. [logs-quick-guide.md](logs-quick-guide.md) explains each dashboard.
 
-All panels come from log lines. No service publishes metrics. The state and uptime panels read the lines of `container-status`. Every 60 seconds it writes one JSON line for each container.
+All panels come from log lines. No service publishes metrics. The state and uptime panels read the lines of `container-status`. Every 5 seconds it reads the Docker events, and every 60 seconds the list of containers. It writes one JSON line for each container and for each event.
 
 **Drilldown → Logs** lists the services and their log volume. It lists only the services that wrote lines in its time range, so it opens on the last 7 days, the time Loki keeps logs: some services write lines almost only when they start. `docker/grafana/provisioning/plugins/logs-drilldown.yaml` sets this range. Grafana must install the plugin before it reads this file, so `GF_PLUGINS_PREINSTALL_SYNC` names it. **Explore** takes LogQL queries, for example:
 
@@ -160,7 +160,7 @@ Lines are stored exactly as the services wrote them. BioParser's own code writes
 
 `docker compose logs` still works: Docker keeps its own copy. Alloy looks for new containers every 15 seconds. A container that exits sooner, such as `migrate` on a fast start, can have no lines in Loki; read them with `docker compose logs migrate`. `container-status` still logs its exit code.
 
-The Docker socket gives full control of Docker, and so of the host. Only `docker-api` mounts it, and it accepts requests only on the internal network `docker-api`. From `alloy` it accepts only the calls that list containers, inspect them and read their logs. `container-status` gets a shorter list from its `socket-proxy.allow.get` label: the container list. To read these labels, `docker-api` finds its own container by name: `-proxycontainername=^${COMPOSE_PROJECT_NAME}-docker-api-1$`. Docker reads this name as a regular expression, and `^` and `$` stop a match with the container of another project. Alloy and `container-status` run as their own users with no capabilities. Loki has no login, so Loki and Alloy are only on the internal network `logs`, which the app containers are not on. To turn central logs off, remove `docker-compose.logging.yml` from `COMPOSE_FILE` and run `docker compose up -d --remove-orphans`.
+The Docker socket gives full control of Docker, and so of the host. Only `docker-api` mounts it, and it accepts requests only on the internal network `docker-api`. From `alloy` it accepts only the calls that list containers, inspect them and read their logs. `container-status` gets a shorter list from its `socket-proxy.allow.get` label: the container list and the events. To read these labels, `docker-api` finds its own container by name: `-proxycontainername=^${COMPOSE_PROJECT_NAME}-docker-api-1$`. Docker reads this name as a regular expression, and `^` and `$` stop a match with the container of another project. Alloy and `container-status` run as their own users with no capabilities. Loki has no login, so Loki and Alloy are only on the internal network `logs`, which the app containers are not on. To turn central logs off, remove `docker-compose.logging.yml` from `COMPOSE_FILE` and run `docker compose up -d --remove-orphans`.
 
 ## HTTPS and Traefik
 
