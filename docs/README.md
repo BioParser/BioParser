@@ -29,3 +29,9 @@ Start with the [root README](../README.md) to get the stack running. These guide
 |----------|----------|
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Branching, reviews, definition of done, local setup, checks |
 | [../scripts/README.md](../scripts/README.md) | Host helper scripts |
+
+## Later work
+
+| Document | Contents |
+|----------|----------|
+| [further-development.md](further-development.md) | Open gaps and later work after the current handover |

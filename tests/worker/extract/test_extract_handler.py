@@ -830,7 +830,7 @@ def test_registered_extractor_stores_the_resolved_version() -> None:
 
     version = EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME]
     assert seen == [DEFAULT_EXTRACTOR_NAME]
-    assert version == "7"
+    assert version == "8"
     assert jobs.state is not None
     assert jobs.state.status == "done"
     assert jobs.state.extract_result_ref == extract_result_path(

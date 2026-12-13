@@ -367,7 +367,14 @@ def test_ground_records_handles_categorical_commas_trait_fallback_and_context_fa
     assert num_row.measurementValue_min == "14.2"
     assert num_row.measurementValue_max == "16.8"
     assert num_row.dispersion == "0.65"
-    assert num_row.verbatimTraitUnit == "mm"
+    assert isinstance(observations[0].verbatimTraitUnit, Citation)
+    assert observations[0].verbatimTraitUnit.text == "millimetres"
+    assert observations[0].traitUnit is not None
+    assert observations[0].traitUnit.value == "mm"
+    assert observations[0].traitUnit.passage.text == "millimetres"
+    assert num_row.verbatimTraitUnit == "millimetres"
+    assert num_row.traitUnit == "mm"
+    assert "not_verified:traitUnit" in num_row.warnings
     assert num_row.statisticalMethod == "SD"
     assert num_row.sex == "female"
     assert num_row.lifeStage == "adult"

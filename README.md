@@ -83,6 +83,7 @@ Everything else is internal to the Compose network. Published ports bind to `127
 | Understand the data formats | [docs/parser-artifact.md](docs/parser-artifact.md), [docs/extraction-artifact.md](docs/extraction-artifact.md), [docs/ets-adapter.md](docs/ets-adapter.md), [docs/annotation.md](docs/annotation.md) |
 | Work on the PDF parser or the extractor | [docs/parser.md](docs/parser.md), [docs/extractor.md](docs/extractor.md) |
 | Contribute code | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| See what is still open | [docs/further-development.md](docs/further-development.md) |
 
 The full index is in [docs/README.md](docs/README.md).
 

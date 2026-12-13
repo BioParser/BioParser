@@ -15,7 +15,7 @@ BioParser outputs the [Ecological Trait-data Standard (ETS)](https://ecologicalt
 These need external sources that are not chosen yet:
 
 - **Taxonomy lookup** for `scientificName` and `taxonID`. Until it exists, `taxonID` is empty and every stored name warns `not_verified:scientificName`.
-- **Trait list** for `traitID`, `traitValue` and `traitUnit`. ETS does not define one. Until it exists, those three stay empty. A stored `traitName` is copied and warns `not_verified:traitName` until a list verifies it. The artifact's `traitCode` and optional `traitValue` and `traitUnit` readings are what a list will use.
+- **Trait list** for `traitID` and `traitValue`. ETS does not define one. Until it exists, those two stay empty. A stored `traitName` is copied and warns `not_verified:traitName`. A stored `traitUnit` is copied and warns `not_verified:traitUnit`. The artifact's `traitCode` and optional `traitValue` and `traitUnit` readings are what a list will use.
 
 ## Deviations from ETS
 
@@ -52,6 +52,8 @@ Artifact fields use their own camelCase names. Only these differ from ETS:
 **Taxon rank.** `taxonRank` is inferred in lowercase from `scientificName`, or from `verbatimScientificName` when that is absent. Two words give `species`, three give `subspecies`, and one word gives a rank from its suffix (`-oidea`, `-idae`, `-inae`, `-ini`, `-ina`) or `genus`. Names with `sp.`, `spp.`, `cf.`, `aff.` or parentheses leave it empty. An inferred rank warns `not_verified:taxonRank`. The rule is in the adapter's `assess` code.
 
 **Taxon names.** `verbatimScientificName` stays the printed span, such as `M. musculus`. A stored `scientificName` is the model's reading of the accepted name, such as `Mus musculus`. A printed kingdom, phylum, class, order, family or genus is copied.
+
+**Trait unit.** `verbatimTraitUnit` is the printed unit. `traitUnit` is copied when the artifact stored a normalized reading, such as `mm` for a printed `millimetres`, and the row warns `not_verified:traitUnit`. It stays empty when the printed token is already that reading. `traitValue` stays empty until a trait list standardizes the measurement.
 
 **Other columns.** `references` is copied from `observation.references` and stays `null` when the paper produced the measurement itself. `occurrenceID` is the printed token or a value read from a wider phrase.
 

@@ -963,8 +963,9 @@ export interface components {
          *     An interpretation may be stored when its printed citation is absent.
          *     A consumer checks that citation when it needs the printed token.
          *     ``scientificName`` is the model's reading of the accepted name.
-         *     ``traitValue`` and ``traitUnit`` stay empty until a trait list
-         *     standardizes them.
+         *     ``traitUnit`` is the model's unit when the paper printed a different token,
+         *     such as ``mm`` for ``millimetres``. ``traitValue`` stays empty until a
+         *     trait list standardizes it.
          *
          *     The artifact does not enforce a closed set of values. An interpretation's
          *     ``value`` is any non-empty string, including ``traitCode``. An extractor may
@@ -982,8 +983,7 @@ export interface components {
             traitValue?: components["schemas"]["Interpretation"] | null;
             verbatimTraitValue?: components["schemas"]["Citation"] | null;
             traitUnit?: components["schemas"]["Interpretation"] | null;
-            /** Verbatimtraitunit */
-            verbatimTraitUnit?: (components["schemas"]["Citation"] | components["schemas"]["Interpretation"]) | null;
+            verbatimTraitUnit?: components["schemas"]["Citation"] | null;
             /** Kingdom */
             kingdom?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Phylum */

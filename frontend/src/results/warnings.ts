@@ -79,6 +79,7 @@ const INFORMATIONAL: ReadonlySet<string> = new Set([
   "not_verified:scientificName",
   "not_verified:taxonRank",
   "not_verified:traitName",
+  "not_verified:traitUnit",
 ]);
 
 export function isHandEdited(code: string): boolean {
@@ -127,6 +128,8 @@ const COMBINED: Record<string, string> = {
     "The taxon rank is inferred from the printed scientific name. No taxonomy lookup has confirmed it.",
   "not_verified:traitName":
     "The trait name is derived from the article text. No trait list lookup has confirmed it.",
+  "not_verified:traitUnit":
+    "The trait unit is a normalized reading of the printed unit. No trait list lookup has confirmed it.",
   "not_in_vocabulary:basisOfRecord":
     "The basis of record is not one of the accepted values. The column is left empty.",
   "not_in_vocabulary:aggregateMeasure":
