@@ -16,7 +16,7 @@ Use [okd-apply.sh](okd-apply.sh) from the repository root for the course cluster
 - `validate` runs local manifest checks without contacting the cluster.
 - `list` prints which manifest files would be used (whole set by default, or one `--only` phase).
 - `diff` runs `oc diff` on the same paths as `apply`. A non-zero exit code means the cluster differs.
-- `apply` runs `oc apply` on those paths. The `logging` phase also makes four ConfigMaps from repository files: see [Logs](#logs-loki-alloy-and-grafana). It does not create or rotate secrets. See `okd-apply.sh --help` for `--only` phases. A run that includes [api-route.yaml](api/api-route.yaml) aborts unless `spec.host` matches `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh).
+- `apply` runs `oc apply` on those paths. The `logging` and `traefik` phases also make ConfigMaps from repository files: see [Logs](#logs-loki-alloy-and-grafana) and [HTTPS entry](#https-entry-traefik). It does not create or rotate secrets. See `okd-apply.sh --help` for `--only` phases. A run that includes [api-route.yaml](api/api-route.yaml) aborts unless `spec.host` matches `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh).
 
 ```sh
 ./manifests/okd-apply.sh apply --only config
@@ -198,7 +198,7 @@ oc exec deployment/postgres -- ls -lL /etc/bioparser/secrets
 oc exec deployment/vllm-server -- ls -lL /etc/bioparser/secrets
 ```
 
-Through the Route, `/ready` must give 200. `/api/documents` must give 401 without the key and 200 with the key. The key goes into a header file in the directory of the cluster files, not into a command line. On a cluster with a self-signed certificate, give `curl` the certificate with `--cacert`:
+Through the Route, `/ready` must give 200 without a key. `/api/documents` must give 401 without the API key and 200 with the key. `curl` reads the key from a header file in the directory of the cluster files, not from a command line. On a cluster with a self-signed certificate, give `curl` the certificate with `--cacert`:
 
 ```sh
 OKD_SECRETS_DIR="$HOME/bioparser-okd-secrets"
@@ -249,6 +249,27 @@ Then go to http://localhost:3000. To see that Loki gets the lines of each servic
 ```sh
 oc exec deployment/grafana -- curl -s http://loki:3100/loki/api/v1/label/service_name/values
 ```
+
+## HTTPS entry: Traefik
+
+The Route `bioparser-route` sends the requests to [Traefik](traefik/), as `docker-compose.traefik.yml` does in Compose. Traefik limits the requests of each client address, then sends them to Service `bioparser`. In Compose, Traefik also asks for a Basic Auth login. On OKD it does not: the API key is the only login. The API refuses each request without the key, except to its public paths (`PUBLIC_PATHS` in `src/bioparser/api/auth.py`): `/health`, `/ready`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json`, `/ui` and each path under `/ui/`. These paths are open to each client that can reach the Route. The rate limit also limits the keys that a client can try. The router ends TLS and replaces `X-Forwarded-For` with the address of the client (annotation `haproxy.router.openshift.io/set-forwarded-headers: replace`). Traefik reads the client address from that header, because each connection comes from the router. Traefik accepts the header only from private addresses (`trustedIPs` in [traefik/traefik.yml](traefik/traefik.yml)). Traefik deletes each request header with a character other than a letter, a digit or a dash in its name, for example `X_Api_Key` (`aliasHeadersStrategy`). Some servers read such a name as the name with dashes. Traefik also answers 400 to a path with an encoded `/`, `\`, `;`, `%`, `?`, `#` or null character, for example `%2F` (`encodedCharacters`). Uvicorn decodes them, and then Traefik and the API read a different path.
+
+A full `apply` starts Traefik and waits until it is ready, then it changes the Route: before that, the router answers 503. `apply --only route` stops when Traefik has no ready pod. To do the two steps one at a time:
+
+```sh
+./manifests/okd-apply.sh apply --only traefik --wait
+./manifests/okd-apply.sh apply --only route
+```
+
+The phase makes the ConfigMap `traefik-config` from [traefik/traefik.yml](traefik/traefik.yml) and [traefik/bioparser.yml](traefik/bioparser.yml). Traefik reads them only at start. After a change, run `oc rollout restart deployment/traefik`.
+
+To test the API without Traefik, connect to its Service through the Kubernetes API. No Route goes to Service `bioparser`, because Traefik does not limit the requests of a Route there:
+
+```sh
+oc port-forward service/bioparser 8080:8080
+```
+
+Then go to http://localhost:8080/ready.
 
 ## Other variables that need to be manually set/changed
 If the public API hostname changes, edit `spec.host` in [api-route.yaml](api/api-route.yaml) and `EXPECTED_ROUTE_HOST` in [okd-apply.sh](okd-apply.sh) together. Until both match, `apply` and `diff` that include the Route will fail the host check.

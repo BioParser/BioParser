@@ -168,6 +168,17 @@ def _environment(container: dict[str, Any], config: dict[str, str]) -> dict[str,
     return values
 
 
+def test_no_manifest_disables_the_api_key() -> None:
+    # Traefik on OKD has no login: the API key is the only login of the API.
+    assert _config()["BIOPARSER_AUTH_DISABLED"] == "false"
+    for key, _, container in _containers():
+        names = {var["name"] for var in container.get("env", [])}
+        assert "BIOPARSER_AUTH_DISABLED" not in names, key
+    for configmap in _objects("ConfigMap"):
+        if configmap["metadata"]["name"] != "bioparser-config":
+            assert "BIOPARSER_AUTH_DISABLED" not in configmap.get("data", {}), configmap["metadata"]
+
+
 def test_only_alloy_mounts_the_kubernetes_api_token() -> None:
     for name, pod in _pods().items():
         if name in API_READERS:

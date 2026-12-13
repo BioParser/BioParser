@@ -1,5 +1,6 @@
 """manifests/okd-apply.sh phase lists and local validate."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,24 @@ pytestmark = pytest.mark.skipif(
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "manifests" / "okd-apply.sh"
+# A fake oc for apply: it logs each call and answers the reads of okd-apply.sh.
+OC_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$OC_LOG"
+# Read a piped manifest to the end, as oc does: else its writer stops with SIGPIPE.
+if [[ " $* " == *" -f - "* ]]; then cat >/dev/null; fi
+case "$*" in
+  "whoami --show-server") echo "https://api.example.test:6443" ;;
+  *"get secret bioparser-secret"*go-template*) echo yes ;;
+  *"get deployment vllm-server"*) [[ -n "${VLLM_EXISTS-}" ]] || exit 1; echo "{}" ;;
+  "apply -n"*)
+    [[ -z "${APPLY_FAILS-}" ]] || exit 1
+    [[ "$*" != *vllm-cpu-patch-configmap.yaml* ]] || echo "configmap/vllm-cpu-patch configured" ;;
+  *"rollout status"*deployment/vllm-server*) [[ -z "${VLLM_ROLLOUT_FAILS-}" ]] || exit 1 ;;
+  *"get deployment traefik"*) echo "${TRAEFIK_READY-1}" ;;
+  *"get route bioparser-route"*) echo "${ROUTE_TARGET-traefik}" ;;
+  "create configmap"*) printf 'apiVersion: v1\\nkind: ConfigMap\\n' ;;
+esac
+"""
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -84,3 +103,66 @@ def test_the_alloy_rbac_is_only_in_its_own_phase() -> None:
     rbac = _run("list", "--only", "rbac")
     assert rbac.returncode == 0, rbac.stderr + rbac.stdout
     assert [line.rsplit("/", 1)[-1] for line in rbac.stdout.splitlines()] == ["alloy-rbac.yaml"]
+
+
+def _apply_with_fake_oc(
+    tmp_path: Path, *args: str, **env: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run apply with the fake oc first in PATH. Return the result and the oc calls."""
+    if shutil.which("bash") is None:
+        pytest.skip("bash not available")
+    stub = tmp_path / "oc"
+    stub.write_text(OC_STUB, encoding="utf-8")
+    stub.chmod(0o755)
+    log = tmp_path / "oc.log"
+    log.write_text("", encoding="utf-8")
+    path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "apply", "-n", "test", *args],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": path, "OC_LOG": str(log), **env},
+    )
+    return proc, log.read_text(encoding="utf-8").splitlines()
+
+
+def _index(calls: list[str], *words: str) -> int:
+    return next(i for i, call in enumerate(calls) if all(word in call for word in words))
+
+
+def test_the_route_changes_after_traefik_is_ready(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    traefik = _index(calls, "apply -n test", "traefik-deployment.yaml")
+    wait = _index(calls, "rollout status -n test deployment/traefik")
+    route = _index(calls, "apply -n test", "api-route.yaml")
+    assert traefik < wait < route
+    assert "traefik-deployment.yaml" not in calls[route]
+
+
+def test_the_route_alone_needs_a_ready_traefik(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "route", TRAEFIK_READY="")
+    assert proc.returncode != 0
+    assert "deployment/traefik has no ready pod" in proc.stderr
+    assert not [call for call in calls if call.startswith("apply") and "api-route.yaml" in call]
+    proc, calls = _apply_with_fake_oc(tmp_path, "--only", "route")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert [call for call in calls if call.startswith("apply") and "api-route.yaml" in call]
+
+
+def test_a_slow_vllm_restart_does_not_stop_the_route(tmp_path: Path) -> None:
+    # The patch ConfigMap of vLLM changed, and the restart of vLLM times out.
+    proc, calls = _apply_with_fake_oc(tmp_path, "--wait", VLLM_EXISTS="1", VLLM_ROLLOUT_FAILS="1")
+    assert proc.returncode != 0
+    route = _index(calls, "apply -n test", "api-route.yaml")
+    restart = _index(calls, "rollout restart -n test deployment/vllm-server")
+    assert route < restart
+
+
+def test_a_failed_manifest_stops_the_route_with_a_message(tmp_path: Path) -> None:
+    proc, calls = _apply_with_fake_oc(tmp_path, APPLY_FAILS="1")
+    assert proc.returncode != 0
+    assert "the Route was not applied, because an earlier manifest failed" in proc.stderr
+    assert not [call for call in calls if call.startswith("apply -n") and "api-route.yaml" in call]
