@@ -37,9 +37,9 @@ Artifact fields use their own camelCase names. Only these differ from ETS:
 
 ## How values are derived
 
-**Copied as printed.** Names, trait values, units, ranges, dispersion and `statisticalMethod` keep the paper's spelling, so `0.20` stays `0.20`. The range and dispersion numbers are read with `verbatimTraitUnit`. A paper that prints only a range leaves `verbatimTraitValue` empty.
+**Copied as printed.** Names, verbatim trait values, units, and `statisticalMethod` keep the paper's spelling, so `0.20` stays `0.20`. The range and dispersion numbers are read with `verbatimTraitUnit`. A paper that prints only a range leaves `verbatimTraitValue` empty.
 
-**Citation or interpretation.** A field that accepts both uses the interpretation's value when there is one and the printed citation otherwise. A correction's narrow citation is kept for tracing and UI highlighting but not used for the column. Numeric and date columns are parsed from the text. Text that does not parse stays as printed and warns.
+**Citation or interpretation.** A field that accepts both uses the interpretation's value when there is one and the printed citation otherwise. A correction's narrow citation is kept for tracing and UI highlighting but not used for the column. Numeric and date columns are parsed from the text. On decimal columns, a unicode minus becomes `-`, and an unambiguous decimal comma such as `15,5` becomes `15.5`. The verbatim value stays as printed. Text that does not parse stays as printed and warns.
 
 **Controlled values.**
 
@@ -49,7 +49,7 @@ Artifact fields use their own camelCase names. Only these differ from ETS:
 
 **Dates.** `eventDate` and `measurementDeterminedDate` are written as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, keeping the reported precision. A numeric day and month are converted only when one number is greater than 12. Otherwise the text stays and warns `ambiguous_date`. A parsed `eventDate` fills missing `year`, `month` and `day` up to its precision. A conflicting existing value warns `date_mismatch`.
 
-**Taxon rank.** `taxonRank` is inferred in lowercase from `scientificName`, or from `verbatimScientificName` when that is absent. Two words give `species`, three give `subspecies`, and one word gives a rank from its suffix (`-oidea`, `-idae`, `-inae`, `-ini`, `-ina`) or `genus`. Names with `sp.`, `spp.`, `cf.`, `aff.` or parentheses leave it empty. An inferred rank warns `not_verified:taxonRank`. The rule is in the adapter's `assess` code.
+**Taxon rank.** `taxonRank` is inferred in lowercase from `scientificName`, or from `verbatimScientificName` when that is absent. Parentheses are removed first, and qualifiers (`cf.`, `aff.`, `nr.`, `?`) are skipped. `sp. nov.` is `species`. A numbered placeholder such as `sp. 1` is `species`. A bare `sp.` or `spp.` is `genus`, or `species` when another epithet follows. Otherwise one word uses a suffix (`-oidea`, `-idae`, `-inae`, `-ini`) or `genus`. `-ina` is not a suffix, because genera such as Blarina end that way. Two epithets give `species` and three give `subspecies`. The count stops at an author word (`&`, `and`, `et`, `ex`), a capital, or a digit. An inferred rank warns `not_verified:taxonRank`. The rule is in the adapter's `assess` code.
 
 **Taxon names.** `verbatimScientificName` stays the printed span, such as `M. musculus`. A stored `scientificName` is the model's reading of the accepted name, such as `Mus musculus`. A printed kingdom, phylum, class, order, family or genus is copied.
 

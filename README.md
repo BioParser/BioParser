@@ -24,7 +24,7 @@ cp .env.example .env
 python3 scripts/generate_secrets.py
 ```
 
-The default model, `bioparser/bioparser-qwen3.5-4b-b4v6`, may need access approval on Hugging Face. Request access on the model page, then put a read token in `secrets/hf_token`. For a quick trial without access, set `VLLM_MODEL=Qwen/Qwen3.5-4B` in `.env` instead. Other options are in [Models](docs/docker-compose.md#models).
+The default model, `bioparser/bioparser-qwen3.5-4b-b4v6`, may need access approval on Hugging Face. Request access on the model page, then put a read token in `secrets/hf_token`. For a quick trial without access, set `VLLM_MODEL=Qwen/Qwen3.5-4B` in `.env` instead. Other options are in [Models](docs/docker-compose.md#models). Training and evaluation of the fine-tuned models are in the [fine-tuning repository](https://github.com/BioParser/fine-tuning).
 
 To run on CPU, set this in `.env`:
 
