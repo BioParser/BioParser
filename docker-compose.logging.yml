@@ -1,11 +1,12 @@
 # logs: Alloy reads every container's output. Loki stores; Grafana visualizes them.
+# container-status logs the state of each container, for the uptime panels.
 # Turned on by the COMPOSE_FILE line in .env. Grafana: http://localhost:3000 (GRAFANA_PORT)
 
 networks:
   logs:
     internal: true
-  # Only alloy and docker-api. docker-api is the one container that holds the
-  # Docker socket.
+  # Only alloy, container-status and docker-api. docker-api is the one container
+  # that holds the Docker socket.
   docker-api:
     internal: true
 
@@ -31,6 +32,13 @@ services:
       # (TTY check) and logs
       - -allowHEAD=(/v1\.[0-9]+)?/_ping
       - -allowGET=(/v1\.[0-9]+)?/(_ping|version|networks|containers/json|containers/[0-9a-f]{64}/(json|logs))
+      # Per-container allow lists: a container on the docker-api network with
+      # socket-proxy.allow.* labels gets only the calls in its labels, not the
+      # rules above (container-status). docker-api finds its own container by
+      # this name, and from it the networks where it looks for the labels. Docker
+      # reads the name as a regular expression: ^ and $ stop a match with the
+      # container of another project, such as dev-bioparser. $$ is a $ for Compose.
+      - -proxycontainername=^${COMPOSE_PROJECT_NAME}-docker-api-1$$
       # Exit when the socket breaks (e.g. after a Docker upgrade); restart reconnects.
       - -watchdoginterval=60
       - -stoponwatchdog
@@ -41,6 +49,35 @@ services:
     read_only: true
     mem_limit: 64m
     memswap_limit: 64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  # Logs the state and health check result of each container in this project:
+  # one JSON line per container every minute, and one line per start, exit,
+  # out of memory kill or health change. The Overview dashboard reads them.
+  container-status:
+    build:
+      context: docker
+      dockerfile: container-status.Dockerfile
+    image: bioparser-container-status
+    environment:
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+    labels:
+      # docker-api allows this container only these read calls: the list of
+      # containers and the container events. No inspect, no logs.
+      socket-proxy.allow.get: '(/v1\.[0-9]+)?/(containers/json|events)'
+    depends_on:
+      docker-api:
+        condition: service_started
+    networks: [docker-api]
+    restart: unless-stopped
+    read_only: true
+    # The heartbeat file of the health check
+    tmpfs:
+      - /tmp:size=1m
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: "0.25"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 
@@ -114,8 +151,10 @@ services:
       # The bundled Loki data source stays at the image's version.
       GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
       # Logs Drilldown is not in the image: Grafana downloads it from grafana.com
-      # bump it together with the Grafana image.
-      GF_PLUGINS_PREINSTALL: grafana-lokiexplore-app@3.0.0
+      # bump it together with the Grafana image. _SYNC installs it before the start:
+      # provisioning/plugins sets its default time range, and Grafana does not start
+      # when that plugin is missing. The grafana-data volume keeps the download.
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-lokiexplore-app@3.0.0
       # This migration needs the disabled prometheus plugin and logs two errors
       # at every start. There are no Prometheus data sources to migrate.
       GF_FEATURE_TOGGLES_prometheusTypeMigration: "false"
@@ -126,11 +165,12 @@ services:
       GF_LOG_LEVEL: warn
       GF_LOG_FILTERS: middleware.gzip:error
       # The page you land on after login
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/bioparser-logs.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/bioparser-overview.json
     secrets: [grafana_admin_password]
     volumes:
       - ./docker/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./docker/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./docker/grafana/provisioning/plugins:/etc/grafana/provisioning/plugins:ro
       - grafana-data:/var/lib/grafana
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"

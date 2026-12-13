@@ -44,8 +44,10 @@ spec:
               value: "false"
             - name: GF_PLUGINS_PREINSTALL_AUTO_UPDATE
               value: "false"
-            # Grafana downloads this plugin from grafana.com at its first start.
-            - name: GF_PLUGINS_PREINSTALL
+            # Grafana downloads this plugin from grafana.com before starting:
+            # provisioning/plugins sets its default time range, and Grafana does not
+            # start when that plugin is missing. The grafana-plugins PVC keeps it.
+            - name: GF_PLUGINS_PREINSTALL_SYNC
               value: grafana-lokiexplore-app@3.0.0
             - name: GF_FEATURE_TOGGLES_prometheusTypeMigration
               value: "false"
@@ -59,7 +61,7 @@ spec:
             - name: GF_LOG_MODE
               value: console
             - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
-              value: /etc/grafana/provisioning/dashboards/bioparser-logs.json
+              value: /etc/grafana/provisioning/dashboards/bioparser-overview.json
           ports:
             - name: http
               containerPort: 3000
@@ -116,6 +118,9 @@ spec:
             - name: dashboards
               mountPath: /etc/grafana/provisioning/dashboards
               readOnly: true
+            - name: plugin-provisioning
+              mountPath: /etc/grafana/provisioning/plugins
+              readOnly: true
             # Not /run/secrets: CRI-O on OKD mounts the subscription files of the node at
             # that path, and it drops a pod volume there.
             - name: secrets
@@ -141,6 +146,9 @@ spec:
         - name: dashboards
           configMap:
             name: grafana-dashboards
+        - name: plugin-provisioning
+          configMap:
+            name: grafana-plugins-config
         # Only the key of this pod. Mode 0440: the container user of OKD is in the group.
         - name: secrets
           secret:

@@ -227,14 +227,14 @@ Before the first apply:
   ./manifests/okd-apply.sh apply --only rbac
   ```
 - Add the key `GRAFANA_ADMIN_PASSWORD` to `bioparser-secret` (see [Make the Secret](#make-the-secret)).
-- Grafana downloads the plugin Logs Drilldown from grafana.com at its first start. Without access to the internet, Grafana starts without the plugin. The PVC `grafana-plugins` keeps the plugin.
+- Grafana downloads the plugin Logs Drilldown from grafana.com before its first start (`GF_PLUGINS_PREINSTALL_SYNC`, needed by `docker/grafana/provisioning/plugins/`). The PVC `grafana-plugins` keeps the plugin across restarts.
 - The phase makes three PVCs: `loki-data` (5 GiB), `alloy-data` (1 GiB) and `grafana-plugins` (256 MiB).
 
 ```sh
 ./manifests/okd-apply.sh apply --only logging --wait
 ```
 
-The phase makes the ConfigMaps `loki-config` (from `docker/loki/loki.yaml`), `alloy-config` (from [logging/config.alloy](logging/config.alloy)), `grafana-datasources` and `grafana-dashboards` (from `docker/grafana/provisioning/`) and applies them server-side. For a new dashboard, add its JSON file to that folder. No manifest changes: Grafana shows the dashboard approximately 2 minutes after the apply. Loki, Alloy and the data source read their config only at start. After a change, restart the Deployment, for example `oc rollout restart deployment/alloy`.
+The phase makes the ConfigMaps `loki-config` (from `docker/loki/loki.yaml`), `alloy-config` (from [logging/config.alloy](logging/config.alloy)), `grafana-datasources`, `grafana-dashboards` and `grafana-plugins-config` (from `docker/grafana/provisioning/`) and applies them server-side. For a new dashboard, add its JSON file to that folder. No manifest changes: Grafana shows the dashboard approximately 2 minutes after the apply. Loki, Alloy, the data source and the plugin settings read their config only at start. After a change, restart the Deployment, for example `oc rollout restart deployment/alloy`.
 
 Grafana keeps its SQLite database in an `emptyDir`, not on a PVC. SQLite on NFS, for example on the storage class `cs-nfs` of the course cluster, stops Grafana with `disk I/O error`. The ConfigMaps and the Secret give each new pod the data sources, the dashboards and the admin password. Kubernetes deletes the `emptyDir` with the pod, and with it the changes in the Grafana UI, for example a user or a dashboard that you save in the UI. Add a dashboard as a JSON file in `docker/grafana/provisioning/dashboards/`. To change the admin password, change the Secret, then run `oc rollout restart deployment/grafana`.
 

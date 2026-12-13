@@ -15,11 +15,26 @@
       }
     ]
   },
-  "description": "Logs of every container in this Compose project. Source: docker/grafana/provisioning/dashboards/bioparser-logs.json",
+  "description": "Logs of every container in this Compose project, with a filter by service and by text. Source: docker/grafana/provisioning/dashboards/bioparser-logs.json",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
-  "links": [],
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [
+        "bioparser"
+      ],
+      "targetBlank": false,
+      "title": "BioParser dashboards",
+      "tooltip": "",
+      "type": "dashboards",
+      "url": ""
+    }
+  ],
   "panels": [
     {
       "datasource": {
@@ -49,7 +64,7 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
+        "w": 8,
         "x": 0,
         "y": 0
       },
@@ -78,7 +93,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=~\"$service\"} [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"$service\"} |= `$search` [$__range]))",
           "queryType": "instant",
           "refId": "A"
         }
@@ -118,8 +133,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
+        "w": 8,
+        "x": 8,
         "y": 0
       },
       "id": 2,
@@ -147,7 +162,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=~\"$service\"} | detected_level=~\"error|critical|fatal\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"$service\"} |= `$search` | detected_level=~\"error|critical|fatal\" [$__range]))",
           "queryType": "instant",
           "refId": "A"
         }
@@ -187,8 +202,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
+        "w": 8,
+        "x": 16,
         "y": 0
       },
       "id": 3,
@@ -216,169 +231,13 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=~\"$service\"} | detected_level=\"warn\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"$service\"} |= `$search` | detected_level=\"warn\" [$__range]))",
           "queryType": "instant",
           "refId": "A"
         }
       ],
       "title": "Warnings",
       "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
-      "description": "API requests that ended with an HTTP 5xx status (uvicorn access log of the bioparser service).",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "decimals": 0,
-          "noValue": "0",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 0
-      },
-      "id": 4,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "textMode": "auto",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=\"bioparser\"} | json | __error__=\"\" | logger=\"uvicorn.access\" | status_code >= 500 [$__range]))",
-          "queryType": "instant",
-          "refId": "A"
-        }
-      ],
-      "title": "API 5xx responses",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
-      "description": "Docker's health checks per service and time step (1 minute or more), from the services' own access logs: the API is checked every 30 s, MinerU and vLLM every 10 s. Passing: at least one check passed. Failing: checks were logged but none passed, for example after vLLM's engine died. Empty: no check was logged, so the service was down or not answering, or its lines did not reach Loki. A service without any logged check in the time range has no row; the parser worker and Redis never log one.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "fixedColor": "green",
-            "mode": "fixed"
-          },
-          "custom": {
-            "fillOpacity": 80,
-            "lineWidth": 0
-          },
-          "mappings": [
-            {
-              "options": {
-                "0": {
-                  "color": "red",
-                  "index": 1,
-                  "text": "failing"
-                },
-                "1": {
-                  "color": "green",
-                  "index": 0,
-                  "text": "passing"
-                }
-              },
-              "type": "value"
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 6,
-        "w": 24,
-        "x": 0,
-        "y": 4
-      },
-      "id": 11,
-      "interval": "1m",
-      "options": {
-        "alignValue": "left",
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "mergeValues": true,
-        "rowHeight": 0.8,
-        "showValue": "never",
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "editorMode": "code",
-          "expr": "(sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `\"path\": \"/health\"` | json | __error__=\"\" | logger=\"uvicorn.access\" | status_code < 300 [$__auto])) > bool 0) or (0 * sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `\"path\": \"/health\"` | json | __error__=\"\" | logger=\"uvicorn.access\" [$__auto])))",
-          "legendFormat": "{{service_name}}",
-          "queryType": "range",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "editorMode": "code",
-          "expr": "(sum by (service_name) (count_over_time({service_name=~\"$service\"} |~ `\"GET (/v1)?/health HTTP/[0-9.]+\" 2[0-9]{2}` [$__auto])) > bool 0) or (0 * sum by (service_name) (count_over_time({service_name=~\"$service\"} |~ `\"GET (/v1)?/health HTTP/[0-9.]+\" [0-9]{3}` [$__auto])))",
-          "legendFormat": "{{service_name}}",
-          "queryType": "range",
-          "refId": "B"
-        }
-      ],
-      "title": "Health checks",
-      "type": "state-timeline"
     },
     {
       "datasource": {
@@ -408,9 +267,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
-        "y": 10
+        "y": 4
       },
       "id": 5,
       "interval": "1m",
@@ -433,7 +292,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} [$__auto]))",
+          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `$search` [$__auto]))",
           "legendFormat": "{{service_name}}",
           "queryType": "range",
           "refId": "A"
@@ -470,9 +329,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 10
+        "w": 8,
+        "x": 8,
+        "y": 4
       },
       "id": 6,
       "interval": "1m",
@@ -495,75 +354,13 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} | detected_level=~\"error|critical|fatal\" [$__auto]))",
+          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `$search` | detected_level=~\"error|critical|fatal\" [$__auto]))",
           "legendFormat": "{{service_name}}",
           "queryType": "range",
           "refId": "A"
         }
       ],
       "title": "Errors per service",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "loki",
-        "uid": "loki"
-      },
-      "description": "API requests per HTTP status code (uvicorn access log of the bioparser service), without Docker's health checks on /health.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "bars",
-            "fillOpacity": 70,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "stacking": {
-              "group": "A",
-              "mode": "normal"
-            }
-          },
-          "decimals": 0,
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 18
-      },
-      "id": 7,
-      "interval": "1m",
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "loki",
-            "uid": "loki"
-          },
-          "editorMode": "code",
-          "expr": "sum by (status_code) (count_over_time({service_name=\"bioparser\"} | json | __error__=\"\" | logger=\"uvicorn.access\" | path != \"/health\" [$__auto]))",
-          "legendFormat": "{{status_code}}",
-          "queryType": "range",
-          "refId": "A"
-        }
-      ],
-      "title": "API requests by status code",
       "type": "timeseries"
     },
     {
@@ -685,9 +482,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 18
+        "w": 8,
+        "x": 16,
+        "y": 4
       },
       "id": 8,
       "interval": "1m",
@@ -710,7 +507,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (detected_level) (count_over_time({service_name=~\"$service\"} [$__auto]))",
+          "expr": "sum by (detected_level) (count_over_time({service_name=~\"$service\"} |= `$search` [$__auto]))",
           "legendFormat": "{{detected_level}}",
           "queryType": "range",
           "refId": "A"
@@ -729,7 +526,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 12
       },
       "id": 9,
       "options": {
@@ -751,7 +548,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "{service_name=~\"$service\"} | detected_level=~\"warn|error|critical|fatal\"",
+          "expr": "{service_name=~\"$service\"} |= `$search` | detected_level=~\"warn|error|critical|fatal\"",
           "maxLines": 200,
           "queryType": "range",
           "refId": "A"
@@ -767,10 +564,10 @@
       },
       "description": "All lines from the selected services, newest first.",
       "gridPos": {
-        "h": 12,
+        "h": 14,
         "w": 24,
         "x": 0,
-        "y": 36
+        "y": 22
       },
       "id": 10,
       "options": {
@@ -792,7 +589,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "{service_name=~\"$service\"}",
+          "expr": "{service_name=~\"$service\"} |= `$search`",
           "maxLines": 500,
           "queryType": "range",
           "refId": "A"
@@ -836,6 +633,24 @@
         "regex": "",
         "sort": 1,
         "type": "query"
+      },
+      {
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "Shows only the lines that contain this text, for example a job id or a document checksum. Leave it empty for all lines.",
+        "label": "Line contains",
+        "name": "search",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "query": "",
+        "type": "textbox"
       }
     ]
   },

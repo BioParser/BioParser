@@ -215,6 +215,7 @@ generated_configmaps() {
       printf '%s\t%s\n' \
         loki-config "$ROOT/docker/loki/loki.yaml" \
         alloy-config "$MANIFESTS/logging/config.alloy" \
+        grafana-plugins-config "$ROOT/docker/grafana/provisioning/plugins" \
         grafana-datasources "$ROOT/docker/grafana/provisioning/datasources" \
         grafana-dashboards "$ROOT/docker/grafana/provisioning/dashboards"
       ;;
