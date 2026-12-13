@@ -219,15 +219,17 @@ class CanonicalEtsRow(BaseModel):
 
     @model_validator(mode="after")
     def _trait_fields_are_one_standardization(self) -> Self:
-        """A trait list fills the name, the identifier, and the value together.
+        """A trait list fills the identifier, name, and value together.
 
-        A unit belongs to that value, and the value is then a number. A level has
-        a value and no unit.
+        An article-derived ``traitName`` may stand alone (with ``not_verified:traitName``)
+        when no trait list standardization is present. Whenever ``traitID`` or ``traitValue``
+        is set, all three of ``traitID``, ``traitName``, and ``traitValue`` are filled together.
+        A unit belongs to that value, and the value is then a positive decimal.
         """
-        named = (self.traitID, self.traitName, self.traitValue)
-        filled = [field is not None for field in named]
-        if any(filled) and not all(filled):
-            raise ValueError("traitID, traitName, and traitValue are filled together")
+        if self.traitID is not None or self.traitValue is not None:
+            named = (self.traitID, self.traitName, self.traitValue)
+            if not all(field is not None for field in named):
+                raise ValueError("traitID, traitName, and traitValue are filled together")
         value = self.traitValue
         if self.traitUnit is not None and (value is None or canonical_decimal(value) != value):
             raise ValueError("traitValue is not a positive decimal in the trait unit")

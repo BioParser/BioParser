@@ -974,13 +974,16 @@ export interface components {
          */
         Observation: {
             traitCode?: components["schemas"]["Interpretation"] | null;
-            verbatimTraitName: components["schemas"]["Citation"];
+            traitName?: components["schemas"]["Interpretation"] | null;
+            /** Verbatimtraitname */
+            verbatimTraitName: components["schemas"]["Citation"] | components["schemas"]["Interpretation"];
             scientificName?: components["schemas"]["Interpretation"] | null;
             verbatimScientificName?: components["schemas"]["Citation"] | null;
             traitValue?: components["schemas"]["Interpretation"] | null;
             verbatimTraitValue?: components["schemas"]["Citation"] | null;
             traitUnit?: components["schemas"]["Interpretation"] | null;
-            verbatimTraitUnit?: components["schemas"]["Citation"] | null;
+            /** Verbatimtraitunit */
+            verbatimTraitUnit?: (components["schemas"]["Citation"] | components["schemas"]["Interpretation"]) | null;
             /** Kingdom */
             kingdom?: (components["schemas"]["Citation"] | components["schemas"]["Correction"]) | null;
             /** Phylum */

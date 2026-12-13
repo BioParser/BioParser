@@ -171,6 +171,7 @@ def test_a_measurement_may_omit_the_printed_name() -> None:
     )
 
     assert observation.verbatimScientificName is None
+    assert isinstance(observation.verbatimTraitName, Citation)
     assert observation.verbatimTraitName.text == "body mass"
     assert artifact.observations[0].verbatimScientificName is None
 

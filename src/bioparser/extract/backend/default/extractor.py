@@ -13,13 +13,14 @@ from bioparser.extract.backend.default.blocks import (
 )
 from bioparser.extract.backend.default.config import DefaultExtractorConfig
 from bioparser.extract.backend.default.grounding import ground_records
+from bioparser.extract.backend.default.linker import index_artifact
 from bioparser.extract.backend.default.prompt import (
     RECORDS_START,
     SYSTEM_PROMPT,
     parse_model_text,
     stop_loop,
 )
-from bioparser.extract.backend.default.voting import consensus_records
+from bioparser.extract.backend.default.voting import consensus_records, prepare_stream_records
 from bioparser.extract.errors import ExtractionFailedError, ExtractorProcessError
 from bioparser.extract.models import ExtractionArtifact
 from bioparser.extractor_names import DEFAULT_EXTRACTOR_NAME, EXTRACTOR_VERSIONS
@@ -168,11 +169,13 @@ async def extract_records(
             "streams": n_streams,
         },
     )
+    prepared_streams = [prepare_stream_records(stream) for stream in streams]
     if cfg.samples == 0:
-        return streams[0]
+        return prepared_streams[0]
+    article_full_text = index_artifact(artifact).full_text or cleaned_text
     return consensus_records(
-        streams,
-        cleaned_text,
+        prepared_streams,
+        article_full_text,
         min_votes=cfg.min_votes,
         context_vote=True,
     )

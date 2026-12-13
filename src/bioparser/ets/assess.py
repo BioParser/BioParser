@@ -22,10 +22,16 @@ from bioparser.ets.notices import (
     OutOfRange,
     TextField,
 )
-from bioparser.ets.numbers import parse_decimal, parse_integer, parse_signed_decimal
+from bioparser.ets.numbers import (
+    normalize_decimal_text,
+    parse_decimal,
+    parse_integer,
+    parse_signed_decimal,
+)
 from bioparser.ets.vocab import BasisOfRecord, match_aggregate, match_basis, match_sex
 from bioparser.extract.models import (
     CitationOrCorrection,
+    CitationOrCorrectionOrInterpretation,
     CitationOrInterpretation,
     Correction,
     Interpretation,
@@ -73,6 +79,7 @@ class Assessment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     warnings: tuple[Notice, ...]
+    trait_name: str | None
     scientific_name: str | None
     taxon_rank: str | None
     trait_value: str | None
@@ -104,6 +111,11 @@ def assess(observation: Observation) -> Assessment:
 
     # Free-text columns. A correction contributes its interpretation. A citation contributes its text.
     cited = {ets_name: _cited(getattr(observation, name)) for name, ets_name in _CITED.items()}
+
+    # Article-derived trait name stands alone with not_verified:traitName until a trait list verifies it.
+    trait_name = stored_text(observation.traitName) if observation.traitName is not None else None
+    if trait_name is not None:
+        warnings.append(NotVerified(field="traitName"))
 
     # The model's name is the column until a taxonomy hit replaces it. A hit fills taxonID.
     # There is no lookup yet, so a stored name stays and warns not_verified.
@@ -197,6 +209,7 @@ def assess(observation: Observation) -> Assessment:
 
     return Assessment(
         warnings=tuple(warnings),
+        trait_name=trait_name,
         scientific_name=scientific_name,
         taxon_rank=taxon_rank,
         trait_value=trait_value,
@@ -223,45 +236,57 @@ def assess(observation: Observation) -> Assessment:
     )
 
 
+_PARENTHESES = re.compile(r"\([^)]*\)")
+_QUALIFIERS = frozenset({"cf.", "cf", "aff.", "aff", "nr.", "nr", "?"})
+_NEW_SPECIES = re.compile(r"\b(?:sp\.?\s*nov|n\.\s*sp|sp\.?\s*n)\b\.?", re.IGNORECASE)
+_SP_PLACEHOLDER = re.compile(r"^spp?\.?$", re.IGNORECASE)
+_SP_NUMBERED = re.compile(r"^spp?\.?\d+[a-z]?$", re.IGNORECASE)
+# -ina is intentionally excluded: real mammal genera end in -ina (Blarina, Murina).
+_RANK_SUFFIXES = (
+    ("oidea", "superfamily"),
+    ("idae", "family"),
+    ("inae", "subfamily"),
+    ("ini", "tribe"),
+)
+
+
 def _infer_taxon_rank(name: str | None) -> str | None:
-    if name is None:
+    if name is None or not name.strip():
         return None
-
-    normalized = name.strip().lower()
-    words = normalized.split()
-    word_count = len(words)
-    if any(word in {"sp.", "spp.", "cf.", "aff."} for word in words):
-        return None
-
-    if "(" in normalized or ")" in normalized:
-        return None
-    if word_count >= 2 and words[-1].endswith("."):
-        return None
-    if word_count == 1:
-        if normalized.endswith("oidea"):
-            return "superfamily"
-        if normalized.endswith("idae"):
-            return "family"
-        if normalized.endswith("inae"):
-            return "subfamily"
-        if normalized.endswith("ini"):
-            return "tribe"
-        if normalized.endswith("ina"):
-            return "subtribe"
-        return "genus"
-
-    if word_count == 2:
+    if _NEW_SPECIES.search(name):
         return "species"
-    if word_count == 3:
-        return "subspecies"
-    return None
+    words = [w for w in _PARENTHESES.sub(" ", name).split() if w.lower() not in _QUALIFIERS]
+    if not words:
+        return None
+    if len(words) >= 2 and _SP_NUMBERED.match(words[1]):
+        return "species"
+    if len(words) >= 2 and _SP_PLACEHOLDER.match(words[1]):
+        return "species" if len(words) > 2 else "genus"
+    epithets = [words[0]]
+    for word in words[1:]:
+        if (
+            word[:1].isupper()
+            or any(ch.isdigit() for ch in word)
+            or word in {"&", "and", "et", "ex"}
+        ):
+            break
+        epithets.append(word)
+    if len(epithets) == 1:
+        lowered = epithets[0].lower()
+        for suffix, rank in _RANK_SUFFIXES:
+            if lowered.endswith(suffix):
+                return rank
+        return "genus"
+    return {2: "species", 3: "subspecies"}.get(len(epithets))
 
 
-def _cited(value: CitationOrCorrection | None) -> str | None:
+def _cited(value: CitationOrCorrectionOrInterpretation | None) -> str | None:
     if value is None:
         return None
     if isinstance(value, Correction):
         return value.interpretation.value
+    if isinstance(value, Interpretation):
+        return value.value
     return value.text
 
 
@@ -328,7 +353,7 @@ def _parse_dispersion(value: CitationOrInterpretation | None, warnings: list[Not
         return text
     if parsed < 0:
         warnings.append(OutOfRange(field="dispersion"))
-    return text
+    return normalize_decimal_text(text)
 
 
 def _parse_bound(
@@ -341,7 +366,8 @@ def _parse_bound(
     text = stored_text(value)
     if parse_signed_decimal(text) is None:
         warnings.append(NotNumeric(field=field))
-    return text
+        return text
+    return normalize_decimal_text(text)
 
 
 def _parse_decimal(
@@ -357,7 +383,8 @@ def _parse_decimal(
     parsed = parse_signed_decimal(text) if signed else parse_decimal(text)
     if parsed is None:
         warnings.append(NotNumeric(field=field))
-    return text
+        return text
+    return normalize_decimal_text(text)
 
 
 def _parse_integer(

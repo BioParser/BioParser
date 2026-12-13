@@ -657,7 +657,8 @@ def test_cited_source_sets_row_references_while_original_study_stays_empty() -> 
         ("Muridae", "family"),
         ("Murinae", "subfamily"),
         ("Murini", "tribe"),
-        ("Murina", "subtribe"),
+        ("Murina", "genus"),
+        ("Blarina", "genus"),
         ("Mus", "genus"),
         ("Mus musculus", "species"),
         ("M. musculus", "species"),
@@ -669,12 +670,15 @@ def test_cited_source_sets_row_references_while_original_study_stays_empty() -> 
         ("Sicista betulina", "species"),
         ("MURIDAE", "family"),
         ("Muridae ", "family"),
-        ("Mus sp.", None),
-        ("Mus spp.", None),
-        ("Myotis cf. myotis", None),
-        ("Myotis aff. myotis", None),
-        ("Microtus (Terricola) subterraneus", None),
-        ("Mus musculus L.", None),
+        ("Mus sp.", "genus"),
+        ("Mus spp.", "genus"),
+        ("Soriculus sp. 3", "species"),
+        ("Oligoryzomys sp1", "species"),
+        ("Rhinolophus sp. nov.", "species"),
+        ("Myotis cf. myotis", "species"),
+        ("Myotis aff. myotis", "species"),
+        ("Microtus (Terricola) subterraneus", "species"),
+        ("Mus musculus L.", "species"),
     ],
 )
 def test_taxon_rank_is_inferred_from_the_printed_name(name: str, expected_rank: str | None) -> None:
@@ -852,3 +856,41 @@ def test_taxon_rank_uses_scientific_name_when_verbatim_name_is_absent_or_open() 
     assert row.scientificName == "Myotis ater"
     assert row.taxonRank == "species"
     assert row.warnings == "not_verified:scientificName | not_verified:taxonRank"
+
+
+def test_standalone_article_derived_trait_name_warns_not_verified() -> None:
+    observation = _observation(
+        traitName=_read("forearm length", "FA", start=10),
+        verbatimTraitName=_cited("FA", start=10),
+    )
+    row = to_canonical_ets_rows(_artifact(observation))[0]
+    assert row.traitName == "forearm length"
+    assert row.traitID is None
+    assert row.traitValue is None
+    assert "not_verified:traitName" in row.warnings
+
+    # Setting traitID without traitValue still violates thesaurus standardization.
+    with pytest.raises(ValidationError, match="traitID, traitName, and traitValue"):
+        _row(traitID="T1", traitName="forearm length", traitValue=None)
+
+
+def test_decimal_commas_on_standardized_numeric_columns_normalize_without_warning() -> None:
+    observation = _observation(
+        verbatimTraitValue=_cited("15,5", start=20),
+        measurementValueMin=_cited("16,2", start=30),
+        measurementValueMax=_cited("14,8", start=40),
+        dispersion=_cited("0,65", start=50),
+    )
+    row = to_canonical_ets_rows(_artifact(observation))[0]
+    assert row.verbatimTraitValue == "15,5"
+    assert row.measurementValue_min == "16.2"
+    assert row.measurementValue_max == "14.8"
+    assert row.dispersion == "0.65"
+    assert "not_numeric" not in row.warnings
+    assert "bounds_reversed:measurementValue_min,measurementValue_max" in row.warnings
+    from bioparser.ets.numbers import normalize_decimal_text
+
+    assert normalize_decimal_text("foo, bar") == "foo, bar"
+    assert normalize_decimal_text("1,234") == "1,234"
+    assert normalize_decimal_text("0,125") == "0.125"
+    assert normalize_decimal_text("−15,5") == "-15.5"

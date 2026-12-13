@@ -1,7 +1,7 @@
 from bioparser.ets.adapter import to_ets_dataset
 from bioparser.extract.backend.default.grounding import ground_records
 from bioparser.extract.citations import reject_mismatched_ranges
-from bioparser.extract.models import ExtractionArtifact
+from bioparser.extract.models import Citation, ExtractionArtifact, Interpretation, stored_text
 from bioparser.parser.models import (
     PARSER_ARTIFACT_SCHEMA_VERSION,
     BlockKind,
@@ -264,7 +264,159 @@ def test_ground_records_cites_continuation_headers_and_rejects_unbounded_substri
     assert cont_obs.verbatimScientificName.evidence[0].block_id == "t0"
     assert cont_obs.scientificName is not None
     assert cont_obs.scientificName.value == "Myotis cf. ater"
+    assert isinstance(cont_obs.verbatimTraitName, Citation)
     assert cont_obs.verbatimTraitName.text == "Forearm length"
     # "g" must not match unboundedly inside "original".
     assert cont_obs.verbatimTraitUnit is None
+    assert isinstance(first_obs.verbatimTraitName, Citation)
     assert first_obs.verbatimTraitName.text == "W"
+
+
+def test_ground_records_handles_categorical_commas_trait_fallback_and_context_fallbacks() -> None:
+    paper = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="d" * 64,
+        parser=ParserInfo(name="mineru", version="9", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="p0",
+                        order=0,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.BODY,
+                        content=TextContent(
+                            text=(
+                                "All measured Eptesicus furinalis specimens were adult females. "
+                                "Skull measurements are in millimetres (mean ± standard deviation), "
+                                "following Birney et al. (1974). FA = forearm length."
+                            )
+                        ),
+                    ),
+                    ContentBlock(
+                        block_id="c0",
+                        order=1,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.CAPTION,
+                        content=TextContent(
+                            text="Table 1. Measurements of adult females of Eptesicus furinalis."
+                        ),
+                    ),
+                    ContentBlock(
+                        block_id="t0",
+                        order=2,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Taxon"),
+                                TableCell(row=0, column=1, text="g"),
+                                TableCell(row=0, column=2, text="Diet"),
+                                TableCell(row=1, column=0, text="Eptesicus furinalis"),
+                                TableCell(row=1, column=1, text="15,5 ± 0,65 (14,2–16,8)"),
+                                TableCell(row=1, column=2, text="Insectivorous"),
+                            ]
+                        ),
+                    ),
+                ],
+            )
+        ],
+    )
+    records = [
+        {
+            "verbatimScientificName": "Eptesicus furinalis",
+            "verbatimTraitName": "Ungrounded body weight",
+            "verbatimTraitValue": "15.5",
+            "measurementValue_min": "14.2",
+            "measurementValue_max": "16.8",
+            "dispersion": "0.65",
+            "statisticalMethod": "SD",
+            "verbatimTraitUnit": "mm",
+            "sex": "Female",
+            "lifeStage": "Adult",
+            "verbatimLocality": "Hallucinated Forest",
+            "associatedReferences": "Birney et al., 1974",
+        },
+        {
+            "verbatimScientificName": "Eptesicus furinalis",
+            "verbatimTraitName": "Diet",
+            "verbatimTraitValue": "Insectivorous",
+        },
+    ]
+    observations = ground_records(paper, records)
+    assert len(observations) == 2
+    reject_mismatched_ranges(observations, paper)
+
+    rows = to_ets_dataset(
+        ExtractionArtifact(extractor="default", extractor_version="7", observations=observations),
+        bibliographic_citation="doc-2",
+    ).rows
+    num_row, cat_row = rows
+    # Ungrounded trait keeps Interpretation rather than dropping row or falling back to unit header "g".
+    assert isinstance(observations[0].verbatimTraitName, Interpretation)
+    assert stored_text(observations[0].verbatimTraitName) == "Ungrounded body weight"
+    assert num_row.scientificName == "Eptesicus furinalis"
+    assert num_row.verbatimTraitValue == "15,5"
+    assert num_row.measurementValue_min == "14.2"
+    assert num_row.measurementValue_max == "16.8"
+    assert num_row.dispersion == "0.65"
+    assert num_row.verbatimTraitUnit == "mm"
+    assert num_row.statisticalMethod == "SD"
+    assert num_row.sex == "female"
+    assert num_row.lifeStage == "adult"
+    assert num_row.references == "Birney et al. (1974)"
+    assert num_row.verbatimLocality is None
+    assert "not_numeric" not in num_row.warnings
+
+    # Categorical record is linked and grounded.
+    assert cat_row.verbatimTraitName == "Diet"
+    assert cat_row.verbatimTraitValue == "Insectivorous"
+    assert cat_row.scientificName == "Eptesicus furinalis"
+
+
+def test_cite_text_preserves_exact_offsets_after_unicode_casefold_expansion() -> None:
+    paper = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="e" * 64,
+        parser=ParserInfo(name="mineru", version="9", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="p0",
+                        order=0,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.BODY,
+                        content=TextContent(
+                            text=(
+                                "Collected along Großstraße near BERLIN: "
+                                "Myotis myotis forearm length 61.5 mm."
+                            )
+                        ),
+                    ),
+                ],
+            )
+        ],
+    )
+    observations = ground_records(
+        paper,
+        [
+            {
+                "verbatimScientificName": "Myotis myotis",
+                "verbatimTraitName": "forearm length",
+                "verbatimTraitValue": "61.5",
+                "verbatimTraitUnit": "mm",
+                "verbatimLocality": "berlin",
+            }
+        ],
+    )
+    assert len(observations) == 1
+    reject_mismatched_ranges(observations, paper)
+    assert isinstance(observations[0].verbatimLocality, Citation)
+    assert observations[0].verbatimLocality.text == "BERLIN"

@@ -73,6 +73,9 @@ class Correction(BaseModel):
 
 CitationOrInterpretation = Annotated[Citation | Interpretation, Field(discriminator="kind")]
 CitationOrCorrection = Annotated[Citation | Correction, Field(discriminator="kind")]
+CitationOrCorrectionOrInterpretation = Annotated[
+    Citation | Correction | Interpretation, Field(discriminator="kind")
+]
 
 
 def stored_text(value: Citation | Interpretation) -> str:
@@ -115,7 +118,8 @@ class Observation(BaseModel):
     model_config = _CONFIG
 
     traitCode: Interpretation | None = None
-    verbatimTraitName: Citation
+    traitName: Interpretation | None = None
+    verbatimTraitName: CitationOrInterpretation
 
     scientificName: Interpretation | None = None
     verbatimScientificName: Citation | None = None
@@ -124,7 +128,7 @@ class Observation(BaseModel):
     verbatimTraitValue: Citation | None = None
 
     traitUnit: Interpretation | None = None
-    verbatimTraitUnit: Citation | None = None
+    verbatimTraitUnit: CitationOrInterpretation | None = None
 
     kingdom: CitationOrCorrection | None = None
     phylum: CitationOrCorrection | None = None

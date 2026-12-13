@@ -198,3 +198,84 @@ def test_postprocess_strips_footnote_marks_ignores_citation_headers_and_expands_
     assert refined[0].record["verbatimTraitName"] == "W"
     assert refined[1].record["verbatimTraitName"] == "1ph5MT"
     assert refined[1].record["scientificName"] == "Myotis nigra"
+
+
+def test_derive_scientific_names_second_pass_and_trait_names() -> None:
+    artifact = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="e" * 64,
+        parser=ParserInfo(name="mineru", version="9", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="t0",
+                        order=0,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Taxon"),
+                                TableCell(row=0, column=1, text="FA"),
+                                TableCell(row=0, column=2, text="SN"),
+                                TableCell(row=1, column=0, text="Ch. p. pygerythrus"),
+                                TableCell(row=1, column=1, text="40.1"),
+                                TableCell(row=1, column=2, text="12.0"),
+                                TableCell(row=2, column=0, text="Ch. p. hilgerti"),
+                                TableCell(row=2, column=1, text="41.2"),
+                                TableCell(row=2, column=2, text="13.0"),
+                            ]
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    grids = build_table_grids(artifact)
+    full_text = "Chlorocebus pygerythrus was studied. FA = forearm length."
+    items = [
+        LinkedItem(
+            record={
+                "verbatimScientificName": "Ch. p. pygerythrus",
+                "verbatimTraitName": "Forearm length",
+                "verbatimTraitValue": "40.1",
+            },
+            block_id="t0",
+            table_id="t0",
+            cells=((1, 1),),
+        ),
+        LinkedItem(
+            record={
+                "verbatimScientificName": "Ch. p. hilgerti",
+                "verbatimTraitName": "Body mass",
+                "verbatimTraitValue": "13.0",
+            },
+            block_id="t0",
+            table_id="t0",
+            cells=((2, 2),),
+        ),
+    ]
+    refined = refine_linked_items(items, grids, full_text)
+    assert refined[0].record["scientificName"] == "Chlorocebus pygerythrus pygerythrus"
+    assert refined[0].record["verbatimTraitName"] == "FA"
+    assert refined[0].record["traitName"] == "forearm length"
+    assert refined[1].record["scientificName"] == "Chlorocebus pygerythrus hilgerti"
+    # Step-3 guard refuses unrelated header "SN" for "Body mass".
+    assert refined[1].record["verbatimTraitName"] == "Body mass"
+    assert refined[1].record["traitName"] == "Body mass"
+
+
+def test_defined_trait_name_ignores_hyphenated_words_and_preserves_ordinals() -> None:
+    from bioparser.extract.backend.default.postprocess import (
+        defined_trait_name,
+        is_trait_abbreviation,
+    )
+
+    assert not is_trait_abbreviation("5th")
+    assert is_trait_abbreviation("5MT")
+    assert defined_trait_name("5th Metacarpal length (5MT)", "") == "5th Metacarpal length (5MT)"
+    assert defined_trait_name("E", "E-mail: author@example.com") == ""
+    assert defined_trait_name("E", "E - ear length; FA - forearm length.") == "ear length"

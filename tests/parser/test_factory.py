@@ -14,7 +14,7 @@ from bioparser.parser_names import (
 def test_mineru_is_the_registered_parser() -> None:
     assert isinstance(get_parser(MINERU_PARSER_NAME), MinerUParser)
     assert DEFAULT_PARSER_NAME == MINERU_PARSER_NAME == "mineru"
-    assert PARSER_VERSIONS["mineru"] == "8"
+    assert PARSER_VERSIONS["mineru"] == "9"
 
 
 @pytest.mark.parametrize("name", PARSER_BACKENDS)

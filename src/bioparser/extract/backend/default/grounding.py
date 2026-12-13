@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 
+from bioparser.ets.numbers import normalize_decimal_text
 from bioparser.extract.backend.default.linker import (
     ArtifactIndex,
     TextSource,
@@ -19,12 +20,8 @@ from bioparser.extract.backend.default.postprocess import (
 )
 from bioparser.extract.backend.default.table_grid import (
     LinkedItem,
-    cell_lines,
-    clean_label,
     first_value_row,
-    is_value_cell,
     name_pattern,
-    qualifies_values,
     value_cells,
 )
 from bioparser.extract.models import (
@@ -39,8 +36,26 @@ from bioparser.extract.models import (
 from bioparser.parser.models import ParserArtifact
 
 _NUMBER_TOKEN = re.compile(r"(?<!\d)[-−]?\d+(?:[.,]\d+)*")
-_CITATION_TEXT = re.compile(r"\b(?:1[89]|20)\d\d\b|\bet al\b")
-_WORD_LOWER = re.compile(r"[a-z0-9]+")
+_UNIT_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "mm": ("mm", "millimeters", "millimetres", "millimeter", "millimetre"),
+    "cm": ("cm", "centimeters", "centimetres", "centimeter", "centimetre"),
+    "m": ("m", "meters", "metres", "meter", "metre"),
+    "g": ("g", "grams", "gram", "gr", "gms"),
+    "kg": ("kg", "kilograms", "kilogram"),
+    "mg": ("mg", "milligrams", "milligram"),
+    "khz": ("khz", "kilohertz"),
+    "hz": ("hz", "hertz"),
+    "ms": ("ms", "milliseconds", "millisecond"),
+}
+_STAT_SYNONYMS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:standard deviations?|S\.D\.|SD)\b", re.IGNORECASE), "SD"),
+    (
+        re.compile(
+            r"\b(?:standard errors?(?: of the mean)?|S\.E\.M\.|S\.E\.|SEM|SE)\b", re.IGNORECASE
+        ),
+        "SE",
+    ),
+)
 _SEX_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:both sexes|sexes (?:combined|pooled))\b", re.IGNORECASE), ""),
     (re.compile(r"\bfemales?\b|♀♀?|(?<!\w)fem\.(?!\w)|(?<!\w)F(?!\w)", re.IGNORECASE), "female"),
@@ -81,10 +96,16 @@ def _cite_text(needle: str, sources: Sequence[TextSource]) -> Citation | None:
     for ignore_case in (False, True):
         q = needle.casefold() if ignore_case else needle
         for source in sources:
-            hay = source[1].casefold() if ignore_case else source[1]
+            raw = source[1]
+            hay = raw.casefold() if ignore_case else raw
+            if ignore_case and (len(hay) != len(raw) or len(q) != len(needle)):
+                for m in re.finditer(re.escape(needle), raw, re.IGNORECASE):
+                    if _bounded(raw, m.start(), m.end()):
+                        return _make_citation(source, m.start(), m.end())
+                continue
             pos = 0
             while (idx := hay.find(q, pos)) >= 0:
-                if _bounded(source[1], idx, idx + len(needle)):
+                if _bounded(raw, idx, idx + len(needle)):
                     return _make_citation(source, idx, idx + len(needle))
                 pos = idx + 1
     words = needle.split()
@@ -143,6 +164,81 @@ def _cite_or_interpret_number(
         return None
     cited = _cite_number(value, sources)
     return cited if cited is not None else Interpretation(value=value, passage=anchor)
+
+
+def _cite_or_interpret_decimal(
+    value: str, sources: Sequence[TextSource], anchor: Citation
+) -> CitationOrInterpretation | None:
+    """Cite a standardized decimal column (min, max, dispersion), normalizing decimal commas."""
+    value = value.strip()
+    if not value:
+        return None
+    cited = _cite_number(value, sources)
+    if cited is not None:
+        normalized = normalize_decimal_text(cited.text)
+        if normalized != cited.text:
+            return Interpretation(value=normalized, passage=cited)
+        return cited
+    return Interpretation(value=normalize_decimal_text(value), passage=anchor)
+
+
+def _cite_unit(value: str, sources: Sequence[TextSource]) -> CitationOrInterpretation | None:
+    """Cite a unit directly or via a printed synonym (e.g. 'mm' <-> 'millimetres')."""
+    value = value.strip()
+    if not value:
+        return None
+    if cited := _cite_text(value, sources):
+        return cited
+    for syn in _UNIT_SYNONYMS.get(value.casefold(), ()):
+        if syn != value.casefold() and (cited := _cite_text(syn, sources)):
+            return Interpretation(value=value, passage=cited)
+    return None
+
+
+def _cite_statistical_method(
+    value: str, sources: Sequence[TextSource]
+) -> CitationOrCorrection | None:
+    """Cite statisticalMethod directly or via a printed synonym ('SD' <-> 'standard deviation')."""
+    value = value.strip()
+    if not value:
+        return None
+    if cited := _cite_text(value, sources):
+        return cited
+    want_upper = value.upper()
+    for pat, canon in _STAT_SYNONYMS:
+        if want_upper == canon or pat.fullmatch(value):
+            for source in sources:
+                if m := pat.search(source[1]):
+                    cited = _make_citation(source, m.start(), m.end())
+                    return Correction(
+                        citation=cited,
+                        interpretation=Interpretation(value=value, passage=cited),
+                    )
+    return None
+
+
+def _cite_reference(value: str, sources: Sequence[TextSource]) -> CitationOrCorrection | None:
+    """Cite an external reference directly or with flexible punctuation ('et al., 2020' <-> 'et al. (2020)')."""
+    value = value.strip()
+    if not value:
+        return None
+    if cited := _cite_text(value, sources):
+        return cited
+    tokens = re.findall(r"[A-Za-z0-9]+", value)
+    if len(tokens) >= 2:
+        flex = re.compile(r"[^\w\n]{0,5}".join(re.escape(t) for t in tokens), re.IGNORECASE)
+        for source in sources:
+            if (m := flex.search(source[1])) and _bounded(source[1], m.start(), m.end()):
+                start, end = m.start(), m.end()
+                matched = source[1][start:end]
+                if (
+                    matched.count("(") > matched.count(")")
+                    and end < len(source[1])
+                    and source[1][end] == ")"
+                ):
+                    end += 1
+                return _make_citation(source, start, end)
+    return None
 
 
 def _cite_vocab(
@@ -226,6 +322,12 @@ def _cite_trait(
     doc: Sequence[TextSource],
     index: ArtifactIndex,
 ) -> Citation | None:
+    """Cite verbatimTraitName from local evidence, document text, or table sources.
+
+    Do not overwrite an ungrounded model trait name with an unrelated nearby table cell
+    (e.g. an author header or bare unit); `_to_observation` preserves it as an `Interpretation`
+    anchored to the grounded value passage instead.
+    """
     candidates = trait_name_parts(item.record.get("verbatimTraitName", ""))
     for cand in candidates:
         if cited := _cite_text(cand, local):
@@ -233,33 +335,9 @@ def _cite_trait(
     for cand in candidates:
         if cited := _cite_text(cand, doc):
             return cited
-    if item.table_id is not None and item.cells:
-        grid = index.grids[item.table_id]
-        taxon_words = set(
-            _WORD_LOWER.findall(item.record.get("verbatimScientificName", "").lower())
-        )
-
-        def _usable_trait_label(label: str) -> bool:
-            if not label or qualifies_values(label) or is_value_cell(label):
-                return False
-            if _CITATION_TEXT.search(label):
-                return False
-            return not (taxon_words and set(_WORD_LOWER.findall(label.lower())) & taxon_words)
-
-        for r, c in value_cells(item.record, grid, item.cells):
-            col_l, row_l = cell_lines(grid, r, c)
-            taxon_in_row = bool(
-                taxon_words
-                and any(set(_WORD_LOWER.findall(lbl.lower())) & taxon_words for lbl in row_l)
-            )
-            ordered = (*col_l, *row_l) if taxon_in_row else (*row_l, *col_l)
-            for lbl in ordered:
-                if _usable_trait_label(lbl) and (cited := _cite_text(lbl, local)):
-                    return cited
-        for src in local[len(item.cells) :]:
-            cleaned = clean_label(src[1])
-            if _usable_trait_label(cleaned) and (cited := _cite_text(cleaned, [src])):
-                return cited
+    for cand in candidates:
+        if cited := _cite_text(cand, index.table_sources):
+            return cited
     return None
 
 
@@ -268,18 +346,26 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
     if anchor is None:
         return None
     rec = item.record
-    val = (
-        _cite_number(rec.get("verbatimTraitValue", ""), val_srcs)
-        if rec.get("verbatimTraitValue")
-        else None
-    )
-    vmin = _cite_or_interpret_number(rec.get("measurementValue_min", ""), val_srcs, anchor)
-    vmax = _cite_or_interpret_number(rec.get("measurementValue_max", ""), val_srcs, anchor)
+    raw_val = rec.get("verbatimTraitValue", "").strip()
+    val = _cite_number(raw_val, val_srcs) if raw_val else None
+    if val is None and raw_val:
+        val = _cite_text(raw_val, val_srcs)
+    vmin = _cite_or_interpret_decimal(rec.get("measurementValue_min", ""), val_srcs, anchor)
+    vmax = _cite_or_interpret_decimal(rec.get("measurementValue_max", ""), val_srcs, anchor)
     if val is None and vmin is None and vmax is None:
         return None
-    trait = _cite_trait(item, local_srcs, doc_srcs, index)
+    cited_trait = _cite_trait(item, local_srcs, doc_srcs, index)
+    raw_trait = rec.get("verbatimTraitName", "").strip()
+    trait: CitationOrInterpretation | None = cited_trait
     if trait is None:
-        return None
+        if not raw_trait:
+            return None
+        trait = Interpretation(value=raw_trait, passage=anchor)
+    trait_passage = cited_trait if cited_trait is not None else anchor
+    trait_name_raw = rec.get("traitName", "").strip()
+    trait_name = (
+        Interpretation(value=trait_name_raw, passage=trait_passage) if trait_name_raw else None
+    )
 
     all_srcs = [*local_srcs, *doc_srcs, *index.table_sources]
     raw_verbatim_taxon = rec.get("verbatimScientificName", "").strip()
@@ -289,33 +375,39 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
         not sci_name_raw
         and verbatim_taxon is not None
         and raw_verbatim_taxon
-        and raw_verbatim_taxon != verbatim_taxon.text
         and re.match(r"^[A-Z][a-z]{2,}\b", raw_verbatim_taxon)
     ):
         sci_name_raw = raw_verbatim_taxon
     sci_name = (
         Interpretation(value=sci_name_raw, passage=verbatim_taxon or anchor)
-        if sci_name_raw and (verbatim_taxon is None or sci_name_raw != verbatim_taxon.text)
+        if sci_name_raw
         else None
     )
+    sex = _cite_vocab(rec.get("sex", ""), local_srcs, _SEX_PATTERNS) or _cite_vocab(
+        rec.get("sex", ""), doc_srcs, _SEX_PATTERNS
+    )
+    stage = _cite_vocab(rec.get("lifeStage", ""), local_srcs, _STAGE_VOCAB_PATTERNS) or _cite_vocab(
+        rec.get("lifeStage", ""), doc_srcs, _STAGE_VOCAB_PATTERNS
+    )
     return Observation(
+        traitName=trait_name,
         verbatimTraitName=trait,
         verbatimScientificName=verbatim_taxon,
         scientificName=sci_name,
         verbatimTraitValue=val,
-        verbatimTraitUnit=_cite_text(rec.get("verbatimTraitUnit", ""), all_srcs),
-        sex=_cite_vocab(rec.get("sex", ""), local_srcs, _SEX_PATTERNS),
-        lifeStage=_cite_vocab(rec.get("lifeStage", ""), local_srcs, _STAGE_VOCAB_PATTERNS),
+        verbatimTraitUnit=_cite_unit(rec.get("verbatimTraitUnit", ""), all_srcs),
+        sex=sex,
+        lifeStage=stage,
         measurementDeterminedBy=_cite_text(rec.get("measurementDeterminedBy", ""), all_srcs),
-        statisticalMethod=_cite_text(rec.get("statisticalMethod", ""), all_srcs),
+        statisticalMethod=_cite_statistical_method(rec.get("statisticalMethod", ""), all_srcs),
         individualCount=_cite_or_interpret_number(
             rec.get("individualCount", ""), local_srcs, anchor
         ),
-        dispersion=_cite_or_interpret_number(rec.get("dispersion", ""), val_srcs, anchor),
+        dispersion=_cite_or_interpret_decimal(rec.get("dispersion", ""), val_srcs, anchor),
         measurementValueMin=vmin,
         measurementValueMax=vmax,
         verbatimLocality=_cite_text(rec.get("verbatimLocality", ""), all_srcs),
-        references=_cite_text(rec.get("associatedReferences", ""), all_srcs),
+        references=_cite_reference(rec.get("associatedReferences", ""), all_srcs),
     )
 
 

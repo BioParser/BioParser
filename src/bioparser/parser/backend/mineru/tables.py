@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
 from typing import Any
 
@@ -10,6 +11,27 @@ from pydantic import ValidationError
 from bioparser.parser.backend.mineru.glyphs import text_lines_for_block
 from bioparser.parser.backend.mineru.text import bbox_from_unit, collapse_math_digit_spaces
 from bioparser.parser.models import BoundingBox, TableCell, TableContent, TextLine
+
+_SUPERSCRIPTS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_SUBSCRIPTS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+_ORDINALS = frozenset({"st", "nd", "rd", "th"})
+_FOOTNOTE_SUP = re.compile(r"^(?:[a-z](?:[,;\s]+[a-z])*|[*†‡§¶]+)$", re.IGNORECASE)
+
+
+def _format_script(kind: str, raw: str, preceding: str) -> str:
+    """Format HTML <sup>/<sub> content inside a table cell without emitting raw LaTeX."""
+    text = raw.strip()
+    if not text:
+        return ""
+    if text.isdigit():
+        return text.translate(_SUPERSCRIPTS if kind == "sup" else _SUBSCRIPTS)
+    if kind == "sup":
+        prev = preceding.rstrip()
+        if prev and prev[-1].isdigit() and text.casefold() in _ORDINALS:
+            return text
+        if prev and _FOOTNOTE_SUP.fullmatch(text):
+            return ""
+    return raw
 
 
 class _HTMLTableParser(HTMLParser):
@@ -23,11 +45,33 @@ class _HTMLTableParser(HTMLParser):
         self._text: list[str] = []
         self._eq_depth = 0
         self._eq_text: list[str] = []
+        self._script_tag: str | None = None
+        self._script_depth = 0
+        self._script_text: list[str] = []
         self._rowspan = 1
         self._colspan = 1
         self._occupied: set[tuple[int, int]] = set()
 
+    def _active_buf(self) -> list[str]:
+        if self._script_depth > 0:
+            return self._script_text
+        if self._eq_depth > 0:
+            return self._eq_text
+        return self._text
+
+    def _flush_script(self) -> None:
+        if self._script_tag is not None:
+            target = self._eq_text if self._eq_depth > 0 else self._text
+            preceding = "".join(target)
+            formatted = _format_script(self._script_tag, "".join(self._script_text), preceding)
+            if formatted:
+                target.append(formatted)
+        self._script_tag = None
+        self._script_depth = 0
+        self._script_text = []
+
     def _flush_eq(self) -> None:
+        self._flush_script()
         if self._eq_text:
             self._text.append(collapse_math_digit_spaces("".join(self._eq_text)))
             self._eq_text = []
@@ -49,8 +93,13 @@ class _HTMLTableParser(HTMLParser):
                     if self._eq_depth == 0:
                         self._eq_text = []
                     self._eq_depth += 1
+                elif tag in {"sup", "sub"}:
+                    if self._script_depth == 0:
+                        self._script_tag = tag
+                        self._script_text = []
+                    self._script_depth += 1
                 elif tag == "br":
-                    (self._eq_text if self._eq_depth > 0 else self._text).append(" ")
+                    self._active_buf().append(" ")
             return
         while (self._row, self._col) in self._occupied:
             self._col += 1
@@ -60,12 +109,21 @@ class _HTMLTableParser(HTMLParser):
         self._text = []
         self._eq_depth = 0
         self._eq_text = []
+        self._script_tag = None
+        self._script_depth = 0
+        self._script_text = []
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "table":
             self._table_depth = max(0, self._table_depth - 1)
             return
         if self._table_depth != 1 or not self._in_cell:
+            return
+        if tag in {"sup", "sub"}:
+            if self._script_depth > 0:
+                self._script_depth -= 1
+                if self._script_depth == 0:
+                    self._flush_script()
             return
         if tag == "eq":
             if self._eq_depth > 0:
@@ -95,7 +153,7 @@ class _HTMLTableParser(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if self._in_cell and self._table_depth == 1:
-            (self._eq_text if self._eq_depth > 0 else self._text).append(data)
+            self._active_buf().append(data)
 
 
 HTML_CELL_MAX_SPAN = 1000

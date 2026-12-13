@@ -46,6 +46,7 @@ describe("namedFields", () => {
 describe("warningText", () => {
   it.each([
     ["not_verified:scientificName", "The scientific name is the model's reading."],
+    ["not_verified:traitName", "The trait name is derived from the article text."],
     ["not_numeric:individualCount", "The individual count is not a number."],
     ["not_numeric:measurementValue_min", "The measurement value min is not a number."],
     ["not_numeric:decimalLongitude", "The decimal longitude is not a number."],
@@ -99,9 +100,11 @@ describe("warningText", () => {
 });
 
 describe("flagsRow", () => {
-  it("does not flag a row for an unverified name", () => {
+  it("does not flag a row for an unverified name or trait", () => {
     expect(flagsRow("not_verified:scientificName")).toBe(false);
     expect(informationalLabel("not_verified:scientificName")).toBe("Name not verified");
+    expect(flagsRow("not_verified:traitName")).toBe(false);
+    expect(informationalLabel("not_verified:traitName")).toBe("Trait not verified");
   });
 
   it("does not flag a row for a hand-edited column", () => {
