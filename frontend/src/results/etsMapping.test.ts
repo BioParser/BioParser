@@ -12,23 +12,24 @@ describe("etsMapping", () => {
     expect(Object.keys(OBSERVATION_KEYS_FOR_COLUMN).sort()).toEqual([...dataColumns].sort());
   });
 
-  it("maps every primary observation key to its ETS column", () => {
+  it("maps every primary and renamed observation key to its ETS column", () => {
     const dataColumns = ETS_COLUMNS.filter((column) => column !== "warnings");
+    let expectedCount = 0;
     for (const column of dataColumns) {
-      const primary = OBSERVATION_KEYS_FOR_COLUMN[column][0];
-      if (primary === undefined) {
-        continue;
+      for (const key of OBSERVATION_KEYS_FOR_COLUMN[column]) {
+        if (key === column || !(key in OBSERVATION_KEYS_FOR_COLUMN)) {
+          expectedCount += 1;
+          expect(
+            OBSERVATION_KEY_TO_ETS_COLUMN[key as keyof typeof OBSERVATION_KEY_TO_ETS_COLUMN],
+          ).toBe(column);
+        }
       }
-      expect(
-        OBSERVATION_KEY_TO_ETS_COLUMN[primary as keyof typeof OBSERVATION_KEY_TO_ETS_COLUMN],
-      ).toBe(column);
     }
-    expect(Object.keys(OBSERVATION_KEY_TO_ETS_COLUMN).length).toBe(
-      dataColumns.filter((column) => OBSERVATION_KEYS_FOR_COLUMN[column].length > 0).length,
-    );
+    expect(Object.keys(OBSERVATION_KEY_TO_ETS_COLUMN).length).toBe(expectedCount);
   });
 
   it("renames observation JSON keys to ETS column ids", () => {
+    expect(OBSERVATION_KEY_TO_ETS_COLUMN.traitName).toBe("traitName");
     expect(OBSERVATION_KEY_TO_ETS_COLUMN.traitCode).toBe("traitName");
     expect(OBSERVATION_KEY_TO_ETS_COLUMN.taxonClass).toBe("class");
     expect(OBSERVATION_KEY_TO_ETS_COLUMN.measurementValueMin).toBe("measurementValue_min");
@@ -39,7 +40,7 @@ describe("etsMapping", () => {
       "scientificName",
       "verbatimScientificName",
     ]);
-    expect(targetFieldsForColumn("traitName")).toEqual(["traitName"]);
+    expect(targetFieldsForColumn("traitName")).toEqual(["traitName", "verbatimTraitName"]);
     expect(targetFieldsForColumn("class")).toEqual(["class"]);
     expect(targetFieldsForColumn("measurementValue_min")).toEqual(["measurementValue_min"]);
   });

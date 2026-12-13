@@ -14,7 +14,7 @@ export function isDataColumn(column: string): column is DataColumn {
 // same keys (via targetFieldsForColumn) to pick a Target on the PDF.
 export const OBSERVATION_KEYS_FOR_COLUMN = {
   traitID: [],
-  traitName: ["traitCode"],
+  traitName: ["traitName", "traitCode", "verbatimTraitName"],
   verbatimTraitName: ["verbatimTraitName"],
   scientificName: ["scientificName", "verbatimScientificName"],
   verbatimScientificName: ["verbatimScientificName"],
@@ -70,22 +70,26 @@ export const OBSERVATION_KEYS_FOR_COLUMN = {
   occurrenceRemarks: ["occurrenceRemarks"],
 } as const satisfies { [K in DataColumn]: readonly (keyof Observation)[] };
 
-// Primary observation key for each column maps to that ETS column id. Built from
-// OBSERVATION_KEYS_FOR_COLUMN so the rename set stays in one place.
-type PrimaryObservationKey = Exclude<
-  { [C in DataColumn]: (typeof OBSERVATION_KEYS_FOR_COLUMN)[C][0] }[DataColumn],
-  undefined
->;
+// Observation keys owned by each ETS column (matching the column id or a renamed JSON key
+// such as traitCode, taxonClass, measurementValueMin). Keys that are themselves another
+// DataColumn (such as verbatimTraitName as a fallback for traitName) keep their own column id.
+type OwnedObservationKey = {
+  [C in DataColumn]: Exclude<
+    (typeof OBSERVATION_KEYS_FOR_COLUMN)[C][number],
+    Exclude<DataColumn, C>
+  >;
+}[DataColumn];
 
-function buildObservationKeyToEtsColumn(): { [K in PrimaryObservationKey]: DataColumn } {
-  const out = {} as { [K in PrimaryObservationKey]: DataColumn };
+function buildObservationKeyToEtsColumn(): { [K in OwnedObservationKey]: DataColumn } {
+  const out = {} as { [K in OwnedObservationKey]: DataColumn };
   for (const column of ETS_COLUMNS) {
     if (column === "warnings") {
       continue;
     }
-    const primary = OBSERVATION_KEYS_FOR_COLUMN[column][0];
-    if (primary !== undefined) {
-      out[primary] = column;
+    for (const key of OBSERVATION_KEYS_FOR_COLUMN[column]) {
+      if (key === column || !(key in OBSERVATION_KEYS_FOR_COLUMN)) {
+        out[key as OwnedObservationKey] = column;
+      }
     }
   }
   return out;
@@ -95,7 +99,7 @@ export const OBSERVATION_KEY_TO_ETS_COLUMN = buildObservationKeyToEtsColumn();
 
 export function etsColumnForObservationKey(key: string): DataColumn | string {
   if (key in OBSERVATION_KEY_TO_ETS_COLUMN) {
-    return OBSERVATION_KEY_TO_ETS_COLUMN[key as PrimaryObservationKey];
+    return OBSERVATION_KEY_TO_ETS_COLUMN[key as OwnedObservationKey];
   }
   return key;
 }

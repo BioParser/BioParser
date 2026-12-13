@@ -2,9 +2,8 @@ import { Fragment, type MouseEvent } from "react";
 import { ApiError, type EtsRow, type Observation } from "../api/client";
 import { shouldRetry } from "../api/queryClient";
 import { FieldList } from "./FieldList";
-import { FIELD_LABELS } from "./fieldLabels";
 import { otherCodes, rowFields } from "./fields";
-import { reportedText, taxonText } from "./format";
+import { reportedText, taxonText, traitText } from "./format";
 import { Flag } from "./ResultMarks";
 
 type Entry = {
@@ -15,9 +14,9 @@ type Entry = {
   flagged: boolean;
 };
 
-// Trait shows one ETS column, so it has that column's label. Taxon and Reported value each
-// combine several columns (see format.ts), so they keep names of their own.
-const HEADINGS = ["", "No.", "Taxon", FIELD_LABELS.verbatimTraitName, "Reported value", "Flags"];
+// Taxon, Trait, and Reported value each combine several ETS columns (see format.ts), so they
+// keep names of their own.
+const HEADINGS = ["", "No.", "Taxon", "Trait", "Reported value", "Flags"];
 
 export function ResultsTable({
   entries,
@@ -89,6 +88,7 @@ export function ResultsTable({
           {entries.map(({ row, index, codes, flagged }) => {
             const selected = index === selectedIndex && inspectorOpen;
             const taxon = taxonText(row);
+            const trait = traitText(row);
             const reported = reportedText(row);
             const observation = observations?.[index];
             const fields = rowFields(row, codes, observation);
@@ -134,7 +134,9 @@ export function ResultsTable({
                   <td className="results-taxon">
                     {taxon ?? <span className="results-empty results-missing">Not reported</span>}
                   </td>
-                  <td className="results-trait">{row.verbatimTraitName}</td>
+                  <td className="results-trait">
+                    {trait ?? <span className="results-empty">Not reported</span>}
+                  </td>
                   <td>{reported ?? <span className="results-empty">Not reported</span>}</td>
                   <td>
                     <Flag codes={codes} flagged={flagged} />

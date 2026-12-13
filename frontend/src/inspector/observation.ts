@@ -37,6 +37,7 @@ export function fieldClass(key: string): string {
       return "insp-f-value";
     case "verbatimTraitUnit":
       return "insp-f-unit";
+    case "traitName":
     case "verbatimTraitName":
       return "insp-f-trait";
     case "verbatimScientificName":
