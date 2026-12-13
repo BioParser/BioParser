@@ -99,10 +99,10 @@ def test_a_cell_superscript_highlights_from_its_own_edges() -> None:
     content = artifact.pages[0].blocks[0].content
     assert isinstance(content, TableContent)
     raised, plain = content.cells
-    assert raised.text == "H2O"
+    assert raised.text == "H²O"
     assert raised.bbox is not None
     assert (raised.bbox.x0, raised.bbox.y1) == (0.12, 0.40)
-    at = raised.text.index("2")
+    at = raised.text.index("²")
     boxes = boxes_for_range(raised.lines, at, at + 1)
     assert len(boxes) == 1
     assert boxes[0].x0 == pytest.approx(0.16)
@@ -171,3 +171,25 @@ def test_cell_lines_drop_glyph_spans_wider_than_the_measured_box() -> None:
     lines = _cell_lines("ok", ok_raw, bbox)
     assert lines
     assert _lines_fit_cell(lines, bbox)
+
+
+def test_html_table_parser_preserves_script_digits_and_ordinals_and_strips_footnote_marks() -> None:
+    html = (
+        "<table><tr>"
+        "<td>CM<sup>3</sup></td>"
+        "<td>CM<sub>3</sub></td>"
+        "<td>2<sup>nd</sup> metacarpal</td>"
+        "<td>41.3<sup>a</sup></td>"
+        "<td>12.5<sup>*</sup></td>"
+        "</tr></table>"
+    )
+    artifact = artifact_from_middle_json(
+        _middle(html),
+        checksum="d" * 64,
+        parser_name=MINERU_PARSER_NAME,
+        parser_version=PARSER_VERSIONS[MINERU_PARSER_NAME],
+        configuration={"tier": "basic"},
+    )
+    content = artifact.pages[0].blocks[0].content
+    assert isinstance(content, TableContent)
+    assert [c.text for c in content.cells] == ["CM³", "CM₃", "2nd metacarpal", "41.3", "12.5"]

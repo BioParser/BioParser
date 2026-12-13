@@ -22,8 +22,9 @@ MINERU_PARSER_NAME: Final = "mineru"
 # with spans, 4 stores glyph edges, 5 repairs Advent symbol fonts, 6 stores the
 # measured glyph edges on each text line, 7 adds table cell boxes and glyph
 # lines, and finds the cells of advanced tier tables, 8 collapses spaced digits
-# inside MinerU math formulas (<eq> table cells and inline/display equations).
-PARSER_VERSIONS: Mapping[str, str] = MappingProxyType({MINERU_PARSER_NAME: "8"})
+# inside MinerU math formulas (<eq> table cells and inline/display equations),
+# 9 preserves numeric <sup>/<sub> as Unicode script digits and strips footnote letter marks in tables.
+PARSER_VERSIONS: Mapping[str, str] = MappingProxyType({MINERU_PARSER_NAME: "9"})
 PARSER_BACKENDS = tuple(PARSER_VERSIONS)
 # Retired backends stay readable on stored jobs. New jobs and get_parser accept only PARSER_BACKENDS.
 REMOVED_PARSER_NAMES: Final = ("default",)

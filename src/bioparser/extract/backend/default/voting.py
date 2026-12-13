@@ -153,6 +153,15 @@ def _facts(record: Record) -> list[tuple[str, Fact]]:
 
 def with_taxon_keys(runs: Sequence[Sequence[Record]], text: str) -> list[list[dict[str, str]]]:
     """Attach temporary accepted scientificName so abbreviated and full names vote together."""
+    by_initial: dict[str, set[str]] = defaultdict(set)
+    for run in runs:
+        for record in run:
+            for col in ("scientificName", "verbatimScientificName"):
+                name = record.get(col, "").strip()
+                if name:
+                    first = name.split()[0]
+                    if _FULL_GENUS.fullmatch(first):
+                        by_initial[first[0]].add(first)
     cache: dict[str, str] = {}
     out: list[list[dict[str, str]]] = []
     for run in runs:
@@ -162,7 +171,12 @@ def with_taxon_keys(runs: Sequence[Sequence[Record]], text: str) -> list[list[di
             copied = dict(record)
             if verbatim and not copied.get("scientificName"):
                 if verbatim not in cache:
-                    cache[verbatim] = accepted_name(verbatim, text)
+                    resolved = accepted_name(verbatim, text)
+                    if not resolved and (m := _ABBREV_GENUS_FULL.match(verbatim.strip())):
+                        candidates = by_initial.get(m.group(1), set())
+                        if len(candidates) == 1:
+                            resolved = f"{next(iter(candidates))} {m.group(2)}"
+                    cache[verbatim] = resolved
                 if cache[verbatim]:
                     copied["scientificName"] = cache[verbatim]
                     copied[TAXON_KEY] = "1"
@@ -208,6 +222,77 @@ def vote_values(runs: Sequence[Sequence[Record]], min_votes: int) -> list[dict[s
     return out
 
 
+_ABBREV_GENUS_FULL = re.compile(r"^([A-Z])\.\s*([a-z].*)$")
+_FULL_GENUS = re.compile(r"^[A-Z][a-z]+$")
+_CANONICAL_CONTEXT: dict[str, dict[str, str]] = {
+    "sex": {
+        "m": "Male",
+        "male": "Male",
+        "males": "Male",
+        "♂": "Male",
+        "♂♂": "Male",
+        "f": "Female",
+        "female": "Female",
+        "females": "Female",
+        "fem.": "Female",
+        "♀": "Female",
+        "♀♀": "Female",
+        "mixed": "Mixed",
+        "both": "Mixed",
+        "both sexes": "Mixed",
+        "unknown": "Unknown",
+    },
+    "lifeStage": {
+        "ad": "Adult",
+        "ad.": "Adult",
+        "adult": "Adult",
+        "adults": "Adult",
+        "juv": "Juvenile",
+        "juv.": "Juvenile",
+        "juvenile": "Juvenile",
+        "juveniles": "Juvenile",
+        "subad": "Subadult",
+        "subad.": "Subadult",
+        "subadult": "Subadult",
+        "subadults": "Subadult",
+        "sub-adult": "Subadult",
+        "sub-adults": "Subadult",
+        "unknown": "Unknown",
+    },
+    "statisticalMethod": {
+        "sd": "SD",
+        "s.d.": "SD",
+        "standard deviation": "SD",
+        "standard deviations": "SD",
+        "se": "SE",
+        "s.e.": "SE",
+        "sem": "SE",
+        "s.e.m.": "SE",
+        "standard error": "SE",
+        "standard errors": "SE",
+        "standard error of the mean": "SE",
+    },
+}
+
+
+def canonical_context_value(column: str, value: str) -> str:
+    """Canonical form of a context field so spelling variants merge during consensus voting."""
+    cleaned = " ".join(value.split())
+    if not cleaned:
+        return ""
+    return _CANONICAL_CONTEXT.get(column, {}).get(cleaned.casefold(), cleaned)
+
+
+def prepare_stream_records(records: Sequence[Record]) -> list[dict[str, str]]:
+    """Canonicalize context fields within one stream without mutating verbatimScientificName."""
+    out = [dict(record) for record in records]
+    for rec in out:
+        for col in ("sex", "lifeStage", "statisticalMethod"):
+            if val := rec.get(col, ""):
+                rec[col] = canonical_context_value(col, val)
+    return out
+
+
 def _signature(record: Record) -> tuple[str, str, str]:
     value = next((v for c in _MAIN_VALUES if (v := norm_value(record.get(c, "")))), "")
     return _taxon_key(record), norm_value(record.get("verbatimTraitName", "")), value
@@ -224,13 +309,21 @@ def vote_context(kept: Sequence[Record], runs: Sequence[Sequence[Record]]) -> li
         updated = dict(record)
         same = pool.get(_signature(record), [])
         for col in CONTEXT_COLUMNS:
-            counts = Counter(r.get(col, "") for r in same)
-            if not counts:
+            canon_counts: Counter[str] = Counter()
+            raw_by_canon: dict[str, Counter[str]] = defaultdict(Counter)
+            for r in same:
+                raw_val = r.get(col, "")
+                canon = canonical_context_value(col, raw_val)
+                canon_counts[canon] += 1
+                if raw_val:
+                    raw_by_canon[canon][raw_val] += 1
+            if not canon_counts:
                 continue
-            best, count = counts.most_common(1)[0]
-            if count > counts[record.get(col, "")]:
-                if best:
-                    updated[col] = best
+            best_canon, count = canon_counts.most_common(1)[0]
+            current_canon = canonical_context_value(col, record.get(col, ""))
+            if count > canon_counts[current_canon]:
+                if best_canon:
+                    updated[col] = raw_by_canon[best_canon].most_common(1)[0][0]
                 else:
                     updated.pop(col, None)
         result.append(updated)

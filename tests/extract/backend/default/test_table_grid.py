@@ -145,3 +145,52 @@ def test_continuation_table_inherits_headers_strips_footnotes_and_detects_latex_
     assert clean_label("Mass^1 (g)") == "Mass"
     assert is_value_cell(r"\overline { { 12.00 - 18.00 , 15.00 \pm 1.50 } }")
     assert not is_value_cell(r"$M^3-M^3$")
+
+
+def test_build_table_grids_does_not_attach_figure_captions() -> None:
+    artifact = ParserArtifact(
+        schema_version=PARSER_ARTIFACT_SCHEMA_VERSION,
+        checksum="d" * 64,
+        parser=ParserInfo(name="mineru", version="9", configuration={}),
+        pages=[
+            Page(
+                page_number=1,
+                width=1.0,
+                height=1.0,
+                blocks=[
+                    ContentBlock(
+                        block_id="f0",
+                        order=0,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.CAPTION,
+                        content=TextContent(text="Figure 2. Skull of a juvenile specimen."),
+                    ),
+                    ContentBlock(
+                        block_id="t0",
+                        order=1,
+                        kind=BlockKind.TABLE,
+                        role=BlockRole.BODY,
+                        content=TableContent(
+                            cells=[
+                                TableCell(row=0, column=0, text="Trait"),
+                                TableCell(row=0, column=1, text="Value"),
+                                TableCell(row=1, column=0, text="FA"),
+                                TableCell(row=1, column=1, text="40.1"),
+                            ]
+                        ),
+                    ),
+                    ContentBlock(
+                        block_id="f1",
+                        order=2,
+                        kind=BlockKind.TEXT,
+                        role=BlockRole.CAPTION,
+                        content=TextContent(text="Fig. 3. Map of study area."),
+                    ),
+                ],
+            )
+        ],
+    )
+    grid = build_table_grids(artifact)["t0"]
+    assert grid.caption == ""
+    assert grid.caption_block_id is None
+    assert grid.footnotes == []

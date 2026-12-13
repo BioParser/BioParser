@@ -214,6 +214,18 @@ def _build_grid(block: ContentBlock, page_number: int) -> TableGrid | None:
     )
 
 
+_NON_TABLE_CAPTION = re.compile(
+    r"^\s*(?:fig(?:ure|\.)?|plate|chart|map|appendix\s+fig(?:ure|\.)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_table_caption(block: ContentBlock) -> bool:
+    if block.role != BlockRole.CAPTION or not isinstance(block.content, TextContent):
+        return False
+    return _NON_TABLE_CAPTION.match(block.content.text.strip()) is None
+
+
 def build_table_grids(artifact: ParserArtifact) -> dict[str, TableGrid]:
     """Build expanded TableGrid views with nearby captions and footnotes for every table block."""
     grids: dict[str, TableGrid] = {}
@@ -223,7 +235,7 @@ def build_table_grids(artifact: ParserArtifact) -> dict[str, TableGrid]:
             table = _build_grid(block, page.page_number)
             if table is None:
                 continue
-            if idx > 0 and blocks[idx - 1].role == BlockRole.CAPTION:
+            if idx > 0 and _is_table_caption(blocks[idx - 1]):
                 prev = blocks[idx - 1]
                 if isinstance(prev.content, TextContent):
                     table.caption = prev.content.text
@@ -231,16 +243,15 @@ def build_table_grids(artifact: ParserArtifact) -> dict[str, TableGrid]:
             elif (
                 table.continues is None
                 and idx + 1 < len(blocks)
-                and blocks[idx + 1].role == BlockRole.CAPTION
+                and _is_table_caption(blocks[idx + 1])
             ):
                 nxt = blocks[idx + 1]
                 if isinstance(nxt.content, TextContent):
                     table.caption = nxt.content.text
                     table.caption_block_id = nxt.block_id
             cursor = idx + 1
-            while cursor < len(blocks) and blocks[cursor].role in (
-                BlockRole.FOOTNOTE,
-                BlockRole.CAPTION,
+            while cursor < len(blocks) and (
+                blocks[cursor].role == BlockRole.FOOTNOTE or _is_table_caption(blocks[cursor])
             ):
                 blk = blocks[cursor]
                 if blk.block_id != table.caption_block_id and isinstance(blk.content, TextContent):

@@ -100,6 +100,11 @@ def _reading_order(geometry: BlockGeometry) -> tuple[list[Glyph], dict[int, list
     return glyphs, wildcards
 
 
+# Map Unicode script digits back to ASCII digits for glyph-edge alignment so cells like
+# "H²O" or "CM³" match the PDF's drawn digit glyphs ("2", "3").
+_SCRIPT_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
+
+
 class _Placer:
     """Aligns one block's glyphs with its stored text and fills in ``placed``.
 
@@ -119,7 +124,7 @@ class _Placer:
         matcher = SequenceMatcher(
             None,
             "".join(self.glyphs[i].char for i in self.glyph_at),
-            "".join(self.text[i] for i in self.text_at),
+            "".join(self.text[i] for i in self.text_at).translate(_SCRIPT_TO_ASCII),
             # Without autojunk the diff is quadratic in the block length. That is fine: a
             # block is bounded by one page. Autojunk would ignore the commonest letters.
             autojunk=False,

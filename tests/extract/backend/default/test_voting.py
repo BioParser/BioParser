@@ -4,6 +4,7 @@ from bioparser.extract.backend.default.voting import (
     accepted_name,
     consensus_records,
     numbers_in,
+    prepare_stream_records,
     vote_context,
     vote_values,
 )
@@ -79,3 +80,47 @@ def test_vote_context_drops_minority_field_when_majority_is_empty() -> None:
     ]
     voted = vote_context([{**rec, "verbatimLocality": "Helsinki"}], runs)
     assert "verbatimLocality" not in voted[0]
+
+
+def test_prepare_stream_records_and_vote_context_merge_canonical_variants() -> None:
+    base = {
+        "verbatimScientificName": "M. ater",
+        "verbatimTraitName": "FA",
+        "verbatimTraitValue": "37.4",
+    }
+    stream1 = prepare_stream_records(
+        [
+            {
+                "verbatimScientificName": "Myotis ater",
+                "verbatimTraitName": "HB",
+                "verbatimTraitValue": "50.0",
+            },
+            {**base, "sex": "males", "statisticalMethod": "standard deviation"},
+        ]
+    )
+    # verbatimScientificName stays verbatim; context fields canonicalize.
+    assert stream1[1]["verbatimScientificName"] == "M. ater"
+    assert stream1[1]["sex"] == "Male"
+    assert stream1[1]["statisticalMethod"] == "SD"
+
+    # Multi-stream voting merges abbreviated and full genus via temporary taxon keys.
+    merged = consensus_records(
+        [
+            [{**base, "verbatimScientificName": "Myotis ater"}],
+            [dict(base)],
+        ],
+        "",
+        min_votes=2,
+    )
+    assert len(merged) == 1
+    assert merged[0]["verbatimTraitValue"] == "37.4"
+    assert "scientificName" not in merged[0]
+
+    runs = [
+        [{**base, "sex": "males", "statisticalMethod": "SD"}],
+        [{**base, "sex": "Male", "statisticalMethod": "standard deviation"}],
+        [{**base, "sex": "Female", "statisticalMethod": "SE"}],
+    ]
+    voted = vote_context([{**base, "sex": "Female", "statisticalMethod": "SE"}], runs)
+    assert voted[0]["sex"] in {"males", "Male"}
+    assert voted[0]["statisticalMethod"] in {"SD", "standard deviation"}

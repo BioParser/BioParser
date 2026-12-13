@@ -5,10 +5,21 @@ from decimal import Decimal
 
 # Longer than any printed measurement. Keeps int() and float() finite.
 _MAX_LENGTH = 32
-# No exponent. A leading zero is allowed and removed by the parser. "." is the only decimal separator.
-_NON_NEGATIVE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)$")
-_SIGNED = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+# No exponent. A leading zero is allowed and removed by the parser.
+# "." is canonical; an unambiguous single decimal comma ("15,5", "−0,65") is also accepted.
+_NON_NEGATIVE = re.compile(r"^(?:\d+(?:[.,]\d+)?|\.\d+)$")
+_SIGNED = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)$")
 _INTEGER = re.compile(r"^[+-]?\d+$")
+_COMMA_DECIMAL = re.compile(r"^[+-]?\d+,\d+$")
+_THOUSANDS_ONLY = re.compile(r"^[1-9]\d{0,2},\d{3}$")
+
+
+def normalize_decimal_text(text: str) -> str:
+    """Normalize Unicode minus and an unambiguous decimal comma ("15,5" -> "15.5")."""
+    s = text.strip().replace("−", "-")
+    if _COMMA_DECIMAL.fullmatch(s) and not _THOUSANDS_ONLY.fullmatch(s.lstrip("+-")):
+        return s.replace(",", ".")
+    return s
 
 
 def canonical_decimal(text: str) -> str | None:
@@ -16,9 +27,14 @@ def canonical_decimal(text: str) -> str | None:
 
     A leading zero is removed. Trailing zeros after the decimal point are removed.
     """
-    if len(text) > _MAX_LENGTH or _NON_NEGATIVE.fullmatch(text) is None:
+    normalized = normalize_decimal_text(text)
+    if (
+        len(normalized) > _MAX_LENGTH
+        or _NON_NEGATIVE.fullmatch(normalized) is None
+        or "," in normalized
+    ):
         return None
-    number = Decimal(text)
+    number = Decimal(normalized)
     if not number.is_finite() or number <= 0:
         return None
     rendered = format(number, "f")
@@ -45,10 +61,11 @@ def parse_signed_decimal(text: str) -> float | None:
 
 
 def _decimal(text: str, *, signed: bool) -> float | None:
+    normalized = normalize_decimal_text(text)
     pattern = _SIGNED if signed else _NON_NEGATIVE
-    if len(text) > _MAX_LENGTH or pattern.fullmatch(text) is None:
+    if len(normalized) > _MAX_LENGTH or pattern.fullmatch(normalized) is None or "," in normalized:
         return None
-    number = Decimal(text)
+    number = Decimal(normalized)
     if not number.is_finite():
         return None
     return float(number)

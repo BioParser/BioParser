@@ -86,6 +86,7 @@ def _row(
 ) -> CanonicalEtsRow:
     return CanonicalEtsRow.model_validate(
         {
+            "traitName": verdict.trait_name,
             "verbatimTraitName": verdict.cited["verbatimTraitName"],
             "scientificName": verdict.scientific_name,
             "verbatimScientificName": verdict.cited["verbatimScientificName"],
