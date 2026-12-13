@@ -17,6 +17,7 @@ _DOCKERFILE = _REPO / "docker" / "mineru.Dockerfile"
 _MINERU_LOCKS = _REPO / "docker" / "mineru"
 _COMPOSE = [_REPO / f"docker-compose{suffix}.yml" for suffix in ("", ".cpu", ".gpu")]
 _STAGE = re.compile(r"^FROM runtime AS (\w+)$(.*?)(?=^FROM |\Z)", re.MULTILINE | re.DOTALL)
+_RUNTIME = re.compile(r"^FROM base AS runtime$(.*?)(?=^FROM |\Z)", re.MULTILINE | re.DOTALL)
 _SERVED = re.compile(r'^CMD \["--tier", "([a-z]+)"', re.MULTILINE)
 _VERIFIED = re.compile(r"models verify --tier ([a-z]+)")
 _ENTRYPOINT = re.compile(r"^ENTRYPOINT (\[.*\])$", re.MULTILINE)
@@ -128,6 +129,18 @@ def test_each_mineru_target_serves_the_tiers_its_models_cover() -> None:
     assert verified == {
         name: [_MODELS_FOR_TIER[tier] for tier in tiers] for name, tiers in served.items()
     }
+
+
+@pytest.mark.parametrize("name", ["ORT_DISABLE_TELEMETRY", "MINERU_TELEMETRY_DISABLED"])
+def test_mineru_image_turns_off_usage_telemetry(name: str) -> None:
+    # ONNX Runtime 1.32 sends Microsoft telemetry from `import onnxruntime` on, unless its
+    # variable is set before the process starts. MinerU's own variable is for its Doclib server.
+    # Both targets build on runtime, so no stage sets either variable again.
+    text = _DOCKERFILE.read_text(encoding="utf-8")
+    [runtime] = _RUNTIME.findall(text)
+    assignment = re.compile(rf"^(?:ENV\s+|\s+){name}=(\S+)", re.MULTILINE)
+    assert assignment.findall(runtime) == ["1"]
+    assert assignment.findall(text) == ["1"]
 
 
 def test_compose_leaves_the_mineru_command_to_the_image() -> None:

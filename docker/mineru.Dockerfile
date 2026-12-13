@@ -109,6 +109,13 @@ RUN groupadd --system --gid 10001 mineru \
 # time not counted). A parse that reaches it makes mineru-api refuse all work (503 on
 # /v1/health) until the container restarts. Keep it above the client's wait so the client
 # cancels its task first. 3900 is above the 3600 second wait used when no limit is passed.
+#
+# No usage reports. From `import onnxruntime` on, ONNX Runtime 1.32 keeps a device ID under
+# ~/.cache/Microsoft and sends host, process and model facts to
+# mobile.events.data.microsoft.com. Only ORT_DISABLE_TELEMETRY, set before the process starts,
+# stops that: onnxruntime.disable_telemetry_events() comes too late, and DO_NOT_TRACK is not
+# read. MinerU's own telemetry (to mineru.net) runs only in its Doclib server, not in
+# mineru-api; MINERU_TELEMETRY_DISABLED keeps it off if that changes.
 ENV PATH="/opt/mineru/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     HOME=/home/mineru \
@@ -117,7 +124,9 @@ ENV PATH="/opt/mineru/bin:$PATH" \
     MINERU_API_RETENTION_SECONDS=3600 \
     MINERU_API_ENABLE_FASTAPI_DOCS=0 \
     MINERU_API_CONCURRENCY=1 \
-    MINERU_API_TASK_TIMEOUT=3900
+    MINERU_API_TASK_TIMEOUT=3900 \
+    ORT_DISABLE_TELEMETRY=1 \
+    MINERU_TELEMETRY_DISABLED=1
 
 WORKDIR /home/mineru
 USER 10001:10001
