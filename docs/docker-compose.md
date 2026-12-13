@@ -215,6 +215,57 @@ curl -k -u '<name>:<password>' https://localhost/health
 
 Traefik uses file-based configuration (`docker/traefik/bioparser.yml`), runs as unprivileged user `65534:65534` (`nobody`), and does not mount the Docker socket, keeping the container isolated with dropped capabilities (`cap_drop: [ALL]`) and `read_only: true`.
 
+### Automated TLS with ACME / Let's Encrypt
+
+When BioParser is assigned a domain name, layer one of the two optional ACME overlays **after** `docker-compose.traefik.yml` so Traefik automatically obtains and renews public TLS certificates and persists them in the `traefik-acme` Docker volume (`/letsencrypt/acme.json`, mode `0600`):
+
+- **HTTP-01 challenge (`docker-compose.traefik-acme.yml`)** — for servers reachable on public ports 80 and 443. Port 80 (`TRAEFIK_HTTP_PORT`, default `80`) only serves ACME `/.well-known/acme-challenge/` requests and permanently redirects (`301`) everything else to HTTPS; no API or Basic Auth traffic is served over plain HTTP.
+- **DNS-01 challenge (`docker-compose.traefik-acme-dns.yml`)** — for servers behind a firewall/VPN or whenever port 80 must stay closed. Validates domain ownership via DNS TXT records using any Traefik/lego DNS provider (`cloudflare`, `hetzner`, `route53`, `digitalocean`, etc.).
+
+Both overlays require `TRAEFIK_DOMAIN`, `TRAEFIK_ACME_EMAIL`, and `TRAEFIK_USERS_FILE`. Set `TRAEFIK_BIND_ADDRESS=0.0.0.0` when exposing Traefik beyond loopback. Test with Let's Encrypt staging first so you do not hit production rate limits:
+
+```sh
+TRAEFIK_BIND_ADDRESS=0.0.0.0
+TRAEFIK_DOMAIN=bioparser.example.com
+TRAEFIK_ACME_EMAIL=ops@example.com
+# Test against staging first, then remove this line and recreate the traefik-acme volume for production:
+TRAEFIK_ACME_CASERVER=https://acme-staging-v02.api.letsencrypt.org/directory
+```
+
+#### Option A: HTTP-01 (`docker-compose.traefik-acme.yml`)
+
+```sh
+COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml:docker-compose.logging.yml:docker-compose.traefik.yml:docker-compose.traefik-acme.yml
+```
+
+Start and build the Traefik ACME image (`docker/traefik-acme.Dockerfile` pre-creates `/letsencrypt` owned by `65534:65534` mode `0700` so Traefik stays non-root and read-only):
+
+```sh
+docker compose up -d --build traefik
+```
+
+#### Option B: DNS-01 (`docker-compose.traefik-acme-dns.yml`)
+
+1. Copy `docker/traefik-acme/dns.env.example` to `docker/traefik-acme/dns.env` (gitignored).
+2. Store your DNS provider API token(s) as files inside `docker/traefik-acme/dns-secrets/` (gitignored, readable by uid `65534`, e.g. `chmod 644`) and reference them in `dns.env` via lego's `*_FILE` variables (for example `CF_DNS_API_TOKEN_FILE=/run/secrets/acme-dns/cf_dns_api_token`). No provider secret is stored in `.env` or container environment variables.
+3. Configure `.env`:
+
+```sh
+COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml:docker-compose.logging.yml:docker-compose.traefik.yml:docker-compose.traefik-acme-dns.yml
+TRAEFIK_ACME_DNS_PROVIDER=cloudflare
+TRAEFIK_ACME_DNS_ENV_FILE=./docker/traefik-acme/dns.env
+# Optional delay before TXT propagation checks (e.g. 30s):
+# TRAEFIK_ACME_DNS_DELAY=0s
+```
+
+4. Start Traefik:
+
+```sh
+docker compose up -d --build traefik
+```
+
+> **Note:** On OpenShift/OKD, TLS certificates are already provisioned automatically by the cluster's edge Route; these ACME overlays are only for Docker Compose deployments.
+
 ## Test prompt
 
 `scripts/test_prompt.py` sends one prompt to vLLM. It does not go through the FastAPI app. Needs [uv](https://docs.astral.sh/uv/) and Python 3.13 on the host (`uv sync`).

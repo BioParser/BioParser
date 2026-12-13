@@ -228,6 +228,28 @@ jobs:
           validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.dev.yml
           validate -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.dev.yml
           validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.dev.yml
+          # ACME overlays must reject missing required domain/email/DNS variables.
+          if validate -f docker-compose.yml -f docker-compose.cpu.yml \
+              -f docker-compose.traefik.yml -f docker-compose.traefik-acme.yml 2>/dev/null; then
+            echo "docker-compose.traefik-acme.yml accepted missing TRAEFIK_DOMAIN/TRAEFIK_ACME_EMAIL" >&2
+            exit 1
+          fi
+          if TRAEFIK_DOMAIN=bioparser.example.com TRAEFIK_ACME_EMAIL=ops@example.com \
+              validate -f docker-compose.yml -f docker-compose.cpu.yml \
+              -f docker-compose.traefik.yml -f docker-compose.traefik-acme-dns.yml 2>/dev/null; then
+            echo "docker-compose.traefik-acme-dns.yml accepted missing DNS provider/env file" >&2
+            exit 1
+          fi
+          TRAEFIK_DOMAIN=bioparser.example.com TRAEFIK_ACME_EMAIL=ops@example.com \
+            validate -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.traefik-acme.yml
+          TRAEFIK_DOMAIN=bioparser.example.com TRAEFIK_ACME_EMAIL=ops@example.com \
+            validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.traefik-acme.yml
+          TRAEFIK_DOMAIN=bioparser.example.com TRAEFIK_ACME_EMAIL=ops@example.com \
+            TRAEFIK_ACME_DNS_PROVIDER=cloudflare TRAEFIK_ACME_DNS_ENV_FILE=docker/traefik-acme/dns.env.example \
+            validate -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.traefik-acme-dns.yml
+          TRAEFIK_DOMAIN=bioparser.example.com TRAEFIK_ACME_EMAIL=ops@example.com \
+            TRAEFIK_ACME_DNS_PROVIDER=cloudflare TRAEFIK_ACME_DNS_ENV_FILE=docker/traefik-acme/dns.env.example \
+            validate -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.logging.yml -f docker-compose.traefik.yml -f docker-compose.traefik-acme-dns.yml
 
       # The stack tests build images and start containers: only for a change that can move
       # a secret or change the Compose services, the images or the Grafana dashboards. They

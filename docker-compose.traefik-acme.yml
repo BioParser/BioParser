@@ -1,0 +1,65 @@
+# Optional ACME / Let's Encrypt TLS certificate provisioning via HTTP-01 challenge.
+# Layer AFTER docker-compose.traefik.yml in COMPOSE_FILE:
+#   ...:docker-compose.traefik.yml:docker-compose.traefik-acme.yml
+#
+# Port 80 is opened solely for ACME HTTP-01 challenges (/.well-known/acme-challenge/)
+# and permanent HTTP -> HTTPS redirects. No API or Basic Auth traffic is served over HTTP.
+# For deployments where port 80 cannot be exposed, use docker-compose.traefik-acme-dns.yml instead.
+
+x-require-traefik-domain: ${TRAEFIK_DOMAIN:?set TRAEFIK_DOMAIN in .env to your public domain name}
+x-require-traefik-acme-email: ${TRAEFIK_ACME_EMAIL:?set TRAEFIK_ACME_EMAIL in .env to an email address for Let's Encrypt expiry notices}
+
+services:
+  traefik:
+    image: bioparser-traefik-acme
+    build:
+      context: .
+      dockerfile: docker/traefik-acme.Dockerfile
+    environment:
+      TRAEFIK_DOMAIN: ${TRAEFIK_DOMAIN}
+    command:
+      # HTTP (80): ACME HTTP-01 solver + permanent redirect to HTTPS (never serves API/Basic Auth)
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.aliasHeadersStrategy=delete
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.web.http.redirections.entrypoint.permanent=true
+      # HTTPS (443): API entry point with header and encoded-path hardening
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.aliasHeadersStrategy=delete
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedSlash=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedBackSlash=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedNullCharacter=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedSemicolon=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedPercent=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedQuestionMark=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedHash=false
+      # Automated ACME certificate resolver (HTTP-01)
+      - --certificatesresolvers.letsencrypt.acme.email=${TRAEFIK_ACME_EMAIL}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.caserver=${TRAEFIK_ACME_CASERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge=true
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      # Dynamic file provider pointing to the ACME router config (avoids Docker socket)
+      - --providers.file.filename=/etc/traefik/acme-conf.d/bioparser.yml
+      - --providers.file.watch=true
+      # Internal health check ping endpoint
+      - --ping=true
+      - --ping.entrypoint=ping
+      - --entrypoints.ping.address=:8082
+      - --entrypoints.ping.http.aliasHeadersStrategy=delete
+      # Logging (JSON format to integrate seamlessly with Loki/Alloy logging stack)
+      - --log.level=${TRAEFIK_LOG_LEVEL:-INFO}
+      - --log.format=json
+      - --accesslog=true
+      - --accesslog.format=json
+      - --global.checknewversion=false
+      - --global.sendanonymoususage=false
+    ports:
+      - "${TRAEFIK_BIND_ADDRESS:-127.0.0.1}:${TRAEFIK_HTTP_PORT:-80}:80"
+    volumes:
+      - ./docker/traefik-acme/bioparser.yml:/etc/traefik/acme-conf.d/bioparser.yml:ro
+      - traefik-acme:/letsencrypt
+
+volumes:
+  traefik-acme:
