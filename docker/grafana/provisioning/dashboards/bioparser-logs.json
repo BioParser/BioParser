@@ -15,11 +15,26 @@
       }
     ]
   },
-  "description": "Logs of every container in this Compose project. Source: docker/grafana/provisioning/dashboards/bioparser-logs.json",
+  "description": "Logs of every container in this Compose project, with a filter by service and by text. Source: docker/grafana/provisioning/dashboards/bioparser-logs.json",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
-  "links": [],
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [
+        "bioparser"
+      ],
+      "targetBlank": false,
+      "title": "BioParser dashboards",
+      "tooltip": "",
+      "type": "dashboards",
+      "url": ""
+    }
+  ],
   "panels": [
     {
       "datasource": {
@@ -78,7 +93,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=~\"$service\"} [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"$service\"} |= `$search` [$__range]))",
           "queryType": "instant",
           "refId": "A"
         }
@@ -147,7 +162,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=~\"$service\"} | detected_level=~\"error|critical|fatal\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"$service\"} |= `$search` | detected_level=~\"error|critical|fatal\" [$__range]))",
           "queryType": "instant",
           "refId": "A"
         }
@@ -216,7 +231,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum(count_over_time({service_name=~\"$service\"} | detected_level=\"warn\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"$service\"} |= `$search` | detected_level=\"warn\" [$__range]))",
           "queryType": "instant",
           "refId": "A"
         }
@@ -433,7 +448,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} [$__auto]))",
+          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `$search` [$__auto]))",
           "legendFormat": "{{service_name}}",
           "queryType": "range",
           "refId": "A"
@@ -495,7 +510,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} | detected_level=~\"error|critical|fatal\" [$__auto]))",
+          "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `$search` | detected_level=~\"error|critical|fatal\" [$__auto]))",
           "legendFormat": "{{service_name}}",
           "queryType": "range",
           "refId": "A"
@@ -710,7 +725,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (detected_level) (count_over_time({service_name=~\"$service\"} [$__auto]))",
+          "expr": "sum by (detected_level) (count_over_time({service_name=~\"$service\"} |= `$search` [$__auto]))",
           "legendFormat": "{{detected_level}}",
           "queryType": "range",
           "refId": "A"
@@ -751,7 +766,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "{service_name=~\"$service\"} | detected_level=~\"warn|error|critical|fatal\"",
+          "expr": "{service_name=~\"$service\"} |= `$search` | detected_level=~\"warn|error|critical|fatal\"",
           "maxLines": 200,
           "queryType": "range",
           "refId": "A"
@@ -792,7 +807,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "{service_name=~\"$service\"}",
+          "expr": "{service_name=~\"$service\"} |= `$search`",
           "maxLines": 500,
           "queryType": "range",
           "refId": "A"
@@ -836,6 +851,24 @@
         "regex": "",
         "sort": 1,
         "type": "query"
+      },
+      {
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "Shows only the lines that contain this text, for example a job id or a document checksum. Leave it empty for all lines.",
+        "label": "Line contains",
+        "name": "search",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "query": "",
+        "type": "textbox"
       }
     ]
   },

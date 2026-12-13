@@ -114,8 +114,10 @@ services:
       # The bundled Loki data source stays at the image's version.
       GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
       # Logs Drilldown is not in the image: Grafana downloads it from grafana.com
-      # bump it together with the Grafana image.
-      GF_PLUGINS_PREINSTALL: grafana-lokiexplore-app@3.0.0
+      # bump it together with the Grafana image. _SYNC installs it before the start:
+      # provisioning/plugins sets its default time range, and Grafana does not start
+      # when that plugin is missing. The grafana-data volume keeps the download.
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-lokiexplore-app@3.0.0
       # This migration needs the disabled prometheus plugin and logs two errors
       # at every start. There are no Prometheus data sources to migrate.
       GF_FEATURE_TOGGLES_prometheusTypeMigration: "false"
@@ -131,6 +133,7 @@ services:
     volumes:
       - ./docker/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./docker/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./docker/grafana/provisioning/plugins:/etc/grafana/provisioning/plugins:ro
       - grafana-data:/var/lib/grafana
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
