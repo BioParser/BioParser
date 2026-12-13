@@ -258,6 +258,12 @@ frontend/dist/
 
 # Traefik Basic Auth users hold password hashes. See docker/traefik/users.example.
 docker/traefik/users
+# Traefik ACME DNS-01 provider config, secrets, and local acme.json files.
+docker/traefik/acme.json
+docker/traefik-acme/acme.json
+docker/traefik-acme/dns.env
+docker/traefik-acme/dns-secrets/*
+!docker/traefik-acme/dns-secrets/.gitkeep
 .artifacts/
 
 # MinerU parity harness output.

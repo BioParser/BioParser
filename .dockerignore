@@ -190,6 +190,11 @@ activemq-data/
 # Compose mounts these at runtime. They never go into an image. The line is the same as in
 # .gitignore: Docker matches each pattern from the root of the build context.
 /secrets/
+/docker/traefik/users
+/docker/traefik/acme.json
+/docker/traefik-acme/acme.json
+/docker/traefik-acme/dns.env
+/docker/traefik-acme/dns-secrets/
 
 # SSH / private keys
 .ssh/

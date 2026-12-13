@@ -1,0 +1,37 @@
+# Traefik dynamic configuration for BioParser API with ACME / Let's Encrypt TLS.
+# Keeps the same rate limit, Basic Auth secret, and backend service as docker/traefik/bioparser.yml,
+# adding Host() domain matching and the letsencrypt certificate resolver.
+# Traefik's file provider renders Go text/template expressions (env "TRAEFIK_DOMAIN").
+
+http:
+  routers:
+    # Router for encrypted HTTPS traffic on the configured domain
+    bioparser:
+      rule: 'Host(`{{ env "TRAEFIK_DOMAIN" }}`)'
+      entryPoints:
+        - "websecure"
+      service: "bioparser"
+      middlewares:
+        # The rate limit runs first. It also limits the Basic Auth password tries.
+        - "bioparser-ratelimit"
+        - "bioparser-auth"
+      tls:
+        certResolver: "letsencrypt"
+
+  middlewares:
+    # A token bucket for each client IP address, identical to docker/traefik/bioparser.yml.
+    bioparser-ratelimit:
+      rateLimit:
+        average: 20
+        period: 1s
+        burst: 20
+    bioparser-auth:
+      basicAuth:
+        # The Compose secret from TRAEFIK_USERS_FILE. The repository ships no users.
+        usersFile: "/run/secrets/traefik_users"
+
+  services:
+    bioparser:
+      loadBalancer:
+        servers:
+          - url: "http://bioparser:8080"
