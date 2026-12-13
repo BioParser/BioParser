@@ -144,7 +144,9 @@ Port 8080 still serves the UI that was built into the API image. That copy does 
 
 ## Logs
 
-Open `http://localhost:3000` and log in as `admin`. The home page is the **BioParser logs** dashboard: log lines, errors and warnings per service, the health checks that the API, MinerU and vLLM passed, API requests by status code, and the newest errors. Its source is `docker/grafana/provisioning/dashboards/bioparser-logs.json`. Grafana picks up changes to that file within 30 seconds; changes made in the Grafana UI cannot be saved.
+Open `http://localhost:3000` and log in as `admin`. The home page is the **BioParser overview** dashboard: the state and uptime of each service, and errors per service. One more dashboard shows all log lines (**BioParser logs**). Their files are in `docker/grafana/provisioning/dashboards/`. Grafana picks up changes to these files within 30 seconds; changes made in the Grafana UI cannot be saved. [logs-quick-guide.md](logs-quick-guide.md) explains each dashboard.
+
+All panels come from log lines. No service publishes metrics. The state and uptime panels read the lines of `container-status`. Every 60 seconds it writes one JSON line for each container.
 
 **Drilldown → Logs** lists the services and their log volume. It lists only the services that wrote lines in its time range, so it opens on the last 7 days, the time Loki keeps logs: some services write lines almost only when they start. `docker/grafana/provisioning/plugins/logs-drilldown.yaml` sets this range. Grafana must install the plugin before it reads this file, so `GF_PLUGINS_PREINSTALL_SYNC` names it. **Explore** takes LogQL queries, for example:
 
