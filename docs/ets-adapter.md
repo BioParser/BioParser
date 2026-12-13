@@ -92,7 +92,7 @@ BioParser records the source document once on the dataset and records only cited
 
 | Term | ETS v0.10 role | Where BioParser stores it | Value |
 |---|---|---|---|
-| `bibliographicCitation` | Dataset metadata (`dcterms:bibliographicCitation`) | `EtsResult.bibliographicCitation` / `GET /api/jobs/{job_id}/ets` | Source document citation; currently uses `document_checksum` until bibliographic metadata is extracted or supplied. |
+| `bibliographicCitation` | Dataset metadata (`dcterms:bibliographicCitation`) | `ExtractionArtifact.bibliographicCitation`, copied onto `EtsResult` / `GET /api/jobs/{job_id}/ets` | The extractor's article citation. Null when the extractor did not set one. The string has no evidence range. |
 | `author` | Dataset metadata | `EtsResult.author` / `GET /api/jobs/{job_id}/ets` | Dataset author; defaults to `BioParser` (`DEFAULT_DATASET_AUTHOR`). |
 | `references` | Measurement row term (`dcterms:references`) | `EtsRow.references` (from `Observation.references`) | The source the paper cites for that value. Stays empty (`null`) when the paper itself produced the measurement ("Original study"), because the paper is already recorded once as `bibliographicCitation`. |
 

@@ -130,14 +130,13 @@ def cancelled_body_full(
 
 def _ets_rows(
     loaded: LoadedExtractionEts,
-    bibliographic_citation: str,
     job_id: object,
     edits: list[StoredEdit],
 ) -> EtsRowsResponse:
     """Map one parsed artifact into the public ETS body."""
     try:
         citation, author = ensure_ets_dataset_metadata(
-            bibliographic_citation,
+            loaded.artifact.bibliographicCitation,
             DEFAULT_DATASET_AUTHOR,
         )
         rows = apply_job_edits(loaded.extractor_rows, edits)
@@ -161,8 +160,6 @@ async def job_ets_rows(
         loaded = await load_job_extraction_ets_for_done_job(
             storage, state.extract_result_ref, state.job_id
         )
-        return await asyncio.to_thread(
-            _ets_rows, loaded, state.document_checksum, state.job_id, edits
-        )
+        return await asyncio.to_thread(_ets_rows, loaded, state.job_id, edits)
     except (ExtractionArtifactLoadError, InvalidExtractionArtifact) as exc:
         raise_http_for_extraction_artifact_error(exc)

@@ -23,8 +23,9 @@ def checked_artifact(
     """``returned``, checked again. Raises ``ExtractionFailedError`` when a check fails.
 
     The artifact must match the schema, name ``extractor`` and the ``version`` the caller
-    resolved for this run (they also fix its storage path), and every range must be the
-    slice it names.
+    resolved for this run (they also fix its storage path), and every observation range
+    must be the slice it names. ``bibliographicCitation`` is a plain string with no
+    range, so this check does not ground it.
     """
     try:
         artifact = ExtractionArtifact.model_validate(returned.model_dump())

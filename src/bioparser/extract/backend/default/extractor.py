@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from bioparser.extract.backend.default.blocks import (
@@ -36,6 +37,21 @@ from bioparser.services.vllm.vllm import (
 LOGGER = logging.getLogger(__name__)
 
 _NO_TOKEN = "no"
+
+
+def article_citation(records: Sequence[Mapping[str, str]]) -> str | None:
+    """First non-empty model ``ref`` (the ``references`` column).
+
+    The model writes this once as a Harvard citation of the article. The string
+    is not located in the parsed text, so the artifact stores it without evidence.
+    """
+    for record in records:
+        text = record.get("references", "").strip()
+        if text:
+            return text
+    return None
+
+
 _MIN_BLOCK_CHARS = 1_000
 _MIN_COMPLETION_RESERVE = 256
 
@@ -183,6 +199,7 @@ class DefaultExtractor:
             return ExtractionArtifact(
                 extractor=DEFAULT_EXTRACTOR_NAME,
                 extractor_version=EXTRACTOR_VERSIONS[DEFAULT_EXTRACTOR_NAME],
+                bibliographicCitation=article_citation(records),
                 observations=observations,
             )
         except VLLMSchemaError as exc:

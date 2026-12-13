@@ -3924,9 +3924,16 @@
       "EtsRowsResponse": {
         "properties": {
           "bibliographicCitation": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Bibliographiccitation"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bibliographiccitation",
+            "description": "Article citation from the extraction artifact, or null when the extractor did not set one. The string is not grounded."
           },
           "author": {
             "type": "string",
@@ -3969,6 +3976,18 @@
             "minLength": 1,
             "title": "Extractor Version"
           },
+          "bibliographicCitation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bibliographiccitation",
+            "description": "Article citation supplied by the extractor, or null. Not grounded: the text has no evidence range in the parsed paper."
+          },
           "observations": {
             "items": {
               "$ref": "#/components/schemas/Observation"
@@ -3984,7 +4003,7 @@
           "extractor_version"
         ],
         "title": "ExtractionArtifact",
-        "description": "Versioned extraction result stored for a job."
+        "description": "Versioned extraction result stored for a job.\n\nbibliographicCitation is the one field without evidence. An extractor that\nalready has an article citation may store that string here. It stays null\notherwise. Observation fields stay grounded."
       },
       "FailedJobFullResponse": {
         "properties": {

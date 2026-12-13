@@ -80,7 +80,10 @@ function stubApi(ets: () => Response, extraction?: ExtractionArtifact) {
 }
 
 function stubRows(rows: EtsRow[], extraction?: ExtractionArtifact) {
-  stubApi(() => Response.json({ rows }), extraction);
+  stubApi(
+    () => Response.json({ rows, author: "BioParser", bibliographicCitation: null }),
+    extraction,
+  );
 }
 
 function stubMatchMedia(matches = true) {
@@ -164,6 +167,23 @@ afterEach(() => {
 });
 
 describe("JobDetailPage results", () => {
+  it("shows dataset metadata above the observation table", async () => {
+    const citation = "Doe, J. (2024)";
+    stubApi(() =>
+      Response.json({
+        rows: [etsRow()],
+        author: "BioParser",
+        bibliographicCitation: citation,
+      }),
+    );
+    renderPage();
+    await screen.findByRole("table");
+    expect(screen.getByRole("heading", { name: "Extracted Data" })).toBeDefined();
+    const region = screen.getByRole("region", { name: "Dataset metadata" });
+    expect(within(region).getByText(citation)).toBeDefined();
+    expect(within(region).getByText("BioParser")).toBeDefined();
+  });
+
   it("shows one row per ETS row with taxon, trait, reported value and flag", async () => {
     stubRows([
       etsRow(),
@@ -596,7 +616,11 @@ describe("JobDetailPage results", () => {
     const { name, type, text } = await savedText(0);
     expect(name).toBe(`study-${JOB_ID}.json`);
     expect(type).toBe("application/json");
-    expect(JSON.parse(text)).toEqual({ rows });
+    expect(JSON.parse(text)).toEqual({
+      rows,
+      author: "BioParser",
+      bibliographicCitation: null,
+    });
   });
 
   it("says the results cannot be read on artifact_invalid, and offers no downloads", async () => {

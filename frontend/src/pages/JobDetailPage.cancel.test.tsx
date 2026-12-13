@@ -101,7 +101,7 @@ function stubApi(stored: () => JobList[number], cancel: () => Response) {
     if (init?.method === "POST") return cancel();
     if (String(path).endsWith("/ets")) {
       return Response.json({
-        bibliographicCitation: metadata.document_checksum,
+        bibliographicCitation: null,
         author: "BioParser",
         rows: [],
       });

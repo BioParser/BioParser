@@ -66,7 +66,7 @@ function mount(
     if (url.startsWith("/api/jobs?")) return new Promise<Response>(() => {});
     if (url.endsWith("/ets")) {
       return Response.json({
-        bibliographicCitation: stored.document_checksum,
+        bibliographicCitation: null,
         author: "BioParser",
         rows: [],
       });

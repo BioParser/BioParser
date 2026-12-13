@@ -60,6 +60,16 @@ describe("toCsv", () => {
     expect(toCsv([], DATASET)).toBe(`${CSV_COLUMNS.join(",")}\r\n`);
   });
 
+  it("writes a null bibliographic citation as an empty field", () => {
+    const [, line] = toCsv([row()], {
+      bibliographicCitation: null,
+      author: "BioParser",
+    }).split("\r\n");
+    const fields = parseRecord(line);
+    expect(fields[CSV_COLUMNS.indexOf("bibliographicCitation")]).toBe("");
+    expect(fields[CSV_COLUMNS.indexOf("author")]).toBe("BioParser");
+  });
+
   it("writes null and a missing references value as an empty field", () => {
     const [, line] = toCsv([row({ references: null })], DATASET).split("\r\n");
     const fields = parseRecord(line);

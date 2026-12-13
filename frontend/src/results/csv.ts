@@ -15,7 +15,7 @@ export function csvField(value: string | boolean | null | undefined): string {
 }
 
 export type CsvDatasetMetadata = {
-  bibliographicCitation: string;
+  bibliographicCitation: string | null;
   author: string;
 };
 

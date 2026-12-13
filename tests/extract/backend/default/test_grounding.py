@@ -111,8 +111,8 @@ def test_ground_records_grounds_table_and_text_observations_and_passes_checks() 
     artifact = ExtractionArtifact(
         extractor="default", extractor_version="4", observations=observations
     )
-    result = to_ets_dataset(artifact, bibliographic_citation="doc-1")
-    assert result.bibliographicCitation == "doc-1"
+    result = to_ets_dataset(artifact)
+    assert result.bibliographicCitation is None
     rows = result.rows
     table_row, text_row = rows[0], rows[1]
 
