@@ -44,6 +44,9 @@ services:
     environment:
       # huggingface_hub reads the token from this file, not from ~/.cache/huggingface/token.
       HF_TOKEN_PATH: /run/secrets/hf_token
+      # No usage reports to stats.vllm.ai. The GPU image sends one at start and then one every
+      # 10 minutes; the CPU image sends none. vLLM counts only the value "1".
+      VLLM_NO_USAGE_STATS: "1"
     secrets: [hf_token]
     volumes:
       - ${HF_CACHE_DIR:-${USERPROFILE:-${HOME}}/.cache/huggingface}:/root/.cache/huggingface

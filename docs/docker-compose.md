@@ -70,6 +70,8 @@ Inside Compose, the extractor worker uses `BIOPARSER_VLLM_BASE_URL=http://vllm:8
 
 Weights cache on the host at `~/.cache/huggingface` (or `%USERPROFILE%/.cache/huggingface` on Windows; override with `HF_CACHE_DIR`).
 
+The `vllm` service sets `VLLM_NO_USAGE_STATS=1`. Without it, the GPU image of vLLM sends a usage report to `stats.vllm.ai` at start and then one every 10 minutes: hardware, cloud provider, model architecture and engine settings. vLLM counts only the value `1`.
+
 ## Secrets
 
 `.env` holds no password, key or token. Each secret is a file in `secrets/`, which Git and the image build ignore. Compose mounts the file as a [Docker secret](https://docs.docker.com/compose/how-tos/use-secrets/) in `/run/secrets/`, only in the services that use it. `docker inspect`, the environment and the command lines show no secret.

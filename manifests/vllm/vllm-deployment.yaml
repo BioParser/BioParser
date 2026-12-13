@@ -52,6 +52,10 @@ spec:
               value: "/data/.cache/vllm"
             - name: PYTHONPATH
               value: "/etc/bioparser/vllm-cpu-patch"
+            # No usage reports to stats.vllm.ai. vLLM 0.34 sends them only from its GPU worker, so
+            # this CPU image sends none, but an image update can change that. Only "1" counts.
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
           ports:
             - containerPort: 8000
           startupProbe:
