@@ -33,7 +33,7 @@ from bioparser.jobs.queue import (
     is_shutdown_cancellation,
 )
 from bioparser.jobs.state import WAITING_STATUSES, WaitingService
-from bioparser.logging_config import log_context
+from bioparser.logging_config import log_context, stopwatch
 
 LOGGER = logging.getLogger(__name__)
 
@@ -112,23 +112,35 @@ class StageJobHandler[T: JobMessage]:
             # UUID() raises AttributeError, not TypeError, for a non-string such as an int.
             return
         with log_context(job_id=str(job_id)):
-            LOGGER.error(
-                "queue message is malformed and can never be processed. "
-                "Marking the job failed (internal_error)"
-            )
-            await self._mark_failed(job_id, "internal_error")
+            recorded = await self._mark_failed(job_id, "internal_error")
+            fields = {"stage": self._claim_status, "error_code": "internal_error"}
+            if recorded:
+                LOGGER.error(
+                    "queue message is malformed and can never be processed. "
+                    "Marked the job failed (internal_error)",
+                    extra=fields,
+                )
+            else:
+                LOGGER.info(
+                    "queue message is malformed and can never be processed. "
+                    "Not marking the job failed (internal_error)",
+                    extra=fields,
+                )
 
     async def on_failed(self, message: T, exc: BaseException) -> None:
         code = _give_up_code(exc)
         with log_context(job_id=str(message.job_id)):
             recorded = await self._mark_failed(message.job_id, code)
+            fields = {"stage": self._claim_status, "error_code": code}
             if recorded:
                 LOGGER.error(
-                    f"giving up after {type(exc).__name__}. Marked the job failed ({code})"
+                    f"giving up after {type(exc).__name__}. Marked the job failed ({code})",
+                    extra=fields,
                 )
             else:
                 LOGGER.info(
-                    f"giving up after {type(exc).__name__}. Not marking the job failed ({code})"
+                    f"giving up after {type(exc).__name__}. Not marking the job failed ({code})",
+                    extra=fields,
                 )
 
     async def run(self, state: JobState) -> None:
@@ -156,9 +168,14 @@ class StageJobHandler[T: JobMessage]:
                     task.uncancel()
                 raise PermanentJobFailure("timeout") from exc
         except PermanentJobFailure as exc:
-            # mark_failed also clears a recorded wait.
-            LOGGER.error(f"stage failed. Marking the job failed ({exc.code})")
-            await self._mark_failed(job_id, exc.code)
+            # mark_failed also clears a recorded wait. It records nothing when the job moved
+            # on, for example after a cancel: then the job panels count no failed stage.
+            recorded = await self._mark_failed(job_id, exc.code)
+            fields = {"stage": self._claim_status, "error_code": exc.code}
+            if recorded:
+                LOGGER.error(f"stage failed. Marked the job failed ({exc.code})", extra=fields)
+            else:
+                LOGGER.info(f"stage failed. Not marking the job failed ({exc.code})", extra=fields)
 
     async def _load_claim_and_run(self, job_id: UUID) -> None:
         try:
@@ -192,12 +209,19 @@ class StageJobHandler[T: JobMessage]:
                 raise
         if not await self._mark_running(state):
             return
+        # One line when the stage starts and one when it ends, for the job panels in
+        # Grafana. A failure logs its own line with error_code.
+        LOGGER.info("stage started", extra={"stage": self._claim_status})
+        elapsed_ms = stopwatch()
         try:
             await self.run(state)
         except asyncio.CancelledError:
             if is_shutdown_cancellation():
                 await self._release_claim(state.job_id)
             raise
+        LOGGER.info(
+            "stage finished", extra={"stage": self._claim_status, "duration_ms": elapsed_ms()}
+        )
 
     async def _mark_running(self, state: JobState) -> bool:
         claim = self._claim_status
@@ -218,7 +242,8 @@ class StageJobHandler[T: JobMessage]:
         if outcome == "exhausted":
             LOGGER.error(
                 f"{claim} was already claimed {self._max_claims} times. "
-                "Marked the job failed (retries_exhausted)"
+                "Marked the job failed (retries_exhausted)",
+                extra={"stage": claim, "error_code": "retries_exhausted"},
             )
             return False
         if outcome == "missing":
