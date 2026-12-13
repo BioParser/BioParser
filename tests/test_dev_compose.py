@@ -370,6 +370,8 @@ def test_dev_overlay_reloads_edited_code_only() -> None:
         "loki",
         "alloy",
         "grafana",
+        "docker-api",
+        "container-status",
         "traefik",
     ):
         assert left_alone not in services

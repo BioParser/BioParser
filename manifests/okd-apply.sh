@@ -46,8 +46,8 @@ Not in the default apply:
                  applies them once: the role edit can neither make nor read a Role.
 
 The logging and traefik phases make ConfigMaps from repository files (loki-config,
-alloy-config, grafana-datasources, grafana-dashboards and traefik-config) and apply them
-server-side. list prints only manifest files.
+alloy-config, grafana-plugins-config, grafana-datasources, grafana-dashboards and
+traefik-config) and apply them server-side. list prints only manifest files.
 
 Secrets are not applied by this script. See manifests/README.md.
 
@@ -221,6 +221,7 @@ generated_configmaps() {
       printf '%s\t%s\n' \
         loki-config "$ROOT/docker/loki/loki.yaml" \
         alloy-config "$MANIFESTS/logging/config.alloy" \
+        grafana-plugins-config "$ROOT/docker/grafana/provisioning/plugins" \
         grafana-datasources "$ROOT/docker/grafana/provisioning/datasources" \
         grafana-dashboards "$ROOT/docker/grafana/provisioning/dashboards"
       ;;
