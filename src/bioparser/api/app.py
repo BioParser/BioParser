@@ -29,6 +29,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from bioparser import __version__
 from bioparser.artifact_paths import pdf_path
 from bioparser.db import documents as document_queries
 from bioparser.db import engine as database
@@ -214,7 +215,7 @@ router = APIRouter()
 
 def create_app() -> FastAPI:
     """Build an isolated FastAPI application instance with all API and UI routes."""
-    application = FastAPI(lifespan=lifespan)
+    application = FastAPI(title="BioParser", version=__version__, lifespan=lifespan)
     application.add_middleware(
         TypedRequestBodyLimitMiddleware,
         max_body_size=max_body_bytes,

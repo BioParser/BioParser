@@ -84,6 +84,7 @@ Everything else is internal to the Compose network. Published ports bind to `127
 | Work on the PDF parser or the extractor | [docs/parser.md](docs/parser.md), [docs/extractor.md](docs/extractor.md) |
 | Train or evaluate the extraction models | [BioParser/fine-tuning](https://github.com/BioParser/fine-tuning) |
 | Contribute code | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Cut a release | [docs/releasing.md](docs/releasing.md) |
 | See what is still open | [docs/further-development.md](docs/further-development.md) |
 
 The full index is in [docs/README.md](docs/README.md).

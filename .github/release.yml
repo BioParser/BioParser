@@ -1,0 +1,63 @@
+# The sections of the release notes that GitHub generates. These notes come from the "Generate
+# release notes" button, from `gh release create --generate-notes` and from the Release workflow
+# (.github/workflows/release.yml).
+#
+# GitHub puts each merged pull request in the first section that has one of its labels. The PR
+# title workflow (.github/workflows/pr-title.yml) sets the "type: <type>" label and the
+# "breaking change" label from the Conventional Commits title of the pull request. Dependabot sets
+# the "dependencies" label. Legacy repository labels (security, feature, bug, documentation,
+# infra, internal) are also mapped so historical pull requests categorize cleanly. See
+# docs/releasing.md.
+changelog:
+  exclude:
+    labels:
+      - skip release notes
+  categories:
+    - title: 💥 Breaking changes
+      labels:
+        - breaking change
+    - title: 🔒 Security
+      labels:
+        - security
+    - title: ✨ Features
+      labels:
+        - "type: feat"
+        - feature
+    - title: 🐛 Bug fixes
+      labels:
+        - "type: fix"
+        - bug
+    - title: ⚡ Performance
+      labels:
+        - "type: perf"
+    - title: ⏪ Reverts
+      labels:
+        - "type: revert"
+    # Before "Build and CI": Dependabot pull requests also have "type: build" or "type: ci".
+    - title: 📦 Dependencies
+      labels:
+        - dependencies
+    - title: 📝 Documentation
+      labels:
+        - "type: docs"
+        - documentation
+    - title: ♻️ Refactoring
+      labels:
+        - "type: refactor"
+    - title: 🧪 Tests
+      labels:
+        - "type: test"
+    - title: 🏗️ Build and CI
+      labels:
+        - "type: build"
+        - "type: ci"
+        - infra
+    - title: 🧹 Maintenance
+      labels:
+        - "type: chore"
+        - "type: style"
+        - internal
+    # Pull requests without a matching label, such as older pull requests before the PR title check.
+    - title: Other changes
+      labels:
+        - "*"

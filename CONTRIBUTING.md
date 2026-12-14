@@ -13,7 +13,7 @@ For product behaviour and deep technical reference, see [docs/README.md](docs/RE
 
 ## Pull requests
 
-1. Open a pull request from your branch into `main`.
+1. Open a pull request from your branch into `main` with a [Conventional Commits](docs/releasing.md#pull-request-titles) title (for example `feat(extract): ...` or `fix(api): ...`).
 2. Describe what changed and why. Link the issue when there is one. Use `Closes #n` or `Fixes #n` (for bugs) when this PR finishes the issue. Use `Related to #n` or `#n` in prose to link without auto-closing.
 3. **One review is required** before merge. The author cannot approve their own PR.
 4. Address review comments or discuss them, then get approval.
