@@ -128,10 +128,20 @@ export function JobDetailPage() {
   const mode: Mode = pane === "evidence" && evidenceReady ? "evidence" : "parse";
 
   const [split, setSplit] = useState(() => {
-    const saved = Number(localStorage.getItem(SPLIT_KEY));
-    return saved >= SPLIT_MIN && saved <= SPLIT_MAX ? saved : SPLIT_DEFAULT;
+    try {
+      const saved = Number(localStorage.getItem(SPLIT_KEY));
+      return saved >= SPLIT_MIN && saved <= SPLIT_MAX ? saved : SPLIT_DEFAULT;
+    } catch {
+      return SPLIT_DEFAULT;
+    }
   });
-  useEffect(() => localStorage.setItem(SPLIT_KEY, String(split)), [split]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SPLIT_KEY, String(split));
+    } catch {
+      // Ignore storage failures in restricted or full-quota environments.
+    }
+  }, [split]);
   const gridRef = useRef<HTMLDivElement>(null);
   const [track, setTrack] = useState({ width: 0, root: 16 });
   useLayoutEffect(() => {

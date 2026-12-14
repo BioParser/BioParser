@@ -77,62 +77,12 @@ class _HTMLTableParser(HTMLParser):
             self._eq_text = []
         self._eq_depth = 0
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "table":
-            self._table_depth += 1
+    def _close_cell(self) -> None:
+        if not self._in_cell:
             return
-        if self._table_depth != 1:
-            return
-        if tag == "tr":
-            self._row += 1
-            self._col = 0
-            return
-        if tag not in {"td", "th"}:
-            if self._in_cell:
-                if tag == "eq":
-                    if self._eq_depth == 0:
-                        self._eq_text = []
-                    self._eq_depth += 1
-                elif tag in {"sup", "sub"}:
-                    if self._script_depth == 0:
-                        self._script_tag = tag
-                        self._script_text = []
-                    self._script_depth += 1
-                elif tag == "br":
-                    self._active_buf().append(" ")
-            return
-        while (self._row, self._col) in self._occupied:
-            self._col += 1
-        attr = {key: value for key, value in attrs if value is not None}
-        self._rowspan, self._colspan = _parse_cell_spans(attr.get("rowspan"), attr.get("colspan"))
-        self._in_cell = True
-        self._text = []
-        self._eq_depth = 0
-        self._eq_text = []
-        self._script_tag = None
-        self._script_depth = 0
-        self._script_text = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "table":
-            self._table_depth = max(0, self._table_depth - 1)
-            return
-        if self._table_depth != 1 or not self._in_cell:
-            return
-        if tag in {"sup", "sub"}:
-            if self._script_depth > 0:
-                self._script_depth -= 1
-                if self._script_depth == 0:
-                    self._flush_script()
-            return
-        if tag == "eq":
-            if self._eq_depth > 0:
-                self._eq_depth -= 1
-                if self._eq_depth == 0:
-                    self._flush_eq()
-            return
-        if tag not in {"td", "th"}:
-            return
+        if self._script_depth > 0:
+            self._script_depth = 0
+            self._flush_script()
         self._flush_eq()
         text = "".join(self._text).strip()
         self.cells.append(
@@ -151,9 +101,84 @@ class _HTMLTableParser(HTMLParser):
         self._in_cell = False
         self._text = []
 
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table":
+            self._table_depth += 1
+            return
+        if self._table_depth != 1:
+            return
+        if tag == "tr":
+            if self._in_cell:
+                self._close_cell()
+            self._row += 1
+            self._col = 0
+            return
+        if tag not in {"td", "th"}:
+            if self._in_cell:
+                if tag == "eq":
+                    if self._eq_depth == 0:
+                        self._eq_text = []
+                    self._eq_depth += 1
+                elif tag in {"sup", "sub"}:
+                    if self._script_depth == 0:
+                        self._script_tag = tag
+                        self._script_text = []
+                    self._script_depth += 1
+                elif tag == "br":
+                    self._active_buf().append(" ")
+            return
+        if self._in_cell:
+            self._close_cell()
+        if self._row < 0:
+            self._row = 0
+            self._col = 0
+        while (self._row, self._col) in self._occupied:
+            self._col += 1
+        attr = {key: value for key, value in attrs if value is not None}
+        self._rowspan, self._colspan = _parse_cell_spans(attr.get("rowspan"), attr.get("colspan"))
+        self._in_cell = True
+        self._text = []
+        self._eq_depth = 0
+        self._eq_text = []
+        self._script_tag = None
+        self._script_depth = 0
+        self._script_text = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "table":
+            if self._table_depth == 1 and self._in_cell:
+                self._close_cell()
+            self._table_depth = max(0, self._table_depth - 1)
+            return
+        if self._table_depth != 1 or not self._in_cell:
+            return
+        if tag == "tr":
+            self._close_cell()
+            return
+        if tag in {"sup", "sub"}:
+            if self._script_depth > 0:
+                self._script_depth -= 1
+                if self._script_depth == 0:
+                    self._flush_script()
+            return
+        if tag == "eq":
+            if self._eq_depth > 0:
+                self._eq_depth -= 1
+                if self._eq_depth == 0:
+                    self._flush_eq()
+            return
+        if tag not in {"td", "th"}:
+            return
+        self._close_cell()
+
     def handle_data(self, data: str) -> None:
         if self._in_cell and self._table_depth == 1:
             self._active_buf().append(data)
+
+    def close(self) -> None:
+        super().close()
+        if self._in_cell:
+            self._close_cell()
 
 
 HTML_CELL_MAX_SPAN = 1000

@@ -32,12 +32,34 @@ export type CancelledJobFullResponse = Schemas["CancelledJobFullResponse"];
 export type JobList = JobStatusFullResponse[];
 export type JobStatus = JobList[number]["status"];
 
-export function listJobs(status: string, parser: string, signal?: AbortSignal): Promise<JobList> {
+const jobListTotals = new WeakMap<JobList, number>();
+
+export function jobListTotalCount(list: JobList | undefined): number | null {
+  return list ? (jobListTotals.get(list) ?? null) : null;
+}
+
+export async function listJobs(
+  status: string,
+  parser: string,
+  signal?: AbortSignal,
+  options?: { limit?: number; offset?: number },
+): Promise<JobList> {
   const params = new URLSearchParams();
   params.set("detail", "full");
   if (status) params.set("status", status);
   if (parser) params.set("parser", parser);
-  return apiFetch(`/api/jobs?${params}`, { signal });
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.offset !== undefined) params.set("offset", String(options.offset));
+  const response = await apiRequest(`/api/jobs?${params}`, { signal });
+  const totalHeader = response.headers.get("X-Total-Count");
+  const data = (await response.json()) as JobList;
+  if (totalHeader !== null) {
+    const parsed = Number.parseInt(totalHeader, 10);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) {
+      jobListTotals.set(data, parsed);
+    }
+  }
+  return data;
 }
 
 export type Readiness = { unavailable: string[] };
@@ -217,6 +239,8 @@ export function patchJobEtsEditsKeepalive(jobId: string, edits: JobEtsEditOp[]):
     headers,
     body: JSON.stringify({ edits }),
     keepalive: true,
+  }).catch(() => {
+    // Ignore keepalive network errors during page unload.
   });
 }
 
@@ -277,8 +301,15 @@ export function updateDocumentTitle(
 }
 
 // Every stored PDF, newest first.
-export function listDocuments(signal?: AbortSignal): Promise<DocumentMetadataResponse[]> {
-  return apiFetch("/api/documents", { signal });
+export function listDocuments(
+  signal?: AbortSignal,
+  options?: { limit?: number; offset?: number },
+): Promise<DocumentMetadataResponse[]> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  if (options?.offset !== undefined) params.set("offset", String(options.offset));
+  const query = params.size > 0 ? `?${params}` : "";
+  return apiFetch(`/api/documents${query}`, { signal });
 }
 
 // The parser artifact, from the job's `parsed` state on. 409 until then.

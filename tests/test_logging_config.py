@@ -398,14 +398,33 @@ def test_a_bad_level_leaves_logging_as_it_was() -> None:
     assert len(_our_handlers()) == 1
 
 
-def test_an_invalid_setting_at_import_is_logged_as_one_json_record(tmp_path: Path) -> None:
-    """a bad setting stopped the server with no log line, only a traceback."""
+def test_an_invalid_setting_at_startup_is_logged_as_one_json_record(tmp_path: Path) -> None:
+    """Importing api modules does not require production env vars; startup fails fast with one JSON record."""
     env = os.environ | {
         "BIOPARSER_LOG_LEVEL": "verbose",
         "BIOPARSER_REDIS_URL": "redis://:canary-redis-pass@redis:99999/0",
     }
+    # Clean import succeeds even with missing/invalid settings.
+    import_result = subprocess.run(
+        [sys.executable, "-c", "import bioparser.api.uploads, bioparser.api.app"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert import_result.returncode == 0, import_result.stderr
+
+    # Entering lifespan validates settings, logs one redacted CRITICAL JSON record, and fails fast.
     result = subprocess.run(
-        [sys.executable, "-c", "import bioparser.api.app"],
+        [
+            sys.executable,
+            "-c",
+            (
+                "from fastapi.testclient import TestClient; from bioparser.api.app import app\n"
+                "with TestClient(app): pass"
+            ),
+        ],
         cwd=tmp_path,  # no developer .env
         env=env,
         capture_output=True,

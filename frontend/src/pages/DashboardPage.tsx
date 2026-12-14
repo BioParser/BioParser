@@ -1,6 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router";
-import { ApiError, getReadiness, type JobList, type JobStatus, listJobs } from "../api/client";
+import {
+  ApiError,
+  getReadiness,
+  type JobList,
+  type JobStatus,
+  jobListTotalCount,
+  listJobs,
+} from "../api/client";
 import { jobsQueryKey, readinessQueryKey } from "../api/keys";
 import { shouldRetry } from "../api/queryClient";
 import type { DeletedJobState } from "../job/DeleteDialog";
@@ -106,6 +113,7 @@ export function DashboardPage() {
     refetchInterval: INTERVAL,
   });
   const all = jobs.data ?? [];
+  const totalJobs = jobListTotalCount(jobs.data);
   const items = waitingOnly ? all.filter((job) => waitingFor(job) !== null) : all;
   const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const page = Math.min(
@@ -261,7 +269,10 @@ export function DashboardPage() {
                   Previous
                 </button>
                 <span aria-live="polite">
-                  Page {page} of {pageCount} · {items.length} jobs
+                  Page {page} of {pageCount} ·{" "}
+                  {!waitingOnly && totalJobs !== null && totalJobs > items.length
+                    ? `Showing newest ${items.length} of ${totalJobs} jobs`
+                    : `${items.length} jobs`}
                 </span>
                 <button
                   type="button"

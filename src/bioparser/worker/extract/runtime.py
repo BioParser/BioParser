@@ -51,10 +51,19 @@ def main() -> None:
     setup_logging(settings.log_level)
     liveness = LivenessServer(settings.liveness_port)
     liveness.start()
+    queue: JobConsumer[ExtractJobMessage] | None = None
     try:
         queue, handler = build_worker(settings)
+        is_healthy = getattr(queue, "is_healthy", None)
+        if callable(is_healthy):
+            liveness.set_check(is_healthy)
         stop = Event()
         install_shutdown(stop)
         queue.consume(handler, stop=stop)
     finally:
-        liveness.close()
+        try:
+            close_queue = getattr(queue, "close", None)
+            if callable(close_queue):
+                close_queue()
+        finally:
+            liveness.close()

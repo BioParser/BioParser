@@ -7,11 +7,11 @@ from decimal import Decimal
 _MAX_LENGTH = 32
 # No exponent. A leading zero is allowed and removed by the parser.
 # "." is canonical; an unambiguous single decimal comma ("15,5", "−0,65") is also accepted.
-_NON_NEGATIVE = re.compile(r"^(?:\d+(?:[.,]\d+)?|\.\d+)$")
-_SIGNED = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)$")
-_INTEGER = re.compile(r"^[+-]?\d+$")
-_COMMA_DECIMAL = re.compile(r"^[+-]?\d+,\d+$")
-_THOUSANDS_ONLY = re.compile(r"^[1-9]\d{0,2},\d{3}$")
+_NON_NEGATIVE = re.compile(r"^(?:\d+(?:[.,]\d+)?|\.\d+)$", re.ASCII)
+_SIGNED = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)$", re.ASCII)
+_INTEGER = re.compile(r"^[+-]?\d+$", re.ASCII)
+_COMMA_DECIMAL = re.compile(r"^[+-]?\d+,\d+$", re.ASCII)
+_THOUSANDS_ONLY = re.compile(r"^[1-9]\d{0,2},\d{3}$", re.ASCII)
 
 
 def normalize_decimal_text(text: str) -> str:
@@ -45,9 +45,10 @@ def canonical_decimal(text: str) -> str | None:
 
 def parse_integer(text: str) -> int | None:
     """Integer, or None when the text is not one. A leading zero is removed."""
-    if len(text) > _MAX_LENGTH or _INTEGER.fullmatch(text) is None:
+    normalized = text.strip().replace("−", "-")
+    if len(normalized) > _MAX_LENGTH or _INTEGER.fullmatch(normalized) is None:
         return None
-    return int(text)
+    return int(normalized)
 
 
 def parse_decimal(text: str) -> float | None:

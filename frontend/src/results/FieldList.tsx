@@ -163,7 +163,12 @@ function EditableFieldList({
       return invalid;
     }
     if (columnShowsHandEditedNotice(column)) {
-      return [handEditedCode(warningStorageKey(column))];
+      const handCode = handEditedCode(warningStorageKey(column));
+      if (columnIsLocallyDirty(column)) {
+        return [handCode];
+      }
+      const persistedOther = fromRow.filter((code) => code !== handCode);
+      return [...persistedOther, handCode];
     }
     return fromRow;
   };
@@ -288,6 +293,10 @@ function EditableFieldList({
                     disabled={edit.saving}
                   >
                     <option value="">Empty</option>
+                    {columnInputValue(column) !== "" &&
+                      !vocabOptions(column).includes(columnInputValue(column)) && (
+                        <option value={columnInputValue(column)}>{columnInputValue(column)}</option>
+                      )}
                     {vocabOptions(column).map((option) => (
                       <option key={option} value={option}>
                         {vocabOptionLabel(column, option)}

@@ -64,6 +64,7 @@ describe("PdfViewer", () => {
     } as unknown as PDFDocumentProxy;
     render(<PdfViewer pdf={pdf} page={3} onPage={() => {}} />);
     await waitFor(() => expect(pdf.getPage).toHaveBeenCalled());
+    expect(await screen.findByRole("alert")).toBeDefined();
     await new Promise((resolve) => setTimeout(resolve, 50));
     window.removeEventListener("unhandledrejection", onRejection);
     expect(rejections).toEqual([]);

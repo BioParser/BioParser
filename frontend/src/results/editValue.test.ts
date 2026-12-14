@@ -10,6 +10,7 @@ describe("sanitizeEditValue", () => {
     expect(sanitizeEditValue("\n")).toBe("");
     expect(sanitizeEditValue("\u2028")).toBe("");
     expect(sanitizeEditValue("  spaced  ")).toBe("spaced");
+    expect(sanitizeEditValue("a   b\t\tc   d")).toBe("a b c d");
   });
 
   it("flags values over the shared max length", () => {

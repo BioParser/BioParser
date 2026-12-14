@@ -1,5 +1,5 @@
 {
-  "sex": ["male", "female", "subadult", "unknown", "hermaphrodite"],
+  "sex": ["male", "female", "subadult", "unknown", "hermaphrodite", "mixed"],
   "basisOfRecord": [
     "LivingSpecimen",
     "PreservedSpecimen",

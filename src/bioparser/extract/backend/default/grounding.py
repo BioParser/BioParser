@@ -145,13 +145,17 @@ def _flex_reference_pattern(tokens: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(r"[^\w\n]{0,5}".join(re.escape(t) for t in tokens), re.IGNORECASE)
 
 
+_THOUSANDS_GROUPED = re.compile(r"^[+-]?[1-9]\d{0,2}(?:,\d{3})+$", re.ASCII)
+
+
 def _canon_decimal(token: str) -> str | None:
-    if len(token) > _MAX_DECIMAL_TOKEN_LEN:
+    if len(token) > _MAX_DECIMAL_TOKEN_LEN or "_" in token:
         return None
     token = token.replace("−", "-")
-    cleaned = (
-        token.replace(",", "") if token.count(",") > 1 or "." in token else token.replace(",", ".")
-    )
+    if token.count(",") > 1 or "." in token or _THOUSANDS_GROUPED.fullmatch(token):
+        cleaned = token.replace(",", "")
+    else:
+        cleaned = token.replace(",", ".")
     try:
         dec = Decimal(cleaned)
         if not dec.is_finite() or abs(dec.adjusted()) > _MAX_DECIMAL_EXPONENT:

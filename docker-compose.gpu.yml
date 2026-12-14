@@ -69,6 +69,7 @@ services:
       memlock: -1
       stack: 67108864
     mem_limit: 16g
+    memswap_limit: 16g
     healthcheck:
       # Cold start includes weight load plus CUDA graph capture (~150s once cached).
       start_period: 300s

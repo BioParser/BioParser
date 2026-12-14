@@ -13,7 +13,17 @@ from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -36,7 +46,6 @@ from bioparser.jobs import (
 )
 from bioparser.jobs.queue import (
     JobQueueError,
-    JobSubmitter,
     ParseJobMessage,
 )
 from bioparser.jobs.queue.dramatiq import DramatiqJobSubmitter
@@ -83,8 +92,9 @@ from .errors import (
 )
 from .ets_edits_apply import (
     InvalidEtsEdit,
-    prepare_patch_ets_edits,
+    normalize_patch_ets_edits,
     raise_http_for_invalid_ets_edit,
+    verify_projected_ets_edits_async,
 )
 from .extraction_artifact import (
     ExtractionArtifactLoadError,
@@ -149,9 +159,17 @@ async def _failure_logged_redacted(phase: str) -> AsyncIterator[None]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    setup_logging()
+    parse_queue: DramatiqJobSubmitter | None = None
     try:
-        async with _failure_logged_redacted("startup"):
+        try:
             settings = config.get_api_settings()
+        except ValidationError as exc:
+            LOGGER.critical(
+                "invalid configuration", extra={"invalid_settings": config.invalid_settings(exc)}
+            )
+            raise
+        async with _failure_logged_redacted("startup"):
             setup_logging(settings.log_level)
             if settings.auth_disabled:
                 LOGGER.warning("authentication is disabled (BIOPARSER_AUTH_DISABLED=true)")
@@ -165,7 +183,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             redis_url = str(settings.redis_url)
             redis_timeout = settings.redis_timeout_seconds
             await database.open(str(settings.database_url), password=settings.database_password)
-            parse_queue: JobSubmitter[ParseJobMessage] = DramatiqJobSubmitter.from_redis(
+            parse_queue = DramatiqJobSubmitter.from_redis(
                 redis_url,
                 password=settings.redis_password,
                 name=settings.parse_queue_name,
@@ -183,30 +201,38 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         reset_readiness_cache()
         async with _failure_logged_redacted("shutdown"):
-            await database.aclose()
+            try:
+                if parse_queue is not None:
+                    await asyncio.to_thread(parse_queue.close)
+            finally:
+                await database.aclose()
 
 
-# Uvicorn imports the app before emitting its first log line.
-setup_logging()
-try:
-    setup_logging(config.get_api_settings().log_level)
-except ValidationError as exc:
-    LOGGER.critical(
-        "invalid configuration", extra={"invalid_settings": config.invalid_settings(exc)}
+router = APIRouter()
+
+
+def create_app() -> FastAPI:
+    """Build an isolated FastAPI application instance with all API and UI routes."""
+    application = FastAPI(lifespan=lifespan)
+    application.add_middleware(
+        TypedRequestBodyLimitMiddleware,
+        max_body_size=max_body_bytes,
     )
-    raise
+    # Added after body limit so a request without the key gets 401 before the body
+    # limit, the form parser or a route reads any of its body.
+    application.add_middleware(ApiKeyMiddleware)
+    # Added last so every HTTP response (including 401 and 413) gets baseline security headers.
+    application.add_middleware(SecurityHeadersMiddleware)
+    # Register top-level APIRoutes directly on the application rather than wrapping them
+    # in an included-router container, so route-inspection checks see every endpoint.
+    application.router.routes.extend(router.routes)
+    add_ui_routes(application)
+    return application
 
-app = FastAPI(lifespan=lifespan)
-app.add_middleware(
-    TypedRequestBodyLimitMiddleware,
-    max_body_size=max_body_bytes(),
-)
-# Added after body limit so a request without the key gets 401 before the body
-# limit, the form parser or a route reads any of its body.
-app.add_middleware(ApiKeyMiddleware)
-# Added last so every HTTP response (including 401 and 413) gets baseline security headers.
-app.add_middleware(SecurityHeadersMiddleware)
-add_ui_routes(app)
+
+# Uvicorn imports the app before emitting its first log line; install the default JSON
+# handler without reading required production settings at import time.
+setup_logging()
 
 
 async def _validated_upload(request: Request, file: UploadFile | None) -> tuple[UploadFile, bytes]:
@@ -223,6 +249,63 @@ class StoredPdf(NamedTuple):
     display_name: str | None
     size_bytes: int
     path: str
+    created: bool = False
+
+
+async def _cleanup_orphaned_pdf(storage: ArtifactStorage, stored: StoredPdf) -> None:
+    """Remove a newly written PDF artifact after a DB error only if Postgres confirms no row exists."""
+    if not stored.created:
+        return
+    delete_fn = getattr(storage, "delete", None)
+    if delete_fn is None:
+        return
+    try:
+        async with database.transaction() as connection:
+            existing = await document_queries.get(connection, stored.checksum)
+    except DatabaseError as exc:
+        # Cannot verify whether a concurrent upload committed this content-addressed PDF;
+        # keep the blob rather than risking data loss.
+        LOGGER.warning(
+            "skipping orphan PDF cleanup while database is unreachable",
+            extra={"document_id": stored.checksum, **error_fields(exc)},
+        )
+        return
+    if existing is not None:
+        return
+    try:
+        await delete_fn(stored.path)
+    except Exception as exc:  # noqa: BLE001 — cleanup must not mask the DB 503 error
+        LOGGER.warning(
+            "failed to remove orphaned PDF artifact after DB error",
+            extra={"document_id": stored.checksum, **error_fields(exc)},
+        )
+
+
+async def _ensure_pdf_present(
+    storage: ArtifactStorage,
+    stored: StoredPdf,
+    pdf_bytes: bytes,
+) -> None:
+    """Re-store a content-addressed PDF if another failing upload removed it before we inserted."""
+    if stored.created or await storage.exists(stored.path):
+        return
+    metadata = ArtifactMetadata(
+        artifact_path=stored.path,
+        media_type="application/pdf",
+        creation_info=CreationInfo(created_by="api-upload"),
+        size_bytes=stored.size_bytes,
+        checksum=stored.checksum,
+    )
+    try:
+        await storage.store(pdf_bytes, metadata)
+    except ArtifactAlreadyExistsError:
+        pass
+    except StorageError as exc:
+        LOGGER.error(
+            "artifact restore failed",
+            extra={"document_id": stored.checksum, **error_fields(exc)},
+        )
+        raise http_error(503, STORAGE_UNAVAILABLE) from exc
 
 
 async def _store_pdf(
@@ -246,8 +329,10 @@ async def _store_pdf(
         size_bytes=len(pdf_bytes),
         checksum=checksum,
     )
+    created = False
     try:
         await storage.store(pdf_bytes, metadata)
+        created = True
     except ArtifactAlreadyExistsError:
         pass
     except StorageError as exc:
@@ -261,6 +346,7 @@ async def _store_pdf(
         display_name=display_name,
         size_bytes=len(pdf_bytes),
         path=path,
+        created=created,
     )
 
 
@@ -390,7 +476,7 @@ async def _stored_artifact(request: Request, job: JobState, ref: str | None, kin
     )
 
 
-@app.post(
+@router.post(
     "/api/extractions",
     status_code=202,
     dependencies=[Depends(require_api_key)],
@@ -441,16 +527,19 @@ async def upload_document_and_submit_job(
     # pooled connection. A failed enqueue marks that job failed afterwards.
     try:
         async with database.transaction() as connection:
-            await _insert_document(connection, stored, title=title)
+            _doc, is_new = await _insert_document(connection, stored, title=title)
+            if is_new and not stored.created:
+                await _ensure_pdf_present(request.app.state.artifact_storage, stored, pdf_bytes)
             job_state = await job_queries.create(connection, job_state)
     except DatabaseError as exc:
+        await _cleanup_orphaned_pdf(request.app.state.artifact_storage, stored)
         LOGGER.error("extraction insert failed", extra=fields | error_fields(exc))
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
     await _enqueue_or_mark_failed(request, job_id, fields)
     return AcceptedJobResponse(job_id=job_state.job_id, status="queued")
 
 
-@app.post(
+@router.post(
     "/api/documents",
     status_code=201,
     dependencies=[Depends(require_api_key)],
@@ -485,7 +574,10 @@ async def upload_document(
     try:
         async with database.transaction() as connection:
             doc, is_new = await _insert_document(connection, stored, title=title)
+            if is_new and not stored.created:
+                await _ensure_pdf_present(request.app.state.artifact_storage, stored, pdf_bytes)
     except DatabaseError as exc:
+        await _cleanup_orphaned_pdf(request.app.state.artifact_storage, stored)
         LOGGER.error(
             "document insert failed",
             extra={"document_id": stored.checksum, **error_fields(exc)},
@@ -496,7 +588,11 @@ async def upload_document(
     return _document_response(doc)
 
 
-@app.get(
+_DEFAULT_LIST_LIMIT = 200
+_MAX_LIST_LIMIT = 500
+
+
+@router.get(
     "/api/documents",
     dependencies=[Depends(require_api_key)],
     response_model=list[DocumentMetadataResponse],
@@ -505,17 +601,24 @@ async def upload_document(
         503: error_response(DATABASE_UNAVAILABLE),
     },
 )
-async def list_documents(request: Request) -> list[DocumentMetadataResponse]:
+async def list_documents(
+    request: Request,
+    response: Response,
+    limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[DocumentMetadataResponse]:
     try:
         async with database.transaction() as connection:
-            docs = await document_queries.list_documents(connection)
+            total = await document_queries.count_documents(connection)
+            docs = await document_queries.list_documents(connection, limit=limit, offset=offset)
     except DatabaseError as exc:
         LOGGER.error("list documents failed", extra=error_fields(exc))
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
+    response.headers["X-Total-Count"] = str(total)
     return [_document_response(doc) for doc in docs]
 
 
-@app.get(
+@router.get(
     "/api/documents/{checksum}",
     dependencies=[Depends(require_api_key)],
     response_model=DocumentMetadataResponse,
@@ -542,7 +645,7 @@ async def get_document(request: Request, checksum: str) -> DocumentMetadataRespo
     return _document_response(doc)
 
 
-@app.patch(
+@router.patch(
     "/api/documents/{checksum}",
     dependencies=[Depends(require_api_key)],
     response_model=DocumentMetadataResponse,
@@ -571,7 +674,7 @@ async def update_document(checksum: str, body: UpdateDocumentRequest) -> Documen
     return _document_response(doc)
 
 
-@app.get(
+@router.get(
     "/api/upload-limits",
     dependencies=[Depends(require_api_key)],
     response_model=UploadLimitsResponse,
@@ -581,7 +684,7 @@ def upload_limits() -> UploadLimitsResponse:
     return UploadLimitsResponse(max_upload_bytes=config.get_api_settings().max_upload_bytes)
 
 
-@app.get(
+@router.get(
     "/api/documents/{checksum}/file",
     dependencies=[Depends(require_api_key)],
     response_class=Response,
@@ -643,7 +746,7 @@ async def get_document_file(request: Request, checksum: str) -> Response:
     )
 
 
-@app.post(
+@router.post(
     "/api/documents/{checksum}/jobs",
     status_code=202,
     dependencies=[Depends(require_api_key)],
@@ -701,7 +804,7 @@ async def submit_document_job(
     return AcceptedJobResponse(job_id=job_state.job_id, status="queued")
 
 
-@app.get(
+@router.get(
     "/api/documents/{checksum}/jobs",
     dependencies=[Depends(require_api_key)],
     response_model=list[JobStatusResponse],
@@ -717,11 +820,15 @@ async def list_document_jobs(
     request: Request,
     checksum: str,
     detail: Literal["ets", "full"] = "ets",
+    limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[JobStatusResponse]:
     valid_checksum = _validate_checksum(checksum)
     try:
         async with database.transaction() as connection:
-            jobs = await job_queries.list_jobs_for_document(connection, valid_checksum)
+            jobs = await job_queries.list_jobs_for_document(
+                connection, valid_checksum, limit=limit, offset=offset
+            )
     except CorruptJobStateError as exc:
         LOGGER.error(
             "corrupt job state in document jobs",
@@ -742,7 +849,7 @@ async def list_document_jobs(
     return [job_body(state) for state, _name, _title in jobs]
 
 
-@app.get(
+@router.get(
     "/api/jobs",
     dependencies=[Depends(require_api_key)],
     response_model=list[JobStatusResponse],
@@ -754,16 +861,22 @@ async def list_document_jobs(
 )
 async def list_jobs(
     request: Request,
+    response: Response,
     status: JobStatus | None = None,
     parser: str | None = None,
     detail: Literal["ets", "full"] = "ets",
+    limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[JobStatusResponse]:
     try:
         async with database.transaction() as connection:
+            total = await job_queries.count_jobs(connection, status=status, parser=parser)
             jobs = await job_queries.list_jobs(
                 connection,
                 status=status,
                 parser=parser,
+                limit=limit,
+                offset=offset,
             )
     except CorruptJobStateError as exc:
         LOGGER.error("corrupt job state in list jobs", extra=error_fields(exc))
@@ -772,12 +885,13 @@ async def list_jobs(
         LOGGER.warning("job store list failed", extra=error_fields(exc))
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
 
+    response.headers["X-Total-Count"] = str(total)
     if detail == "full":
         return [job_body_full(state, name, title) for state, name, title in jobs]
     return [job_body(state) for state, _name, _title in jobs]
 
 
-@app.get(
+@router.get(
     "/api/jobs/{job_id}",
     dependencies=[Depends(require_api_key)],
     responses={
@@ -814,7 +928,7 @@ async def job_status(
     return job_body(state)
 
 
-@app.delete(
+@router.delete(
     "/api/jobs/{job_id}",
     status_code=204,
     dependencies=[Depends(require_api_key)],
@@ -851,7 +965,7 @@ async def delete_job(request: Request, job_id: str) -> Response:
     return Response(status_code=204)
 
 
-@app.post(
+@router.post(
     "/api/jobs/{job_id}/cancel",
     dependencies=[Depends(require_api_key)],
     response_model=CancelJobResponse,
@@ -899,7 +1013,7 @@ async def cancel_job(
     return cancelled_body(state)
 
 
-@app.get(
+@router.get(
     "/api/jobs/{job_id}/ets",
     dependencies=[Depends(require_api_key)],
     response_model=EtsRowsResponse,
@@ -947,7 +1061,7 @@ async def job_ets(
     return await job_ets_rows(request, state, edits)
 
 
-@app.patch(
+@router.patch(
     "/api/jobs/{job_id}/ets/edits",
     dependencies=[Depends(require_api_key)],
     response_model=PatchJobEtsEditsResponse,
@@ -982,9 +1096,17 @@ async def patch_job_ets_edits(
         loaded = await load_job_extraction_ets_for_done_job(
             storage, state.extract_result_ref, parsed_job_id
         )
+        # Perform CPU-bound sanitization and validation outside the DB transaction.
+        batch = await normalize_patch_ets_edits(loaded, patch_edits)
+        touched_indices = {edit.observation_index for edit in batch}
         async with database.transaction() as connection:
-            existing = await job_ets_edit_queries.list_for_job(connection, parsed_job_id)
-            batch = await prepare_patch_ets_edits(loaded, patch_edits, existing)
+            locked = await job_queries.lock_for_update(connection, parsed_job_id)
+            if not locked:
+                raise http_error(404, JOB_NOT_FOUND)
+            existing = await job_ets_edit_queries.list_for_job(
+                connection, parsed_job_id, observation_indices=touched_indices
+            )
+            await verify_projected_ets_edits_async(loaded, existing, batch)
             await job_ets_edit_queries.apply_edits(connection, parsed_job_id, batch)
     except (ExtractionArtifactLoadError, InvalidExtractionArtifact) as exc:
         raise_http_for_extraction_artifact_error(exc)
@@ -1000,7 +1122,7 @@ async def patch_job_ets_edits(
     return PatchJobEtsEditsResponse(applied=len(batch))
 
 
-@app.get(
+@router.get(
     "/api/jobs/{job_id}/artifacts/parser",
     dependencies=[Depends(require_api_key)],
     tags=[_INTERNAL],
@@ -1016,7 +1138,7 @@ async def job_parser_artifact(request: Request, job_id: str) -> Response:
     return await _stored_artifact(request, job, job.parse_result_ref, "parser")
 
 
-@app.get(
+@router.get(
     "/api/jobs/{job_id}/artifacts/extraction",
     dependencies=[Depends(require_api_key)],
     tags=[_INTERNAL],
@@ -1043,7 +1165,7 @@ async def job_extraction_artifact(request: Request, job_id: str) -> Response:
     )
 
 
-@app.get("/health")
+@router.get("/health")
 def health() -> HealthResponse:
     return HealthResponse(status="ok")
 
@@ -1136,7 +1258,7 @@ async def _check_redis(settings: config.ApiSettings, timeout: float) -> bool:
     return await _check_tcp(redis_url.host, redis_url.port or 6379, timeout)
 
 
-@app.get(
+@router.get(
     "/ready",
     response_model=ReadinessResponse,
     responses={
@@ -1206,3 +1328,6 @@ async def readiness() -> ReadinessResponse:
         )
 
     return ReadinessResponse(status="ready")
+
+
+app = create_app()

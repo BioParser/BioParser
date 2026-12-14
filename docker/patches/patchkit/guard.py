@@ -1,13 +1,15 @@
 """Keep a patch failure inside the patch.
 
 A patched package calls these functions in the middle of its own work. A bug in
-the patch must not break that work. ``isolated`` catches the exception, logs the
-function once, and returns a neutral value.
+the patch must not break that work. ``isolated`` catches the exception, logs
+with rate-limiting per function name, and returns a neutral value.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 from functools import wraps
@@ -17,21 +19,38 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 _LOG = logging.getLogger("bioparser.patchkit")
-_reported: set[str] = set()
+_LOG_INTERVAL_SECONDS = 60.0
+_reported_lock = threading.Lock()
+_reported: dict[str, float] = {}
 
 
 class _ErrorCount:
-    """One document's failure count.
+    """One document's failure count (thread-safe across asyncio.to_thread stages).
 
     MinerU runs each stage with ``asyncio.to_thread``, and the thread copies the
     context. A ``ContextVar.set`` in that thread stays there. Mutating this object
-    is visible to every stage that copied the same one.
+    under a lock is visible to every stage that copied the same one.
     """
 
-    __slots__ = ("value",)
+    __slots__ = ("_lock", "value")
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.value = 0
+
+    def increment(self) -> None:
+        with self._lock:
+            self.value += 1
+
+    def take(self) -> int:
+        with self._lock:
+            count = self.value
+            self.value = 0
+            return count
+
+    def clear(self) -> None:
+        with self._lock:
+            self.value = 0
 
 
 # The object opened for the current document. None until ``open_document``.
@@ -62,7 +81,7 @@ def note_failure() -> None:
         # Same thread, no document open. The count cannot cross into another thread.
         current = _ErrorCount()
         _errors.set(current)
-    current.value += 1
+    current.increment()
 
 
 def take_errors() -> int:
@@ -70,23 +89,20 @@ def take_errors() -> int:
     current = _errors.get()
     if current is None:
         return 0
-    count = current.value
-    current.value = 0
-    return count
+    return current.take()
 
 
 def clear_errors() -> None:
     """Drop this document's failure count without reading it."""
     current = _errors.get()
     if current is not None:
-        current.value = 0
+        current.clear()
 
 
 def recorded_patch_failure(text: str) -> bool:
     """True when service logs contain a swallowed patch failure.
 
-    The parity run treats that line as a failed comparison. The message is logged
-    once per function name for the life of the process. ``errors`` on the document
+    The parity run treats that line as a failed comparison. ``errors`` on the document
     is the per parse record, including a failure from another stage's thread.
     """
     return any(
@@ -97,9 +113,12 @@ def recorded_patch_failure(text: str) -> bool:
 
 def _log_once(name: str) -> None:
     note_failure()
-    if name in _reported:
-        return
-    _reported.add(name)
+    now = time.monotonic()
+    with _reported_lock:
+        last = _reported.get(name)
+        if last is not None and (now - last) < _LOG_INTERVAL_SECONDS:
+            return
+        _reported[name] = now
     _LOG.exception("patch function %s failed", name)
 
 

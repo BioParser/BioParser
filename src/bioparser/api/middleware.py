@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.responses import JSONResponse
@@ -41,13 +43,26 @@ class SecurityHeadersMiddleware:
 
 
 class TypedRequestBodyLimitMiddleware:
-    def __init__(self, app: ASGIApp, max_body_size: int) -> None:
-        self._body_limit = RequestBodyLimitMiddleware(
-            app,
-            max_body_size=max_body_size,
-        )
+    def __init__(self, app: ASGIApp, max_body_size: int | Callable[[], int]) -> None:
+        self._app = app
+        self._max_body_size = max_body_size
+        self._cached_limit: int | None = None
+        self._body_limit: RequestBodyLimitMiddleware | None = None
+        if isinstance(max_body_size, int):
+            self._cached_limit = max_body_size
+            self._body_limit = RequestBodyLimitMiddleware(app, max_body_size=max_body_size)
+
+    def _resolve_body_limit(self) -> RequestBodyLimitMiddleware:
+        limit = self._max_body_size() if callable(self._max_body_size) else self._max_body_size
+        if self._body_limit is None or self._cached_limit != limit:
+            self._cached_limit = limit
+            self._body_limit = RequestBodyLimitMiddleware(self._app, max_body_size=limit)
+        return self._body_limit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
         replacing_response = False
         response_body_sent = False
 
@@ -73,4 +88,4 @@ class TypedRequestBodyLimitMiddleware:
                 return
             await send(message)
 
-        await self._body_limit(scope, receive, send_typed_413)
+        await self._resolve_body_limit()(scope, receive, send_typed_413)

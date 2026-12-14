@@ -116,12 +116,28 @@ export function Inspector({
   const pdf = usePdfDocument(jobId, parser.isSuccess);
 
   const [toggles, setToggles] = useState(loadToggles);
-  useEffect(() => localStorage.setItem(TOGGLES_KEY, JSON.stringify(toggles)), [toggles]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(TOGGLES_KEY, JSON.stringify(toggles));
+    } catch {
+      // Ignore storage failures in restricted or full-quota environments.
+    }
+  }, [toggles]);
   const [viewShare, setViewShare] = useState(() => {
-    const saved = Number(localStorage.getItem(DETAIL_SPLIT_KEY));
-    return saved >= DETAIL_SPLIT_MIN && saved <= DETAIL_SPLIT_MAX ? saved : DETAIL_SPLIT_DEFAULT;
+    try {
+      const saved = Number(localStorage.getItem(DETAIL_SPLIT_KEY));
+      return saved >= DETAIL_SPLIT_MIN && saved <= DETAIL_SPLIT_MAX ? saved : DETAIL_SPLIT_DEFAULT;
+    } catch {
+      return DETAIL_SPLIT_DEFAULT;
+    }
   });
-  useEffect(() => localStorage.setItem(DETAIL_SPLIT_KEY, String(viewShare)), [viewShare]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(DETAIL_SPLIT_KEY, String(viewShare));
+    } catch {
+      // Ignore storage failures in restricted or full-quota environments.
+    }
+  }, [viewShare]);
   const [picked, setPicked] = useState<Pick | null>(null);
   // The field picked in the legend, the text, or on the page.
   const [activeField, setActiveField] = useState<string | null>(null);

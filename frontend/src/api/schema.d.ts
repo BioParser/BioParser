@@ -1416,7 +1416,10 @@ export interface operations {
     };
     list_documents_api_documents_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1439,6 +1442,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description Service Unavailable */
@@ -1759,6 +1771,8 @@ export interface operations {
         parameters: {
             query?: {
                 detail?: "ets" | "full";
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path: {
@@ -1901,6 +1915,8 @@ export interface operations {
                 status?: ("queued" | "parsing" | "parsed" | "extracting" | "done" | "failed" | "cancelled") | null;
                 parser?: string | null;
                 detail?: "ets" | "full";
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;

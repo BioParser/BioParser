@@ -6,7 +6,7 @@ tests/fixtures/ets_edit_vocab.json (see tests/test_ets_vocab_fixture.py).
 
 from typing import Literal
 
-Sex = Literal["male", "female", "subadult", "unknown", "hermaphrodite"]
+Sex = Literal["male", "female", "subadult", "unknown", "hermaphrodite", "mixed"]
 BasisOfRecord = Literal[
     "LivingSpecimen",
     "PreservedSpecimen",
@@ -21,6 +21,7 @@ _SEX: dict[str, Sex] = {
     "subadult": "subadult",
     "unknown": "unknown",
     "hermaphrodite": "hermaphrodite",
+    "mixed": "mixed",
 }
 _BASIS: dict[str, BasisOfRecord] = {
     "livingspecimen": "LivingSpecimen",

@@ -575,4 +575,16 @@ describe("dashboard refresh", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("link", { name: "finished.pdf" })).toBeDefined();
   });
+
+  it("shows total count when X-Total-Count exceeds the returned page", async () => {
+    jobs = [job("newest"), job("older")];
+    fetchMock.mockImplementation(async (url) =>
+      url === "/ready"
+        ? readiness()
+        : Response.json(jobs, { status: 200, headers: { "X-Total-Count": "250" } }),
+    );
+    mount();
+    await tick();
+    expect(screen.getByText(/Showing newest 2 of 250 jobs/)).toBeDefined();
+  });
 });
