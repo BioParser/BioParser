@@ -25,9 +25,7 @@ class Settings(BaseSettings):
         gt=0,
     )
 
-    # Reserved completion tokens. --max-model-len is the prompt and this reservation
-    # together. The prompt is packed to the reported window minus this ceiling.
-    # A caller may ask for fewer tokens. A larger request is capped here.
+    # Default completion token cap for standalone CLI helpers (e.g. scripts/test_prompt.py).
     vllm_max_tokens: int = Field(default=1024, ge=1)
 
 

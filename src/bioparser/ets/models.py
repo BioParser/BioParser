@@ -19,20 +19,8 @@ from bioparser.ets.vocab import BasisOfRecord
 _MEASUREMENT_ID = re.compile(r"^[1-9]\d*$")
 
 
-class EtsRow(BaseModel):
-    """ETS row after mapping and curator cell overrides.
-
-    ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns. The order
-    follows the stored observation. Columns the artifact does not store sit beside the
-    field they belong with. Columns are optional strings unless ETS names a closed
-    vocabulary; curator edits and API responses use this shape with no cross-field rules.
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        serialize_by_alias=True,
-    )
+class _EtsRowBase(BaseModel):
+    """Shared ETS v0.10 column schema preserving exact field order for both row variants."""
 
     # Optional thesaurus identifier.
     traitID: str | None = None
@@ -79,7 +67,7 @@ class EtsRow(BaseModel):
     measurementDeterminedDate: str | None = None
 
     # Repeated or grouped measurements.
-    aggregateMeasure: Literal["TRUE", "FALSE"] | None = None
+    aggregateMeasure: Literal["TRUE", "FALSE"] | bool | None = None
     statisticalMethod: str | None = None
     # No default. ETS says "Defaults to 1" and "Defaults to 0". A missing value is
     # empty, because a default would state something the paper did not say.
@@ -115,7 +103,25 @@ class EtsRow(BaseModel):
     occurrenceRemarks: str | None = None
 
 
-class CanonicalEtsRow(BaseModel):
+class EtsRow(_EtsRowBase):
+    """ETS row after mapping and curator cell overrides.
+
+    ETS v0.10 core, taxon, measurement-or-fact, and occurrence columns. The order
+    follows the stored observation. Columns the artifact does not store sit beside the
+    field they belong with. Columns are optional strings unless ETS names a closed
+    vocabulary; curator edits and API responses use this shape with no cross-field rules.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        serialize_by_alias=True,
+    )
+
+    aggregateMeasure: Literal["TRUE", "FALSE"] | None = None
+
+
+class CanonicalEtsRow(_EtsRowBase):
     """ETS v0.10 row produced by mapping one observation.
 
     The order follows the stored observation. Columns the artifact does not store sit
@@ -130,85 +136,12 @@ class CanonicalEtsRow(BaseModel):
         serialize_by_alias=True,
     )
 
-    # Optional thesaurus identifier.
-    traitID: str | None = None
-    # A trait list fills this.
-    traitName: str | None = None
     verbatimTraitName: str = Field(min_length=1)
-
-    # Accepted name. A taxonomy hit fills this with taxonID. A model reading fills it alone.
-    scientificName: str | None = None
-    # Printed subject. Absent when the paper does not name one.
     verbatimScientificName: Annotated[str, Field(min_length=1)] | None = None
-    taxonID: str | None = None
-
-    # The trait list fills the value and the unit. The verbatim fields are printed.
-    traitValue: str | None = None
-    verbatimTraitValue: str | None = None
-    traitUnit: str | None = None
-    verbatimTraitUnit: str | None = None
-
-    # Classification.
-    taxonRank: str | None = None
-    kingdom: str | None = None
-    phylum: str | None = None
-    taxonClass: str | None = Field(default=None, alias="class")
-    order: str | None = None
-    family: str | None = None
-    genus: str | None = None
-
-    # The organism.
-    sex: str | None = None
-    lifeStage: str | None = None
-    age: str | None = None
-    morphotype: str | None = None
-
-    # Where the measurement came from.
-    basisOfRecord: BasisOfRecord | None = None
-    basisOfRecordDescription: str | None = None
-
-    # How the value was measured.
-    measurementMethod: str | None = None
-    measurementResolution: str | None = None
-    measurementRemarks: str | None = None
-    measurementDeterminedBy: str | None = None
-    measurementDeterminedDate: str | None = None
-
-    # Repeated or grouped measurements.
     aggregateMeasure: bool | None = None
-    statisticalMethod: str | None = None
-    # No default. ETS says "Defaults to 1" and "Defaults to 0". A missing value is
-    # empty, because a default would state something the paper did not say.
-    individualCount: str | None = None
-    dispersion: str | None = None
-    measurementValue_min: str | None = None
-    measurementValue_max: str | None = None
-    measurementAccuracy: str | None = None
-
-    # measurementID is assigned for this response.
     measurementID: str
-    occurrenceID: str | None = None
     warnings: str
     references: Annotated[str, Field(min_length=1)] | None = None
-
-    # Where and when the organism was recorded.
-    eventID: str | None = None
-    preparations: str | None = None
-    samplingProtocol: str | None = None
-    year: str | None = None
-    month: str | None = None
-    day: str | None = None
-    eventDate: str | None = None
-    locationID: str | None = None
-    habitat: str | None = None
-    decimalLongitude: str | None = None
-    decimalLatitude: str | None = None
-    elevation: str | None = None
-    geodeticDatum: str | None = None
-    verbatimLocality: str | None = None
-    country: str | None = None
-    countryCode: str | None = None
-    occurrenceRemarks: str | None = None
 
     @model_validator(mode="after")
     def _taxon_id_has_a_name(self) -> Self:

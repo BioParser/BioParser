@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final
 
@@ -176,7 +177,7 @@ def validate_cell_edits(edits: list[CellEdit], *, row_count: int) -> None:
             raise ValueError("column is not editable")
 
 
-def validate_new_cell_values(edits: list[CellEdit]) -> None:
+def validate_new_cell_values(edits: list[CellEdit], *, already_sanitized: bool = False) -> None:
     """Reject new PATCH values that fail closed-vocabulary or normalization rules."""
     for edit in edits:
         if edit.value is None or edit.value == "":
@@ -185,7 +186,7 @@ def validate_new_cell_values(edits: list[CellEdit]) -> None:
         if field is None:
             continue
         column = _serialize_column(field)
-        normalized = normalize_edit_value(column, edit.value)
+        normalized = edit.value if already_sanitized else normalize_edit_value(column, edit.value)
         _parse_cell(field, normalized)
 
 
@@ -219,13 +220,13 @@ def _invalid_hand_edit_code(json_column: str) -> str:
     return f"invalid_hand_edit:{json_column}"
 
 
-def _apply_value(row: EtsRow, field: str, raw: str) -> EtsRow:
+def _apply_value(row: EtsRow, field: str, raw: str, *, already_sanitized: bool = False) -> EtsRow:
     column = _serialize_column(field)
     warnings = _strip_warnings_for_column(row.warnings, column)
     if raw == "":
         warnings = _append_hand_edited(warnings, field)
         return row.model_copy(update={field: None, "warnings": warnings})
-    normalized = normalize_edit_value(column, raw)
+    normalized = raw if already_sanitized else normalize_edit_value(column, raw)
     try:
         parsed = _parse_cell(field, normalized)
     except ValueError:
@@ -330,10 +331,17 @@ def _reassess_edited_row(row: EtsRow, edited_fields: set[str]) -> EtsRow:
     return row.model_copy(update={"warnings": warnings})
 
 
-def apply_job_edits(rows: list[EtsRow], edits: list[StoredEdit]) -> list[EtsRow]:
+def apply_job_edits(
+    rows: list[EtsRow],
+    edits: list[StoredEdit],
+    *,
+    already_sanitized: bool = False,
+    sanitized_keys: Collection[tuple[int, str]] | None = None,
+) -> list[EtsRow]:
     """Return a copy of ``rows`` with stored overrides applied."""
     if not edits:
         return list(rows)
+    known_sanitized = frozenset(sanitized_keys) if sanitized_keys else frozenset()
     by_index: dict[int, dict[str, str]] = {}
     for edit in edits:
         by_index.setdefault(edit.observation_index, {})[_serialize_column(edit.column)] = edit.value
@@ -349,7 +357,8 @@ def apply_job_edits(rows: list[EtsRow], edits: list[StoredEdit]) -> list[EtsRow]
             field = editable_column(column)
             if field is None:
                 continue
-            current = _apply_value(current, field, raw)
+            cell_sanitized = already_sanitized or (index, column) in known_sanitized
+            current = _apply_value(current, field, raw, already_sanitized=cell_sanitized)
             edited_fields.add(field)
         current = _reassess_edited_row(current, edited_fields)
         out.append(current)

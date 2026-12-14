@@ -1,7 +1,6 @@
 """Fake network hops"""
 
 import asyncio
-import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -9,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
-from pydantic import BaseModel, SecretStr
+from pydantic import SecretStr
 
 from bioparser.db import documents as document_queries
 from bioparser.db import engine as database
@@ -22,11 +21,13 @@ from bioparser.parser.models import (
     PARSER_ARTIFACT_SCHEMA_VERSION,
     BlockKind,
     BlockRole,
+    BoundingBox,
     ContentBlock,
     Page,
     ParserArtifact,
     ParserInfo,
     TextContent,
+    TextLine,
 )
 from bioparser.services.vllm import CompletionSample
 from bioparser.storage import (
@@ -52,6 +53,54 @@ LOCATABLE_OBSERVATION: dict[str, Any] = {
     "evidence_block_id": "stub-p1-b0000",
     "quotation": "Mus musculus: adult body mass 12.5 g",
 }
+
+
+def boxes_for_range(lines: list[TextLine], start: int, end: int) -> list[BoundingBox]:
+    """One rectangle per line the half-open range touches, from the glyph edges inside it."""
+    if end <= start:
+        return []
+    boxes: list[BoundingBox] = []
+    for line in lines:
+        lo = max(start, line.start)
+        hi = min(end, line.end)
+        if lo >= hi:
+            continue
+        offset = lo - line.start
+        count = hi - lo
+        tops: list[float] = []
+        bottoms: list[float] = []
+        lefts: list[float] = []
+        rights: list[float] = []
+        for index, (left, right) in enumerate(
+            zip(
+                line.x0[offset : offset + count],
+                line.x1[offset : offset + count],
+                strict=True,
+            )
+        ):
+            if left is None or right is None:
+                continue
+            top, bottom = line.y0, line.y1
+            if line.glyph_y0 is not None and line.glyph_y1 is not None:
+                glyph_top = line.glyph_y0[offset + index]
+                glyph_bottom = line.glyph_y1[offset + index]
+                if glyph_top is not None and glyph_bottom is not None:
+                    top, bottom = glyph_top, glyph_bottom
+            lefts.append(left)
+            rights.append(right)
+            tops.append(top)
+            bottoms.append(bottom)
+        if not lefts:
+            continue
+        boxes.append(
+            BoundingBox(
+                x0=min(lefts),
+                y0=min(tops),
+                x1=max(rights),
+                y1=max(bottoms),
+            )
+        )
+    return boxes
 
 
 def stub_parser_artifact(text: str = STUB_TEXT) -> ParserArtifact:
@@ -187,89 +236,6 @@ class StubVLLMService:
         del prompt_tokens, temperature, max_tokens, seed, min_p, top_p, timeout
         suffix = self._completion_suffix()
         return [CompletionSample(text=suffix, truncated=False) for _ in range(n)]
-
-    async def fit_prefix(
-        self,
-        parts: list[str],
-        *,
-        system_prompt: str | None = None,
-        separator: str = "\n\n",
-        max_tokens: int | None = None,
-        enable_thinking: bool = False,
-    ) -> int:
-        return len(parts)
-
-    async def generate(
-        self,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-        temperature: float = 0.0,
-        max_tokens: int | None = None,
-        enable_thinking: bool = False,
-        timeout: float | None = None,
-    ) -> str:
-        del temperature, max_tokens, enable_thinking, timeout
-        self.prompts.append(prompt)
-        self.system_prompts.append(system_prompt or "")
-        if self.reply is not None:
-            return self.reply
-        return (
-            "verbatimScientificName: Mus musculus\n"
-            "verbatimTraitName: adults\n"
-            "verbatimTraitValue: 12.5\n"
-            "verbatimTraitUnit: kg\n"
-        )
-
-    async def generate_model(
-        self,
-        prompt: str,
-        response_model: type[BaseModel],
-        *,
-        system_prompt: str,
-        max_tokens: int | None = None,
-    ) -> BaseModel:
-        self.prompts.append(prompt)
-        self.system_prompts.append(system_prompt)
-
-        if self.observations is not None:
-            observations = (
-                [
-                    {k: v for k, v in item.items() if k != "evidence_block_id"}
-                    for item in self.observations
-                ]
-                if "evidence_block_id" not in response_model.model_fields
-                else self.observations
-            )
-            payload: dict[str, Any] = {"observations": observations}
-        elif "evidence_block_id" not in response_model.model_fields:
-            payload = {
-                "observations": [
-                    {
-                        "taxon": "Mus musculus",  # kotihiiri
-                        "trait_name": "body mass",
-                        "value": "12.5",
-                        "unit": "g",
-                        "quotation": "12.5 g",
-                    }
-                ]
-            }
-        else:
-            match = re.search(r"\[([^\]]+)\]", prompt)
-            ident = match.group(1) if match else "unknown"
-            payload = {
-                "observations": [
-                    {
-                        "taxon": "Mus musculus",  # kotihiiri
-                        "trait_name": "body mass",
-                        "value": "12.5",
-                        "unit": "g",
-                        "evidence_block_id": ident,
-                        "quotation": "12.5 g",
-                    }
-                ]
-            }
-        return response_model.model_validate(payload)
 
     async def aclose(self) -> None:
         return None

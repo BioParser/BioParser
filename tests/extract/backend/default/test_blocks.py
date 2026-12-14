@@ -2,7 +2,7 @@ import pytest
 
 from bioparser.extract.backend.default.blocks import (
     DEFAULT_BLOCK_CHARS,
-    build_block_prompts,
+    build_block_prompts_from_markdown,
     clean_markdown,
     render_artifact_markdown,
     split_blocks,
@@ -190,7 +190,11 @@ def test_build_block_prompts_splits_long_documents_with_doc_header_context() -> 
             ),
         ]
     )
-    prompts = build_block_prompts(artifact, block_chars=1_200, doc_header=True)
+    prompts = build_block_prompts_from_markdown(
+        clean_markdown(render_artifact_markdown(artifact)),
+        block_chars=1_200,
+        doc_header=True,
+    )
     assert len(prompts) >= 2
     assert prompts[0].startswith('<article part="1/')
     assert "# Title of Study" in prompts[1]

@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from stubs import boxes_for_range
 
 from bioparser.parser.backend.mineru.mapper import (
     MiddleJsonContractError,
@@ -21,7 +22,6 @@ from bioparser.parser.models import (
     ParserArtifact,
     TableContent,
     TextContent,
-    boxes_for_range,
 )
 from bioparser.parser_names import MINERU_PARSER_NAME, PARSER_VERSIONS
 

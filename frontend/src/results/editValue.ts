@@ -8,15 +8,6 @@ const LINE_BREAK = /[\r\n\u2028\u2029]/;
 const INLINE_WS = /\s+/g;
 const LIST_SEPARATOR = " | ";
 
-function utf16Length(value: string): number {
-  let length = 0;
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    length += code > 0xffff ? 2 : 1;
-  }
-  return length;
-}
-
 function isStrippedControl(code: number): boolean {
   if (code <= 0x1f) {
     return code !== 0x09 && code !== 0x0a && code !== 0x0d;
@@ -49,6 +40,7 @@ export function sanitizeEditValue(value: string): string {
   return segments.join(LIST_SEPARATOR);
 }
 
+// JS string .length already counts UTF-16 code units, matching the backend's _utf16_len.
 export function editValueTooLong(value: string): boolean {
-  return value.length > MAX_EDIT_VALUE_LENGTH || utf16Length(value) > MAX_EDIT_VALUE_LENGTH;
+  return value.length > MAX_EDIT_VALUE_LENGTH;
 }

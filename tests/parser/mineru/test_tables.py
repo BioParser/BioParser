@@ -3,10 +3,11 @@
 from typing import Any
 
 import pytest
+from stubs import boxes_for_range
 
 from bioparser.parser.backend.mineru.mapper import artifact_from_middle_json
 from bioparser.parser.backend.mineru.schema import MINERU_VERSION
-from bioparser.parser.models import TableContent, boxes_for_range
+from bioparser.parser.models import TableContent
 from bioparser.parser_names import MINERU_PARSER_NAME, PARSER_VERSIONS
 
 

@@ -5,7 +5,7 @@ import math
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 
-from httpx2 import AsyncClient, HTTPError
+from httpx2 import USE_CLIENT_DEFAULT, AsyncClient, HTTPError
 from openai import (
     NOT_GIVEN,
     APIError,
@@ -17,10 +17,8 @@ from openai import (
     omit,
 )
 from openai.types import Completion
-from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionMessageParam
 from openai.types.model import Model
-from openai.types.shared_params.response_format_json_schema import ResponseFormatJSONSchema
-from pydantic import BaseModel, ValidationError
 
 from bioparser.logging_config import stopwatch
 
@@ -36,20 +34,12 @@ class VLLMError(RuntimeError):
     """vLLM was unreachable, timed out, or returned an error status"""
 
 
-class VLLMTruncatedError(VLLMError):
-    """Generation stopped because it reached max_tokens."""
-
-
 class VLLMRequestRejectedError(VLLMError):
     """vLLM rejected the request. Retrying the same input will fail again."""
 
 
 class VLLMContextLengthError(VLLMRequestRejectedError):
     """The prompt and the reserved completion do not fit in the context window."""
-
-
-class VLLMSchemaError(VLLMError):
-    """The response body did not match the model. The server did accept the request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,17 +79,8 @@ class VLLMService:
         )
 
         self.model: str | None = None
-        self._max_tokens = settings.vllm_max_tokens
         self._lock = asyncio.Lock()
         self._discovery_timeout = settings.vllm_model_discovery_timeout_seconds
-
-    def _token_ceiling(self, max_tokens: int | None) -> int:
-        """The configured ceiling, or a caller's smaller positive count."""
-        if max_tokens is None or max_tokens > self._max_tokens:
-            return self._max_tokens
-        if max_tokens < 1:
-            raise VLLMError("max_tokens must be at least 1")
-        return max_tokens
 
     async def ping(self) -> bool:
         """True when the server answers a models request. An API error means it is down."""
@@ -146,12 +127,17 @@ class VLLMService:
                 raise VLLMError("vLLM did not report max_model_len")
             return reported
 
-    async def _tokenize(self, payload: dict[str, object]) -> dict[str, object]:
+    async def _tokenize(
+        self, payload: dict[str, object], *, timeout: float | None = None
+    ) -> dict[str, object]:
         """POST ``/tokenize`` on the server root, forgetting cached model on 404."""
         model = await self.get_model()
         try:
             async with self._http.stream(
-                "POST", "/tokenize", json={"model": model, **payload}
+                "POST",
+                "/tokenize",
+                json={"model": model, **payload},
+                timeout=USE_CLIENT_DEFAULT if timeout is None else timeout,
             ) as response:
                 status_code = response.status_code
                 if status_code == 404:
@@ -183,34 +169,13 @@ class VLLMService:
             raise VLLMError("vLLM tokenize response was not an object")
         return body
 
-    async def count_chat_tokens(
-        self,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-        enable_thinking: bool = False,
-    ) -> int:
-        """Token count of the chat the completion would send. The tokenizer only.
-
-        A 404 forgets the model id that was sent, as a chat completion does.
-        """
-        body = await self._tokenize(
-            {
-                "messages": _messages(prompt, system_prompt),
-                "chat_template_kwargs": {"enable_thinking": enable_thinking},
-            }
-        )
-        count = body.get("count")
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            raise VLLMError("vLLM tokenize response did not include a count")
-        return count
-
     async def tokenize_chat(
         self,
         prompt: str,
         *,
         system_prompt: str | None = None,
         enable_thinking: bool = False,
+        timeout: float | None = None,
     ) -> list[int]:
         """Token IDs of a chat prompt with generation prompt appended."""
         body = await self._tokenize(
@@ -218,82 +183,24 @@ class VLLMService:
                 "messages": _messages(prompt, system_prompt),
                 "add_generation_prompt": True,
                 "chat_template_kwargs": {"enable_thinking": enable_thinking},
-            }
+            },
+            timeout=timeout,
         )
         return _token_ids(body)
 
-    async def tokenize_text(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
-        """Token IDs for a plain text fragment via vLLM's ``/tokenize`` endpoint."""
-        body = await self._tokenize({"prompt": text, "add_special_tokens": add_special_tokens})
-        return _token_ids(body)
-
-    async def fit_prefix(
+    async def tokenize_text(
         self,
-        parts: Sequence[str],
+        text: str,
         *,
-        system_prompt: str | None = None,
-        separator: str = "\n\n",
-        max_tokens: int | None = None,
-        enable_thinking: bool = False,
-    ) -> int:
-        """How many leading parts fit in the context window.
-
-        The empty chat is counted first. A byte-level tokenizer spends at most
-        one token per byte, so every prefix inside that budget is kept without
-        another call. The joined text then doubles until a call is over the
-        budget. A binary search of the part index finds the longest prefix
-        inside that interval. The system prompt is always counted, including
-        when [parts] is empty.
-        """
-        window = await self.get_max_model_len()
-        budget = window - self._token_ceiling(max_tokens)
-        if budget < 1:
-            raise VLLMError("the completion ceiling does not fit in the context window")
-
-        base = await self.count_chat_tokens(
-            "",
-            system_prompt=system_prompt,
-            enable_thinking=enable_thinking,
+        add_special_tokens: bool = False,
+        timeout: float | None = None,
+    ) -> list[int]:
+        """Token IDs for a plain text fragment via vLLM's ``/tokenize`` endpoint."""
+        body = await self._tokenize(
+            {"prompt": text, "add_special_tokens": add_special_tokens},
+            timeout=timeout,
         )
-        if base > budget:
-            raise VLLMContextLengthError("the prompt does not fit in the context window")
-        if not parts:
-            return 0
-
-        sizes = _prefix_nbytes(parts, separator)
-        fit_end = _byte_fit_end(sizes, budget - base)
-        if fit_end == len(parts):
-            return fit_end
-
-        target = sizes[fit_end - 1] if fit_end else 1
-        miss_end: int | None = None
-        while miss_end is None:
-            target *= 2
-            end = min(len(parts), max(_end_reaching(sizes, target), fit_end + 1))
-            count = await self.count_chat_tokens(
-                separator.join(parts[:end]),
-                system_prompt=system_prompt,
-                enable_thinking=enable_thinking,
-            )
-            if count > budget:
-                miss_end = end
-            else:
-                fit_end = end
-                if fit_end == len(parts):
-                    return fit_end
-
-        while miss_end > fit_end + 1:
-            mid = (fit_end + miss_end) // 2
-            count = await self.count_chat_tokens(
-                separator.join(parts[:mid]),
-                system_prompt=system_prompt,
-                enable_thinking=enable_thinking,
-            )
-            if count <= budget:
-                fit_end = mid
-            else:
-                miss_end = mid
-        return fit_end
+        return _token_ids(body)
 
     def _forget_model(self) -> None:
         """Drop the cached model id so the next call discovers it."""
@@ -303,9 +210,9 @@ class VLLMService:
         await self.client.close()
         await self._http.aclose()
 
-    async def _logged[ResponseT: (ChatCompletion, Completion)](
-        self, request: Awaitable[ResponseT], *, length_expected: bool = False
-    ) -> ResponseT:
+    async def _logged(
+        self, request: Awaitable[Completion], *, length_expected: bool = False
+    ) -> Completion:
         """Await one completion and log one record for it, whatever the outcome.
 
         Numbers only: latency, finish_reason and token usage. Never the prompt or
@@ -330,7 +237,6 @@ class VLLMService:
             else None
         )
         usage = response.usage
-        # "length" means max_tokens cut the answer off; _chat_completion raises on it
         expected = finish_reason == "stop" or (length_expected and finish_reason == "length")
         LOGGER.log(
             logging.INFO if expected else logging.WARNING,
@@ -347,13 +253,13 @@ class VLLMService:
             raise VLLMError("vLLM returned no choices")
         return response
 
-    async def _execute[ResponseT: (ChatCompletion, Completion)](
+    async def _execute(
         self,
         requested_model: str,
-        request: Awaitable[ResponseT],
+        request: Awaitable[Completion],
         *,
         length_expected: bool = False,
-    ) -> ResponseT:
+    ) -> Completion:
         """Run a completion request with shared 404/400/422/APIError handling."""
         try:
             return await self._logged(request, length_expected=length_expected)
@@ -377,42 +283,6 @@ class VLLMService:
         except APIError as exc:
             # Connection refused, read timeout, 5xx
             raise VLLMError(f"vLLM request failed: {type(exc).__name__}") from exc
-
-    async def _chat_completion(
-        self,
-        prompt: str,
-        *,
-        system_prompt: str | None,
-        temperature: float,
-        max_tokens: int | None,
-        enable_thinking: bool,
-        timeout: float | None,
-        response_format: ResponseFormatJSONSchema | None = None,
-    ) -> str:
-        """One chat completion, as text. A 404 forgets the model id that was sent."""
-        token_ceiling = self._token_ceiling(max_tokens)
-        requested_model = await self.get_model()
-        request = self.client.chat.completions.create(
-            model=requested_model,
-            messages=_messages(prompt, system_prompt),
-            temperature=temperature,
-            max_tokens=token_ceiling,
-            # Qwen thinks unless the call says otherwise, so false is sent too.
-            extra_body={"chat_template_kwargs": {"enable_thinking": enable_thinking}},
-            timeout=_request_timeout(timeout),
-            response_format=omit if response_format is None else response_format,
-        )
-        response = await self._execute(requested_model, request)
-
-        choice = response.choices[0]
-        if choice.finish_reason == "length":
-            raise VLLMTruncatedError(
-                f"generation hit max_tokens={token_ceiling} (finish_reason=length)."
-            )
-        content = choice.message.content
-        if content is None:
-            raise VLLMError("vLLM returned an empty response")
-        return content
 
     async def first_token_probability(
         self,
@@ -447,7 +317,7 @@ class VLLMService:
         n: int = 1,
         temperature: float = 0.0,
         max_tokens: int = 20_000,
-        seed: int = 0,
+        seed: int | None = 0,
         min_p: float = 0.0,
         top_p: float = 1.0,
         timeout: float | None = None,
@@ -468,7 +338,7 @@ class VLLMService:
             temperature=temperature,
             top_p=top_p,
             max_tokens=max_tokens,
-            seed=seed,
+            seed=omit if seed is None else seed,
             extra_body=extra_body,
             timeout=_request_timeout(timeout),
         )
@@ -481,59 +351,6 @@ class VLLMService:
             )
             for choice in ordered
         ]
-
-    async def generate(
-        self,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-        temperature: float = 0.0,
-        max_tokens: int | None = None,
-        enable_thinking: bool = False,
-        timeout: float | None = None,
-    ) -> str:
-        return await self._chat_completion(
-            prompt,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            enable_thinking=enable_thinking,
-            timeout=timeout,
-        )
-
-    async def generate_model[ModelT: BaseModel](
-        self,
-        prompt: str,
-        response_model: type[ModelT],
-        *,
-        system_prompt: str | None = None,
-        temperature: float = 0.0,
-        max_tokens: int | None = None,
-        enable_thinking: bool = False,
-        timeout: float | None = None,
-    ) -> ModelT:
-        """Ask for JSON matching [response_model] and return that model."""
-        schema: ResponseFormatJSONSchema = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": response_model.__name__,
-                "schema": response_model.model_json_schema(),
-            },
-        }
-        content = await self._chat_completion(
-            prompt,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            enable_thinking=enable_thinking,
-            timeout=timeout,
-            response_format=schema,
-        )
-        try:
-            return response_model.model_validate_json(content)
-        except ValidationError as exc:
-            codes = sorted({error["type"] for error in exc.errors(include_input=False)})
-            raise VLLMSchemaError(f"response did not match the schema: {', '.join(codes)}") from exc
 
 
 def _token_ids(body: dict[str, object]) -> list[int]:
@@ -558,40 +375,11 @@ def _reported_max_model_len(card: object) -> int | None:
 
 
 def _server_root(base_url: str) -> str:
-    """The server origin. Chat uses ``/v1``. Tokenize is beside it."""
+    """The server origin. OpenAI-compatible routes use ``/v1``. Tokenize is beside it."""
     trimmed = base_url.rstrip("/")
     if trimmed.endswith("/v1"):
         return trimmed[: -len("/v1")]
     return trimmed
-
-
-def _prefix_nbytes(parts: Sequence[str], separator: str) -> list[int]:
-    """Joined byte length of each leading prefix, separator included."""
-    sizes: list[int] = []
-    used = 0
-    gap = len(separator.encode())
-    for index, part in enumerate(parts):
-        used += len(part.encode()) if index == 0 else gap + len(part.encode())
-        sizes.append(used)
-    return sizes
-
-
-def _byte_fit_end(sizes: Sequence[int], room: int) -> int:
-    """How many leading prefixes fit in [room] bytes."""
-    fitted = 0
-    for size in sizes:
-        if size > room:
-            break
-        fitted += 1
-    return fitted
-
-
-def _end_reaching(sizes: Sequence[int], target: int) -> int:
-    """The shortest leading prefix whose joined text reaches [target] bytes."""
-    for index, size in enumerate(sizes):
-        if size >= target:
-            return index + 1
-    return len(sizes)
 
 
 def _request_timeout(timeout: float | None) -> float | NotGiven:

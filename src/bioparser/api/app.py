@@ -422,7 +422,7 @@ def _document_response(doc: DocumentRecord) -> DocumentMetadataResponse:
     )
 
 
-async def _read_job(request: Request, job_id: UUID) -> tuple[JobState, str | None, str | None]:
+async def _read_job(job_id: UUID) -> tuple[JobState, str | None, str | None]:
     """The stored job joined to its document name, or the route's 404, 500 or 503."""
     try:
         async with database.transaction() as connection:
@@ -609,7 +609,6 @@ _MAX_LIST_LIMIT = 500
     },
 )
 async def list_documents(
-    request: Request,
     response: Response,
     limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -636,7 +635,7 @@ async def list_documents(
         503: error_response(DATABASE_UNAVAILABLE),
     },
 )
-async def get_document(request: Request, checksum: str) -> DocumentMetadataResponse:
+async def get_document(checksum: str) -> DocumentMetadataResponse:
     valid_checksum = _validate_checksum(checksum)
     try:
         async with database.transaction() as connection:
@@ -825,7 +824,6 @@ async def submit_document_job(
     },
 )
 async def list_document_jobs(
-    request: Request,
     checksum: str,
     detail: Literal["ets", "full"] = "ets",
     limit: Annotated[int, Query(ge=1, le=_MAX_LIST_LIMIT)] = _DEFAULT_LIST_LIMIT,
@@ -868,7 +866,6 @@ async def list_document_jobs(
     },
 )
 async def list_jobs(
-    request: Request,
     response: Response,
     status: JobStatus | None = None,
     parser: str | None = None,
@@ -911,7 +908,6 @@ async def list_jobs(
     },
 )
 async def job_status(
-    request: Request,
     job_id: str,
     detail: Literal["ets", "full"] = "ets",
 ) -> JobStatusResponse:
@@ -930,7 +926,7 @@ async def job_status(
     `extractor`, `document_checksum`, and the stage times `parsing_started_at`,
     `parsed_at`, `extracting_started_at`, and `finished_at`.
     """
-    state, display_name, title = await _read_job(request, _parse_job_id(job_id))
+    state, display_name, title = await _read_job(_parse_job_id(job_id))
     if detail == "full":
         return job_body_full(state, display_name, title)
     return job_body(state)
@@ -950,7 +946,7 @@ async def job_status(
         503: error_response(DATABASE_UNAVAILABLE),
     },
 )
-async def delete_job(request: Request, job_id: str) -> Response:
+async def delete_job(job_id: str) -> Response:
     """Delete a `done`, `failed` or `cancelled` job.
 
     The job leaves the job lists and its reads are `404`. It is a soft delete: the
@@ -987,7 +983,6 @@ async def delete_job(request: Request, job_id: str) -> Response:
     },
 )
 async def cancel_job(
-    request: Request,
     job_id: str,
     detail: Literal["ets", "full"] = "ets",
 ) -> CancelJobResponse:
@@ -1056,7 +1051,7 @@ async def job_ets(
     A job that is not done has no rows yet.
     """
     parsed_job_id = _parse_job_id(job_id)
-    state, _display_name, _title = await _read_job(request, parsed_job_id)
+    state, _display_name, _title = await _read_job(parsed_job_id)
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
     response.headers["Cache-Control"] = "no-store"
@@ -1093,7 +1088,7 @@ async def patch_job_ets_edits(
 ) -> PatchJobEtsEditsResponse:
     """Persist curator overrides on ETS cells for a done job."""
     parsed_job_id = _parse_job_id(job_id)
-    state, _display_name, _title = await _read_job(request, parsed_job_id)
+    state, _display_name, _title = await _read_job(parsed_job_id)
     if state.status != "done":
         raise http_error(409, ARTIFACT_NOT_AVAILABLE)
     storage = cast(ArtifactStorage, request.app.state.artifact_storage)
@@ -1120,7 +1115,7 @@ async def patch_job_ets_edits(
             existing = await job_ets_edit_queries.list_for_job(
                 connection, parsed_job_id, observation_indices=touched_indices
             )
-            await verify_projected_ets_edits_async(loaded, existing, batch)
+            await verify_projected_ets_edits_async(loaded, existing, batch, batch_sanitized=True)
             await job_ets_edit_queries.apply_edits(connection, parsed_job_id, batch)
     except (ExtractionArtifactLoadError, InvalidExtractionArtifact) as exc:
         raise_http_for_extraction_artifact_error(exc)
@@ -1148,7 +1143,7 @@ async def patch_job_ets_edits(
 )
 async def job_parser_artifact(request: Request, job_id: str) -> Response:
     """The parser artifact of a job, from `parsed` on (also for a job that failed later)."""
-    job, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
+    job, _display_name, _title = await _read_job(_parse_job_id(job_id))
     return await _stored_artifact(request, job, job.parse_result_ref, "parser")
 
 
@@ -1164,7 +1159,7 @@ async def job_parser_artifact(request: Request, job_id: str) -> Response:
 )
 async def job_extraction_artifact(request: Request, job_id: str) -> Response:
     """The extraction artifact of a `done` job."""
-    job, _display_name, _title = await _read_job(request, _parse_job_id(job_id))
+    job, _display_name, _title = await _read_job(_parse_job_id(job_id))
     storage = cast(ArtifactStorage, request.app.state.artifact_storage)
     try:
         payload = await retrieve_job_extraction_artifact_when_available(

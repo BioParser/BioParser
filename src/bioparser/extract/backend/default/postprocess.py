@@ -10,6 +10,7 @@ from typing import Any
 from bioparser.extract.backend.default.table_grid import (
     CELL_CODES,
     NOT_EPITHETS,
+    SCRIPT_DIGITS,
     LinkedItem,
     TableGrid,
     cell_lines,
@@ -24,7 +25,6 @@ from bioparser.extract.backend.default.voting import accepted_name, numbers_in
 
 _SYNTHETIC_UNITS = frozenset({"unitless", "na", "n/a"})
 _ORIGINAL_STUDY = "original study"
-_SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
 _DASH_SPLIT = re.compile(r"(?<!\s)\s+[-–—]\s+")
 _GENUS = re.compile(r"[A-Z][a-z]{2,}")
 _ABBREV_GENUS = re.compile(r"^([A-Z])\.\s*([a-z].*)$")
@@ -133,7 +133,7 @@ _ORDINAL_TOKEN = re.compile(r"^\d+(?:st|nd|rd|th)$", re.IGNORECASE)
 
 def is_trait_abbreviation(token: str) -> bool:
     """True for short trait abbreviations ('FA', 'GLS', 'CM³', '3MT'), not units or prose words."""
-    clean = token.strip().translate(_SCRIPT_DIGITS)
+    clean = token.strip().translate(SCRIPT_DIGITS)
     if (
         not (0 < len(clean) <= 12)
         or clean.casefold() in _NOT_ABBR_UNITS
@@ -322,13 +322,13 @@ def correct_table_taxa(items: Sequence[LinkedItem], grids: Mapping[str, TableGri
 
 
 def _trait_key(text: str) -> str:
-    folded = text.replace("$", "").replace("^", "").replace("_", "").translate(_SCRIPT_DIGITS)
+    folded = text.replace("$", "").replace("^", "").replace("_", "").translate(SCRIPT_DIGITS)
     return re.sub(r"\W+", "", folded.casefold())
 
 
 def _trait_words(text: str) -> set[str]:
     all_words = set(
-        re.findall(r"[a-z0-9]+", text.replace("$", "").translate(_SCRIPT_DIGITS).casefold())
+        re.findall(r"[a-z0-9]+", text.replace("$", "").translate(SCRIPT_DIGITS).casefold())
     )
     filtered = all_words - _TRAIT_STOPWORDS
     return filtered or all_words

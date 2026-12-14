@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { changeKeyInAnotherTab } from "./anotherTab";
+import { changeKeyInAnotherTab } from "../test/anotherTab";
 import { clearApiKey, setApiKey } from "./apiKey";
 import { ApiError, getJob } from "./client";
 import { jobQueryKey } from "./keys";

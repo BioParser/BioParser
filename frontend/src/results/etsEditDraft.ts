@@ -5,7 +5,7 @@ import { etsCellText } from "./editVocab";
 import { ETS_COLUMNS } from "./etsColumns";
 import type { EtsColumn } from "./fieldLabels";
 import { rowCellText } from "./fields";
-import { etsColumnFromWarningStorage, handEditStorageColumn, parseWarnings } from "./warnings";
+import { handEditStorageColumn, parseWarnings } from "./warnings";
 
 const ETS_COLUMN_ORDER = new Map<string, number>(
   ETS_COLUMNS.map((column, index) => [column, index]),
@@ -26,16 +26,6 @@ export type RowEditDraft = {
   baseline: Partial<Record<EtsColumn, string>>;
 };
 
-export function emptyDraft(): RowEditDraft {
-  return {
-    values: {},
-    added: new Set(),
-    reverted: new Set(),
-    emptied: new Set(),
-    baseline: {},
-  };
-}
-
 export function draftFromRow(row: EtsRow, fields: readonly { column: EtsColumn }[]): RowEditDraft {
   const values: Partial<Record<EtsColumn, string>> = {};
   const emptied = new Set<EtsColumn>();
@@ -50,7 +40,7 @@ export function draftFromRow(row: EtsRow, fields: readonly { column: EtsColumn }
     if (storage === null) {
       continue;
     }
-    const etsColumn = etsColumnFromWarningStorage(storage);
+    const etsColumn = storage as EtsColumn;
     if (etsColumn in values) {
       continue;
     }
@@ -119,10 +109,6 @@ export function visibleEditColumns(
   );
 }
 
-export function draftInputValue(draft: RowEditDraft, column: EtsColumn): string {
-  return draft.values[column] ?? "";
-}
-
 function extractorCellText(row: EtsRow, column: EtsColumn): string {
   return etsCellText(row, column);
 }
@@ -187,13 +173,4 @@ export function buildEtsEditOps(
     }
   }
   return ops;
-}
-
-export function draftHasChanges(
-  observationIndex: number,
-  mergedRow: EtsRow,
-  extractorRow: EtsRow,
-  draft: RowEditDraft,
-): boolean {
-  return buildEtsEditOps(observationIndex, mergedRow, extractorRow, draft).length > 0;
 }

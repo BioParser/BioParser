@@ -8,7 +8,7 @@ import { FIELD_LABELS } from "./fieldLabels";
 import type { Field } from "./fields";
 import { FieldWarning } from "./ResultMarks";
 import { RevertIcon } from "./RowEditIcons";
-import { handEditedCode, invalidHandEditNamesColumn, warningStorageKey } from "./warnings";
+import { handEditedCode, invalidHandEditNamesColumn } from "./warnings";
 
 export type FieldListEditProps = {
   draft: RowEditDraft;
@@ -164,7 +164,7 @@ function EditableFieldList({
       return invalid;
     }
     if (columnShowsHandEditedNotice(column)) {
-      const handCode = handEditedCode(warningStorageKey(column));
+      const handCode = handEditedCode(column);
       if (columnIsLocallyDirty(column)) {
         return [handCode];
       }

@@ -19,7 +19,6 @@ from datetime import UTC, datetime
 from time import perf_counter
 from types import TracebackType
 from typing import TextIO
-from urllib.parse import urlsplit, urlunsplit
 
 _LEVEL_HELP = (
     "expected a logging level name (DEBUG, INFO, WARNING or WARN, ERROR, "
@@ -237,20 +236,6 @@ def error_fields(exc: BaseException) -> dict[str, str]:
     if exc.__cause__ is not None:
         fields["cause"] = type(exc.__cause__).__name__
     return fields
-
-
-def redact_url(url: str) -> str:
-    if "://" not in url and not url.startswith("//"):
-        url = f"//{url}"
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return "***"
-    if "@" in parts.path or "@" in parts.query or "@" in parts.fragment:
-        return "***"
-    _userinfo, at, hostport = parts.netloc.rpartition("@")
-    netloc = f"***@{hostport}" if at else hostport
-    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def stopwatch() -> Callable[[], float]:

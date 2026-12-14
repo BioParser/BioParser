@@ -10,9 +10,11 @@ from bioparser.ets.edits import (
     CellEdit,
     StoredEdit,
     apply_job_edits,
+    editable_column,
     normalize_cell_edits,
     project_stored_edits,
     sanitize_cell_edit,
+    storage_column_name,
     validate_cell_edits,
     validate_new_cell_values,
 )
@@ -33,7 +35,7 @@ def _normalize_and_validate_batch(
         strict = [sanitize_cell_edit(edit) for edit in edits]
         batch = normalize_cell_edits(strict, loaded.extractor_rows)
         validate_cell_edits(batch, row_count=loaded.row_count)
-        validate_new_cell_values(batch)
+        validate_new_cell_values(batch, already_sanitized=True)
         return batch
     except ValueError as exc:
         raise InvalidEtsEdit(str(exc)) from exc
@@ -51,8 +53,15 @@ def verify_projected_ets_edits(
     loaded: LoadedExtractionEts,
     existing: list[StoredEdit],
     batch: list[CellEdit],
+    *,
+    batch_sanitized: bool = False,
 ) -> None:
-    """Fast dry-run merge over only the touched rows so the DB lock is held minimally."""
+    """Fast dry-run merge over only the touched rows so the DB lock is held minimally.
+
+    When ``batch_sanitized`` is true (after ``normalize_patch_ets_edits``), cells
+    supplied by ``batch`` are not re-normalized while any pre-existing stored
+    edits from Postgres remain validated identically to ``GET /ets``.
+    """
     if not batch:
         return
     touched = {edit.observation_index for edit in batch}
@@ -64,7 +73,14 @@ def verify_projected_ets_edits(
         remapped = [
             StoredEdit(index_map[e.observation_index], e.column, e.value) for e in projected
         ]
-        apply_job_edits(subset_rows, remapped)
+        sanitized_keys: set[tuple[int, str]] | None = None
+        if batch_sanitized:
+            sanitized_keys = {
+                (index_map[e.observation_index], storage_column_name(e.column))
+                for e in batch
+                if e.value is not None and editable_column(e.column) is not None
+            }
+        apply_job_edits(subset_rows, remapped, sanitized_keys=sanitized_keys)
     except ValueError as exc:
         raise InvalidEtsEdit(str(exc)) from exc
 
@@ -73,31 +89,19 @@ async def verify_projected_ets_edits_async(
     loaded: LoadedExtractionEts,
     existing: list[StoredEdit],
     batch: list[CellEdit],
+    *,
+    batch_sanitized: bool = False,
 ) -> None:
     """Offload touched-row dry-run projection off the event loop."""
     if not batch:
         return
-    await asyncio.to_thread(verify_projected_ets_edits, loaded, existing, batch)
-
-
-def _prepare_patch_ets_edits(
-    loaded: LoadedExtractionEts,
-    edits: list[CellEdit],
-    existing: list[StoredEdit],
-) -> list[CellEdit]:
-    """Sync: normalize edits against ``loaded``, dry-run merge, return batch to persist."""
-    batch = _normalize_and_validate_batch(loaded, edits)
-    verify_projected_ets_edits(loaded, existing, batch)
-    return batch
-
-
-async def prepare_patch_ets_edits(
-    loaded: LoadedExtractionEts,
-    edits: list[CellEdit],
-    existing: list[StoredEdit],
-) -> list[CellEdit]:
-    """Validate the edit batch against ``loaded`` off the event loop."""
-    return await asyncio.to_thread(_prepare_patch_ets_edits, loaded, edits, existing)
+    await asyncio.to_thread(
+        verify_projected_ets_edits,
+        loaded,
+        existing,
+        batch,
+        batch_sanitized=batch_sanitized,
+    )
 
 
 def raise_http_for_invalid_ets_edit(exc: InvalidEtsEdit) -> NoReturn:
