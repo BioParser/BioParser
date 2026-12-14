@@ -77,7 +77,8 @@ class MinerUParser:
             raise ParserProcessError(str(exc)) from exc
 
         try:
-            return artifact_from_middle_json(
+            return await asyncio.to_thread(
+                artifact_from_middle_json,
                 middle,
                 checksum=checksum,
                 parser_name=MINERU_PARSER_NAME,

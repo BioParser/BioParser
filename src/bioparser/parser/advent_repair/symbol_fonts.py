@@ -229,15 +229,21 @@ def _fonts(data: bytes) -> list[_Font]:
     parser = PDFParser(io.BytesIO(data))
     document = PDFDocument(parser)
     found: dict[int, _Font] = {}
+    rsrcmgr = PDFResourceManager()
     for page in PDFPage.create_pages(document):
         # Form XObjects carry their own font dictionaries. A page that only
         # draws a form would otherwise leave those fonts unread.
-        _collect_fonts(page.resources, found, set())
+        _collect_fonts(page.resources, found, set(), rsrcmgr=rsrcmgr)
     return list(found.values())
 
 
 def _collect_fonts(
-    resources: object, found: dict[int, _Font], seen: set[int], depth: int = 0
+    resources: object,
+    found: dict[int, _Font],
+    seen: set[int],
+    depth: int = 0,
+    *,
+    rsrcmgr: PDFResourceManager | None = None,
 ) -> None:
     if depth > _MAX_FORM_DEPTH:
         return
@@ -248,10 +254,11 @@ def _collect_fonts(
     if marker in seen:
         return
     seen.add(marker)
+    active_rsrcmgr = rsrcmgr if rsrcmgr is not None else PDFResourceManager()
     fonts = resolve1(resources.get("Font"))
     if isinstance(fonts, dict):
         for ref in fonts.values():
-            _remember_font(ref, found)
+            _remember_font(ref, found, active_rsrcmgr)
     xobjects = resolve1(resources.get("XObject"))
     if not isinstance(xobjects, dict):
         return
@@ -259,7 +266,7 @@ def _collect_fonts(
         xobject = resolve1(ref)
         if _literal_name(resolve1(_item(xobject, "Subtype"))) != "Form":
             continue
-        _collect_fonts(_item(xobject, "Resources"), found, seen, depth + 1)
+        _collect_fonts(_item(xobject, "Resources"), found, seen, depth + 1, rsrcmgr=active_rsrcmgr)
 
 
 def _font_streams_safe(font: dict[str, object]) -> bool:
@@ -281,7 +288,9 @@ def _font_streams_safe(font: dict[str, object]) -> bool:
     return True
 
 
-def _remember_font(ref: object, found: dict[int, _Font]) -> None:
+def _remember_font(
+    ref: object, found: dict[int, _Font], rsrcmgr: PDFResourceManager | None = None
+) -> None:
     objid = getattr(ref, "objid", None)
     if not isinstance(objid, int):
         _log_inline_font(ref)
@@ -296,7 +305,7 @@ def _remember_font(ref: object, found: dict[int, _Font]) -> None:
         return
     base = _base_name(resolve1(font.get("BaseFont")))
     cmap = _cmap_of(font)
-    slots = _slots(objid, font)
+    slots = _slots(objid, font, rsrcmgr)
     if not slots:
         return
     found[objid] = _Font(
@@ -334,7 +343,9 @@ def _base_name(value: object) -> str:
     return text.split("+")[-1]
 
 
-def _slots(objid: int, font: dict[str, object]) -> list[_Slot]:
+def _slots(
+    objid: int, font: dict[str, object], rsrcmgr: PDFResourceManager | None = None
+) -> list[_Slot]:
     first = resolve1(font.get("FirstChar"))
     last = resolve1(font.get("LastChar"))
     if not isinstance(first, int) or not isinstance(last, int):
@@ -345,7 +356,7 @@ def _slots(objid: int, font: dict[str, object]) -> list[_Slot]:
         return []
     # Claimed characters come from pdfminer, so a font with no encoding is read
     # the same way the parser reads it. A Type 1 font file supplies the names.
-    reader = PDFResourceManager().get_font(objid, font)
+    reader = (rsrcmgr if rsrcmgr is not None else PDFResourceManager()).get_font(objid, font)
     names = _glyph_names(font)
     slots: list[_Slot] = []
     for code in sorted(code for code in names if first <= code <= last):
@@ -668,28 +679,42 @@ def _codes(value: object) -> bytes:
     return raw if isinstance(raw, bytes) else b""
 
 
+def _live_objects_by_id(pdf: pikepdf.Pdf) -> dict[int, pikepdf.Object]:
+    """Index all live PDF objects by objid (keeping highest generation) in one O(O) pass."""
+    by_id: dict[int, tuple[int, pikepdf.Object]] = {}
+    for obj in pdf.objects:
+        objgen = getattr(obj, "objgen", None)
+        if objgen is None:
+            continue
+        objid, gen = int(objgen[0]), int(objgen[1])
+        prev = by_id.get(objid)
+        if prev is None or gen > prev[0]:
+            by_id[objid] = (gen, obj)
+    return {objid: obj for objid, (_, obj) in by_id.items()}
+
+
 def _live_object(pdf: pikepdf.Pdf, objid: int) -> pikepdf.Object:
     # The generation is not 0 for an incrementally updated file. pdfminer does
     # not keep it, so the object is found here by its id.
-    matches = [
-        obj
-        for obj in pdf.objects
-        if getattr(obj, "objgen", None) is not None and obj.objgen[0] == objid
-    ]
-    if not matches:
+    obj = _live_objects_by_id(pdf).get(objid)
+    if obj is None:
         raise KeyError(objid)
-    return max(matches, key=lambda obj: int(obj.objgen[1]))
+    return obj
 
 
 def _rewrite(pdf: pikepdf.Pdf, replacements: list[tuple[_Font, dict[int, str]]]) -> bytes:
     # pikepdf keeps encryption, object streams, and nested dictionaries.
     # The caller only reaches here when a slot changed.
+    live_objects = _live_objects_by_id(pdf)
     for font, changed in replacements:
         mapping = dict(font.cmap)
         if not mapping:
             mapping = {slot.code: slot.claimed for slot in font.slots}
         mapping.update(changed)
-        _live_object(pdf, font.objid)["/ToUnicode"] = pikepdf.Stream(pdf, _cmap(mapping))
+        target = live_objects.get(font.objid)
+        if target is None:
+            raise KeyError(font.objid)
+        target["/ToUnicode"] = pikepdf.Stream(pdf, _cmap(mapping))
     out = io.BytesIO()
     try:
         # True keeps the encryption the file already has. Older RC4 cannot

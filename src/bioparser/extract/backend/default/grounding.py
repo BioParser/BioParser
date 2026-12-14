@@ -433,15 +433,20 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
 
 
 def ground_records(
-    artifact: ParserArtifact, records: Sequence[Mapping[str, str]]
+    artifact: ParserArtifact,
+    records: Sequence[Mapping[str, str]],
+    *,
+    index: ArtifactIndex | None = None,
 ) -> list[Observation]:
     """Link, post-process, and ground b4v6 records into verified BioParser Observations."""
-    index = index_artifact(artifact)
-    linked = link_records(records, index)
-    refined = refine_linked_items(linked, index.grids, index.full_text)
+    if not records:
+        return []
+    resolved_index = index if index is not None else index_artifact(artifact)
+    linked = link_records(records, resolved_index)
+    refined = refine_linked_items(linked, resolved_index.grids, resolved_index.full_text)
     observations: list[Observation] = []
     for item in refined:
-        obs = _to_observation(item, index)
+        obs = _to_observation(item, resolved_index)
         if obs is not None:
             observations.append(obs)
     return observations

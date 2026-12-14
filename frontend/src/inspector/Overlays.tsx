@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent } from "react";
+import { type CSSProperties, type MouseEvent, memo } from "react";
 import { fieldClass, fieldLabel, type Target } from "./observation";
 import type { Block, Box, Page } from "./parserBlocks";
 
@@ -97,8 +97,7 @@ export function ParseOverlay({
         aria-hidden="true"
         focusable="false"
       >
-        {toggles.glyphs &&
-          page.blocks.map((block) => <GlyphRects key={block.block_id} block={block} />)}
+        {toggles.glyphs && <PageGlyphPath page={page} />}
         {toggles.cells &&
           page.blocks.map((block) =>
             block.content.type === "table"
@@ -151,38 +150,49 @@ export function ParseOverlay({
   );
 }
 
-// One rectangle per character that has ink. A vertical line has a band per character.
-function GlyphRects({ block }: { block: Block }) {
-  // A table has its glyphs in its cells.
-  const lines =
-    block.content.type === "text"
-      ? (block.content.lines ?? [])
-      : block.content.cells.flatMap((cell) => cell.lines ?? []);
-  const rects = [];
-  for (const [lineIndex, line] of lines.entries()) {
-    for (let i = 0; i < line.x0.length; i++) {
-      const x0 = line.x0[i];
-      const x1 = line.x1[i];
-      if (x0 == null || x1 == null) {
-        continue;
+// Build one compound SVG path for every glyph box on the page so dense pages mount
+// a single <path> element instead of thousands of <rect> DOM nodes.
+export function glyphPathData(page: Page): string {
+  const segments: string[] = [];
+  for (const block of page.blocks) {
+    const lines =
+      block.content.type === "text"
+        ? (block.content.lines ?? [])
+        : block.content.cells.flatMap((cell) => cell.lines ?? []);
+    for (const line of lines) {
+      for (let i = 0; i < line.x0.length; i++) {
+        const x0 = line.x0[i];
+        const x1 = line.x1[i];
+        if (x0 == null || x1 == null) {
+          continue;
+        }
+        const y0 = line.glyph_y0?.[i] ?? line.y0;
+        const y1 = line.glyph_y1?.[i] ?? line.y1;
+        if (
+          !Number.isFinite(x0) ||
+          !Number.isFinite(x1) ||
+          !Number.isFinite(y0) ||
+          !Number.isFinite(y1) ||
+          x1 <= x0 ||
+          y1 <= y0
+        ) {
+          continue;
+        }
+        segments.push(`M${x0} ${y0}H${x1}V${y1}H${x0}Z`);
       }
-      const y0 = line.glyph_y0?.[i] ?? line.y0;
-      const y1 = line.glyph_y1?.[i] ?? line.y1;
-      rects.push(
-        <rect
-          key={`${lineIndex}-${i}`}
-          className="insp-glyph"
-          x={x0}
-          y={y0}
-          width={x1 - x0}
-          height={y1 - y0}
-          vectorEffect="non-scaling-stroke"
-        />,
-      );
     }
   }
-  return <>{rects}</>;
+  return segments.join("");
 }
+
+// Memoized on `page` so selection clicks never recompute or diff glyph geometry.
+const PageGlyphPath = memo(function PageGlyphPath({ page }: { page: Page }) {
+  const d = glyphPathData(page);
+  if (!d) {
+    return null;
+  }
+  return <path className="insp-glyph" d={d} vectorEffect="non-scaling-stroke" />;
+});
 
 // The boxes of one observation on this page. A box that is a fallback has a dashed edge.
 export function EvidenceOverlay({

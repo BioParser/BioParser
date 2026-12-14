@@ -42,6 +42,7 @@ services:
     environment:
       # GPU path: 8 sampled passes with 5-vote consensus (set 0 for single-pass greedy).
       BIOPARSER_EXTRACT_SAMPLES: "${BIOPARSER_EXTRACT_SAMPLES:-8}"
+      BIOPARSER_EXTRACT_MAX_CONCURRENCY: "${BIOPARSER_EXTRACT_MAX_CONCURRENCY:-4}"
 
   vllm:
     <<: *gpu

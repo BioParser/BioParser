@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
@@ -84,17 +85,24 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
             raise PermanentJobFailure("internal_error")
         extractor = self._build_extractor(state.extractor)
         artifact_path = _extraction_artifact_path(ref, extractor, state)
-        parser_artifact = await self._load_parser_artifact(ref)
         stored = await _retrieve_or_none(self._storage, artifact_path)
-        if stored is not None and _is_extraction_artifact(stored):
+        if stored is not None and await asyncio.to_thread(_is_extraction_artifact, stored):
+            # Verify the upstream parser artifact still exists (O(1) stat) without
+            # parsing multi-MB JSON on a cache hit.
+            if not await self._storage.exists(ref):
+                LOGGER.error("parser artifact is missing")
+                raise PermanentJobFailure("internal_error")
             return artifact_path
         if stored is not None:
             # Storage cannot replace an artifact, so an invalid one is permanent.
             LOGGER.error("stored extraction artifact is invalid and cannot be replaced")
             raise PermanentJobFailure("internal_error")
+        parser_artifact = await self._load_parser_artifact(ref)
         try:
-            artifact = checked_artifact(
-                await extractor.extract(parser_artifact),
+            raw_artifact = await extractor.extract(parser_artifact)
+            artifact = await asyncio.to_thread(
+                checked_artifact,
+                raw_artifact,
                 parser_artifact,
                 extractor=state.extractor,
                 version=expected_version,
@@ -109,7 +117,7 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
             cause = exc.__cause__ or exc
             LOGGER.error("extraction failed", extra=error_fields(cause))
             raise PermanentJobFailure("extraction_failed") from exc
-        payload = artifact.model_dump_json().encode()
+        payload = await asyncio.to_thread(lambda: artifact.model_dump_json().encode())
         return await store_json_artifact(
             self._storage,
             schema_version=EXTRACTION_ARTIFACT_SCHEMA_VERSION,
@@ -137,7 +145,7 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
             LOGGER.error("parser artifact is missing")
             raise PermanentJobFailure("internal_error") from exc
         try:
-            return ParserArtifact.model_validate_json(raw)
+            return await asyncio.to_thread(ParserArtifact.model_validate_json, raw)
         except ValidationError as exc:
             LOGGER.error("parser artifact is invalid")
             raise PermanentJobFailure("internal_error") from exc

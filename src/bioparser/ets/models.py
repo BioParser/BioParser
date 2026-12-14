@@ -243,14 +243,17 @@ class CanonicalEtsRow(BaseModel):
         return value
 
 
+_ETS_FIELD_NAMES: tuple[str, ...] = tuple(EtsRow.model_fields)
+
+
 def ets_row_from_canonical(row: CanonicalEtsRow) -> EtsRow:
-    """Map a canonical row to an :class:`EtsRow` for the API and edits."""
-    data = row.model_dump(by_alias=True)
-    aggregate = data.get("aggregateMeasure")
+    """Map a validated :class:`CanonicalEtsRow` to an :class:`EtsRow` without re-validating."""
+    values: dict[str, object] = {name: getattr(row, name) for name in _ETS_FIELD_NAMES}
+    aggregate = row.aggregateMeasure
     if aggregate is True:
-        data["aggregateMeasure"] = "TRUE"
+        values["aggregateMeasure"] = "TRUE"
     elif aggregate is False:
-        data["aggregateMeasure"] = "FALSE"
+        values["aggregateMeasure"] = "FALSE"
     else:
-        data["aggregateMeasure"] = None
-    return EtsRow.model_validate(data)
+        values["aggregateMeasure"] = None
+    return EtsRow.model_construct(_fields_set=set(_ETS_FIELD_NAMES), **values)

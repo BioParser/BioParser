@@ -5,6 +5,7 @@ import contextlib
 import logging
 import os
 import re
+import stat
 import time
 import uuid
 from pathlib import Path
@@ -181,7 +182,9 @@ class FileSystemArtifactStorage:
 
         return content
 
-    def _prepare_metadata(self, content: bytes, metadata: ArtifactMetadata) -> ArtifactMetadata:
+    def _prepare_metadata(
+        self, content: bytes, metadata: ArtifactMetadata, *, verify_checksum: bool = True
+    ) -> ArtifactMetadata:
         if metadata.size_bytes is None:
             metadata = metadata.model_copy(update={"size_bytes": len(content)})
         elif metadata.size_bytes != len(content):
@@ -190,20 +193,23 @@ class FileSystemArtifactStorage:
                 f"content length ({len(content)})"
             )
 
-        checksum = sha256_bytes(content)
         if metadata.checksum is None:
-            metadata = metadata.model_copy(update={"checksum": checksum})
-        elif metadata.checksum != checksum:
-            raise StoragePayloadError(
-                f"Metadata checksum ({metadata.checksum}) does not match "
-                f"content checksum ({checksum})"
-            )
+            metadata = metadata.model_copy(update={"checksum": sha256_bytes(content)})
+        elif verify_checksum:
+            checksum = sha256_bytes(content)
+            if metadata.checksum != checksum:
+                raise StoragePayloadError(
+                    f"Metadata checksum ({metadata.checksum}) does not match "
+                    f"content checksum ({checksum})"
+                )
         return metadata
 
     def _store(
         self,
         content: bytes,
         metadata: ArtifactMetadata,
+        *,
+        verify_checksum: bool = True,
     ) -> str:
         aid = metadata.artifact_path
 
@@ -212,7 +218,7 @@ class FileSystemArtifactStorage:
             LOGGER.debug("Artifact already exists: %s", aid)
             raise ArtifactAlreadyExistsError(f"Artifact already exists: {aid}")
 
-        metadata = self._prepare_metadata(content, metadata)
+        metadata = self._prepare_metadata(content, metadata, verify_checksum=verify_checksum)
 
         blob_id = uuid.uuid4().hex
         blob_meta = FileBlobMetadata(
@@ -356,6 +362,34 @@ class FileSystemArtifactStorage:
                 blob_path.unlink(missing_ok=True)
                 self._fsync_dir(blob_path.parent)
 
+    def _resolve_blob_path(self, artifact_path: str) -> tuple[Path, os.stat_result]:
+        record = self._read_file_blob_metadata(artifact_path)
+        for _ in range(self._MAX_REPLACE_RETRIES + 1):
+            blob_path = self._get_blob_data_path(artifact_path, record.blob_id)
+            try:
+                st = blob_path.stat()
+            except FileNotFoundError as exc:
+                refreshed = self._read_file_blob_metadata(artifact_path)
+                if refreshed.blob_id == record.blob_id:
+                    raise ArtifactNotFoundError(
+                        f"Artifact content not found: {artifact_path}"
+                    ) from exc
+                record = refreshed
+                continue
+            except OSError as exc:
+                raise StorageError(
+                    f"Failed to stat artifact {artifact_path}: {type(exc).__name__}"
+                ) from exc
+            if not stat.S_ISREG(st.st_mode):
+                raise ArtifactNotFoundError(f"Artifact content is not a file: {artifact_path}")
+            if record.size_bytes is not None and st.st_size != record.size_bytes:
+                raise StoragePayloadError(
+                    f"Artifact {artifact_path} content size ({st.st_size}) does not match "
+                    f"metadata size_bytes ({record.size_bytes})"
+                )
+            return blob_path, st
+        raise StorageError(f"Artifact {artifact_path} changed concurrently during read")
+
     def _exists(self, artifact_path: str) -> bool:
         self._validate_artifact_path(artifact_path)
         metadata_path = self._get_metadata_path(artifact_path)
@@ -363,8 +397,19 @@ class FileSystemArtifactStorage:
 
     # Local file I/O has no async form, so it runs on a thread.
 
-    async def store(self, content: bytes, metadata: ArtifactMetadata) -> str:
-        return await asyncio.to_thread(self._store, content, metadata)
+    async def store(
+        self,
+        content: bytes,
+        metadata: ArtifactMetadata,
+        *,
+        verify_checksum: bool = True,
+    ) -> str:
+        return await asyncio.to_thread(
+            self._store, content, metadata, verify_checksum=verify_checksum
+        )
+
+    async def resolve_blob_path(self, artifact_path: str) -> tuple[Path, os.stat_result]:
+        return await asyncio.to_thread(self._resolve_blob_path, artifact_path)
 
     async def delete(self, artifact_path: str) -> None:
         await asyncio.to_thread(self._delete, artifact_path)

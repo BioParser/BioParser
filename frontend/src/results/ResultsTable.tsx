@@ -90,9 +90,8 @@ export function ResultsTable({
             const taxon = taxonText(row);
             const trait = traitText(row);
             const reported = reportedText(row);
-            const observation = observations?.[index];
-            const fields = rowFields(row, codes, observation);
             const open = expanded.has(index);
+            const fields = open ? rowFields(row, codes, observations?.[index]) : null;
             const fieldsId = `results-fields-${index}`;
             return (
               <Fragment key={row.measurementID}>
@@ -142,7 +141,7 @@ export function ResultsTable({
                     <Flag codes={codes} flagged={flagged} />
                   </td>
                 </tr>
-                {open && (
+                {open && fields !== null && (
                   <tr
                     id={fieldsId}
                     className={

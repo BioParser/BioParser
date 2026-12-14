@@ -505,6 +505,10 @@
   background: transparent;
 }
 
+.insp-left .results-field dt {
+  white-space: nowrap;
+}
+
 .insp-left .results-field dd {
   margin: 0;
   text-align: left;

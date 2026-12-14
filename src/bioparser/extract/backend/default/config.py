@@ -25,6 +25,7 @@ class DefaultExtractorConfig:
     block_chars: int = DEFAULT_BLOCK_CHARS
     doc_header: bool = True
     seed: int = 1
+    max_concurrency: int = 4
 
     def __post_init__(self) -> None:
         if self.samples < 0:
@@ -43,3 +44,5 @@ class DefaultExtractorConfig:
             raise ValueError("max_new_tokens must be >= 1")
         if self.block_chars < 1_000:
             raise ValueError("block_chars must be >= 1000")
+        if not 1 <= self.max_concurrency <= 64:
+            raise ValueError("max_concurrency must be between 1 and 64")
