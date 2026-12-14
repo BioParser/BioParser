@@ -24,9 +24,10 @@ for how observations are grounded to parser blocks and table cells, and
 
 ## 2. The 20 ETS columns
 
-Note: section 5 (ETS output format rules) refines the rules below for `verbatimScientificName`,
-`scientificName`, `taxonRank`, `verbatimTraitName`, `traitName`, `statisticalMethod`, `sex`,
-`lifeStage`, `bibliographicCitation`, and `references`.
+Note: the table also includes the derived/normalized columns `traitName` and `traitUnit`;
+section 5 (ETS output format rules) refines the rules below for `verbatimScientificName`,
+`scientificName`, `taxonRank`, `verbatimTraitName`, `traitName`, `traitUnit`, `statisticalMethod`,
+`sex`, `lifeStage`, `bibliographicCitation`, and `references`.
 
 | Column | Rule |
 |---|---|
@@ -37,6 +38,7 @@ Note: section 5 (ETS output format rules) refines the rules below for `verbatimS
 | `verbatimTraitName` | Trait name as written in the article (table label or defined abbreviation form such as `"zygomatic width (ZYW)"`, `"HB - head and body length"`, `"FA: forearm length"`). |
 | `traitName` | Article-derived reading of the printed trait name, such as `forearm length` for a defined `FA`. Filled from a definition in the article when the model did not set one. The row copies it and warns `not_verified:traitName`. |
 | `verbatimTraitUnit` | Unit as written (`mm`, `g`, `kHz`). Omitted when no unit is printed (ratios, indices, counts). |
+| `traitUnit` | Normalized unit reading when the article prints a synonym (for example `mm` for `millimetres`). Omitted when the printed token is already that reading. The row copies it and warns `not_verified:traitUnit`. |
 | `individualCount` | Number of individuals (`n`) the value is based on, as stated in the article. |
 | `measurementValue_min` | Minimum of a reported range (`min–max`). |
 | `measurementValue_max` | Maximum of a reported range (`min–max`). |
@@ -94,8 +96,9 @@ emits ETS rows through the ETS adapter:
   evidence pointing to the exact parser block (and 0-based `row`, `column` for table cells) or
   text span. Unlocated values are discarded.
 - **Derived values and warnings.** Derived fields such as `taxonRank` (inferred in lowercase from
-  `scientificName` or `verbatimScientificName`), unverified `scientificName` expansions, and
-  article-derived `traitName` record ETS warnings in `warnings` rather than hiding uncertainty.
+  `scientificName` or `verbatimScientificName`), unverified `scientificName` expansions,
+  article-derived `traitName`, and normalized `traitUnit` record ETS warnings in `warnings` rather
+  than hiding uncertainty.
 - **Vocabulary fields (`sex`, `lifeStage`).** Shorthand codes printed in tables (`F`, `M`, `♀`,
   `♂`, `ad.`, `juv.`) are normalized to their ETS terms while keeping a grounded `Correction`
   pointing at the exact printed token.

@@ -32,11 +32,11 @@ Most validation and domain failures use FastAPI's envelope:
 { "detail": { "code": "invalid_pdf", "message": "File does not look like a PDF" } }
 ```
 
-Upload **size** over the limit → `413` with plain-text body `Content Too Large` (not the JSON envelope).
+Upload **size** over the limit → `413` with the same JSON envelope (`{"detail":{"code":"content_too_large","message":"Content Too Large"}}`).
 
 ### Rate limiting
 
-Only when **Traefik** is enabled ([docker-compose.md](docker-compose.md#https-and-traefik)): excess requests get `429` with `Retry-After`. The API port on loopback is not rate-limited.
+Only when **Traefik** is enabled ([docker-compose.md](docker-compose.md#https-and-traefik)): excess requests get `429` with `Retry-After`. Enabling Traefik stops publishing port `8080` on loopback; without Traefik, the API port on loopback is not rate-limited.
 
 ---
 
@@ -50,7 +50,7 @@ Liveness. Always `200 {"status":"ok"}` while the process runs. No dependency che
 
 #### `GET /ready`
 
-Readiness. Concurrent checks (bounded timeout, default 1s each) for Redis (TCP), Postgres (`SELECT 1`), and writable artifact storage. All succeed → `200 {"status":"ready"}`. Any failure → `503` with:
+Readiness. Concurrent checks (bounded timeout, default 1s each) for Redis (authenticated `PING` via the queue client, falling back to TCP), Postgres (`SELECT 1`), and writable artifact storage; results are cached briefly (`BIOPARSER_READINESS_CACHE_TTL_SECONDS`, default 3s). All succeed → `200 {"status":"ready"}`. Any failure → `503` with:
 
 ```json
 { "detail": { "status": "not ready", "unavailable": ["redis"] } }
@@ -77,7 +77,7 @@ Returns the configured upload ceiling in bytes (same limit as multipart uploads)
 Submit a PDF and queue one job.
 
 - **Request:** `multipart/form-data` with one `file` part and an optional `title`.
-- **File:** must be `application/pdf`, non-empty, start with `%PDF-`, and fit within `max_upload_bytes` (default 20 MiB, see `GET /api/upload-limits` or `BIOPARSER_MAX_UPLOAD_BYTES`). The limit applies to the whole request body, multipart wrapping included. The first failing check is the one reported.
+- **File:** must be `application/pdf`, `application/x-pdf`, `application/octet-stream`, or omitted; non-empty; start with `%PDF-`; and fit within `max_upload_bytes` (default 20 MiB, see `GET /api/upload-limits` or `BIOPARSER_MAX_UPLOAD_BYTES`). The full multipart request body allows an extra 64 KiB for multipart framing. The first failing check is the one reported.
 - **Title:** surrounding whitespace and control characters are removed. It may be at most 500 UTF-16 code units after cleaning, otherwise `422 title_too_long`. A non-empty title replaces the document's stored title. A missing or blank one keeps it. The title belongs to the document and is shared by all its jobs.
 - **Duplicates:** the PDF is stored once, by SHA-256. Submitting the same file again creates a new job that reuses the stored PDF.
 - The document and job rows are inserted in one transaction. If the insert fails, nothing is stored.
@@ -91,7 +91,7 @@ Submit a PDF and queue one job.
 }
 ```
 
-**Failure:** errors use the `detail` envelope with a `code`, except `413`, which is the plain text `Content Too Large`.
+**Failure:** errors use the `detail` envelope with a `code`.
 
 | Status | Code | When |
 |--------|------|------|
@@ -99,8 +99,8 @@ Submit a PDF and queue one job.
 | 400 | `empty_file` | the file body is empty |
 | 400 | `invalid_pdf` | the body does not start with `%PDF-` |
 | 400 | `invalid_content_length` | `Content-Length` is not a valid non-negative integer |
-| 413 | | the request exceeds the upload limit |
-| 415 | `unsupported_content_type` | content type is not `application/pdf` |
+| 413 | `content_too_large` | the request or file exceeds the upload limit |
+| 415 | `unsupported_content_type` | content type is not an accepted PDF or binary media type |
 | 422 | `title_too_long` | title exceeds 500 UTF-16 code units after cleaning |
 | 503 | | artifact storage, the database or the queue is unavailable |
 
@@ -112,8 +112,8 @@ Upload and store a PDF document without queueing a job.
 - **Title:** the same cleaning, 500 UTF-16 code-unit limit and re-upload rules as
   `POST /api/extractions` above. A non-empty title replaces the stored title;
   omitting it or sending a blank title keeps the existing title.
-- **Accepted content type:** `application/pdf` only.
-- **Body checks:** Content-Length, a present `file` part, media type `application/pdf`, the size limit, a non-empty body, and the `%PDF-` magic. The first check to fail is the one reported.
+- **Accepted content types:** `application/pdf`, `application/x-pdf`, `application/octet-stream`, or omitted.
+- **Body checks:** Content-Length, a present `file` part, accepted media type, the size limit, a non-empty body, and the `%PDF-` magic. The first check to fail is the one reported.
 - Content-addressed by SHA-256. If the document already exists, the existing metadata is returned with `200 OK`. If newly stored, returns `201 Created`.
 
 **Success:** `201 Created` (new) or `200 OK` (already stored)
@@ -133,7 +133,10 @@ Upload and store a PDF document without queueing a job.
 
 #### `GET /api/documents`
 
-List all stored documents with metadata, ordered by `upload_time` descending.
+List stored documents with metadata, ordered by `upload_time` descending.
+
+- **Query parameters:** `limit` (1–500, default 200) and `offset` (default 0).
+- **Headers:** `X-Total-Count` carries the total number of stored documents.
 
 **Success:** `200 OK`
 
@@ -215,6 +218,7 @@ Serve raw bytes of a stored PDF document.
 - Content type: `application/pdf`
 - Headers:
   - `Content-Disposition: inline; filename="<ascii_fallback>"; filename*=UTF-8''<encoded_name>`
+  - `Content-Security-Policy: sandbox; default-src 'none'`
   - `Cache-Control: private, max-age=31536000, immutable`
 
 **Failure:** Same 401, 404, 422, and 503 statuses as `GET /api/documents/{checksum}`. `500` if the stored payload is corrupted.
@@ -250,12 +254,12 @@ If omitted or `{}` is sent, parameters default to `parser: "mineru"` and `extrac
 | 404 | Document does not exist (`document_not_found`) |
 | 422 | `checksum` invalid, or unknown `parser`/`extractor` |
 | 500 | Stored job state is unreadable (`job_state_unreadable`) |
-| 503 | Storage, Redis, or queue is unavailable |
+| 503 | Database or queue is unavailable (`database_unavailable`, `queue_unavailable`) |
 
 
 #### `GET /api/documents/{checksum}/jobs`
 
-List all jobs for `{checksum}`. The default row is the body of [`GET /api/jobs/{job_id}`](#get-apijobsjob_id). `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, `document_checksum`, and the [stage times](#stage-times). `display_name` is null when the document has no name. `title` is null when no title is set. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
+List jobs for `{checksum}` (paginated via optional `limit` 1–500, default 200, and `offset`, default 0). The default row is the body of [`GET /api/jobs/{job_id}`](#get-apijobsjob_id). `?detail=full` adds `created_at`, `display_name`, `title`, `parser`, `extractor`, `document_checksum`, and the [stage times](#stage-times). `display_name` is null when the document has no name. `title` is null when no title is set. A done job does not include its ETS rows here. Those are `GET /api/jobs/{job_id}/ets`.
 
 **Success:** `200 OK`
 
@@ -282,6 +286,9 @@ List jobs across all documents, with optional query filters. The default row is 
 - **Query parameters:**
   - `status` (optional): Filter by job status (`queued`, `parsing`, `parsed`, `extracting`, `done`, `failed`, `cancelled`).
   - `parser` (optional): Filter by parser name on the job row (for example `mineru`). Retired names, including `default`, still match old jobs.
+  - `detail` (optional): `ets` (default) or `full`.
+  - `limit` (optional, 1–500, default 200) and `offset` (optional, default 0).
+- **Headers:** `X-Total-Count` carries the total matching job count.
 
 **Success:** `200 OK`
 
@@ -397,7 +404,7 @@ Example, a done job:
 | 500 | stored job state is unreadable |
 | 503 | the database is unavailable |
 
-The status read does not load the extraction artifact. A done job is `job_id` and `status`.
+The status read does not load the extraction artifact. A done job returns `job_id`, `status`, `waiting_for`, and `waiting_since`.
 
 #### `POST /api/jobs/{job_id}/cancel`
 
@@ -503,8 +510,9 @@ merged into `rows`. The extraction artifact is unchanged.
 `?source=true` returns the same body with rows straight from extraction (no curator
 overrides). The edit UI uses this to compare typed values with extractor output.
 
-Merged rows drop extractor warnings on overridden cells and add an informational
-`hand_edited:<column>` code per hand-edited column.
+Merged rows drop extractor warnings on overridden cells, add an informational
+`hand_edited:<column>` code per hand-edited column, and re-run numeric, date,
+range, coordinate, and country-code checks on the edited values.
 
 #### `PATCH /api/jobs/{job_id}/ets/edits`
 
@@ -533,7 +541,7 @@ change.
 
 | Route | Available when the job is |
 |-------|---------------------------|
-| `.../artifacts/parser` | `parsed`, `extracting`, `done`, or `failed` after its parse |
+| `.../artifacts/parser` | `parsed`, `extracting`, `done`, or `failed`/`cancelled` after its parse |
 | `.../artifacts/extraction` | `done` |
 
 - The route loads the stored bytes through async storage and does not parse them: the worker

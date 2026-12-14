@@ -102,4 +102,4 @@ docker build -f docker/parser-worker.Dockerfile -t bioparser-parser-worker .
 Compose runs it with Redis, the MinerU service and the shared artifact volume at `/data`. To run it without Compose, provide Redis, the queue name, the MinerU URL and a writable artifact directory. The `BIOPARSER_` variables are in `.env.example`.
 
 - **Health.** `GET /health` on port 8081 reports liveness only. It answers while a parse runs.
-- **Stopping.** SIGTERM stops the consumer after the current job. A job that outlives the platform's stop timeout is killed.
+- **Stopping.** SIGTERM stops fetching new jobs, gives an in-flight parse a short grace period to finish, then cancels it (cancelling the MinerU task as well) and requeues the message so shutdown finishes cleanly.

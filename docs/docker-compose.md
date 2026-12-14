@@ -109,7 +109,7 @@ htpasswd -nbB <name> '<password>' > docker/traefik/users
 chmod 644 docker/traefik/users
 ```
 
-Set `TRAEFIK_USERS_FILE=./docker/traefik/users` in `.env`. Traefik listens on `TRAEFIK_HTTPS_PORT` (default 443; use 8443 on rootless Docker if 443 is unavailable). Plain HTTP to the API on `127.0.0.1:8080` is unchanged.
+Set `TRAEFIK_USERS_FILE=./docker/traefik/users` in `.env`. Traefik listens on `TRAEFIK_HTTPS_PORT` (default 443; use 8443 on rootless Docker if 443 is unavailable). Enabling this overlay stops publishing the API directly on `127.0.0.1:8080` so callers cannot bypass Traefik's TLS, Basic Auth, and rate limiting.
 
 Through Traefik you need **both** Basic Auth and `X-API-Key` for `/api/*`. Rate limits apply per client IP (see `docker/traefik/bioparser.yml`). Self-signed TLS is used unless you add your own certs in that file. Traefik drops a header whose name is not only letters, digits, and dashes, such as `X_Api_Key`, and it rejects some encoded characters in the path.
 

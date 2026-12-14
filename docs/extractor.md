@@ -18,7 +18,7 @@ The code is under `src/bioparser/extract/backend/default/`.
 4. **Sample.** Each remaining block is sent to the model, which writes trait records as text.
 5. **Vote.** On the GPU stack, several samples are drawn and a record is kept only when enough samples agree. On CPU, one greedy pass is used and there is no voting.
 6. **Post-process.** Taxon names, trait labels, article-defined `traitName` expansions, sex and life stage are normalised with deterministic rules.
-7. **Ground.** Each value is located in the parser blocks or table cells it came from. Values that cannot be located are dropped, and so are observations missing a required field.
+7. **Ground.** Each value is located in the parser blocks or table cells it came from; printed units (`verbatimTraitUnit`) are kept apart from normalized unit readings (`traitUnit`, such as `mm` for printed `millimetres`). Values that cannot be located are dropped, and so are observations missing a required field.
 
 The worker then validates the result before storing it. See [architecture.md](architecture.md#data-flow-between-stages).
 
@@ -30,6 +30,7 @@ The worker then validates the result before storing it. See [architecture.md](ar
 | `BIOPARSER_EXTRACT_MIN_VOTES` | Samples that must agree to keep a record. Needs `SAMPLES` above 0. |
 | `BIOPARSER_EXTRACT_DECISION_THRESHOLD` | Probability above which a block is skipped as having no records. |
 | `BIOPARSER_EXTRACT_BLOCK_CHARS` | Character budget per block. |
+| `BIOPARSER_EXTRACT_MAX_CONCURRENCY` | Maximum concurrent vLLM requests per extraction job (`4` on GPU, `1` on CPU/OKD). |
 | `BIOPARSER_EXTRACT_TIME_LIMIT_SECONDS` | Time limit for one extraction. |
 | `BIOPARSER_VLLM_REQUEST_TIMEOUT_SECONDS` | Timeout for one request to vLLM. |
 

@@ -150,7 +150,8 @@ These mirror [GitHub CI](.github/workflows/ci.yml). Run the ones that match your
 ```sh
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy .
+./manifests/okd-apply.sh validate
+uv run mypy
 uv run pytest -m "not integration and not network and not compose"
 ```
 
@@ -172,6 +173,8 @@ npm run lint
 npm run typecheck
 npm run test
 npm run build
+npm audit --audit-level=high
+npm run test:e2e
 ```
 
 After API schema changes, regenerate types from the repository root:
@@ -190,12 +193,12 @@ cd frontend && npx biome check --write .
 
 ```sh
 uv run pytest -m network
-uv run pytest -m integration   # needs Redis; see below
+uv run pytest -m integration   # needs Redis and Postgres; see below
 uv run pytest -m compose       # Compose config secrets tests
 BIOPARSER_TEST_COMPOSE_STACK=1 uv run pytest tests/test_compose_stack.py   # starts containers
 ```
 
-Integration tests expect Redis at `BIOPARSER_TEST_REDIS_URL` (default `redis://localhost:6379/15`). Without Redis they are skipped.
+Integration tests expect Redis at `BIOPARSER_TEST_REDIS_URL` (default `redis://localhost:6379/15`) and Postgres at `BIOPARSER_TEST_DATABASE_URL` (run `uv run bioparser-migrate` first). Tests whose backing service is unavailable are skipped.
 
 ### Pre-commit
 
