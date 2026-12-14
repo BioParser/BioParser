@@ -19,7 +19,7 @@ spec:
         app: alloy
     spec:
       serviceAccountName: alloy
-      # The only pod that reads the Kubernetes API: see alloy-rbac.yaml.
+      # Reads the Kubernetes API (pods and pods/log): see alloy-rbac.yaml.
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true

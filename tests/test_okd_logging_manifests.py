@@ -1,10 +1,15 @@
 """The OKD logging service (manifests/logging/) stays the same as the Compose logging stack."""
 
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docker" / "container-status"))
+
+from container_status import KUBERNETES_SERVICE_NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGGING = ROOT / "manifests" / "logging"
@@ -156,3 +161,35 @@ def test_alloy_drops_the_labels_that_compose_does_not_have() -> None:
         assert re.fullmatch(drop["regex"], label), label
     for label in ("service_name", "container"):
         assert not re.fullmatch(drop["regex"], label), label
+
+
+def test_container_status_runs_the_compose_script_on_the_compose_base_image() -> None:
+    dockerfile = (ROOT / "docker" / "container-status.Dockerfile").read_text(encoding="utf-8")
+    [base] = re.findall(r"^FROM\s+(\S+)", dockerfile, flags=re.MULTILINE)
+    container = _container("container-status")
+    assert container["image"] == base
+    assert container["command"] == ["python", "-I", "/app/container_status.py"]
+    assert container["readinessProbe"]["exec"]["command"] == [
+        *container["command"],
+        "--check-heartbeat",
+    ]
+    assert container["livenessProbe"]["exec"]["command"] == [
+        *container["command"],
+        "--check-heartbeat",
+    ]
+    env = {var["name"]: var for var in container["env"]}
+    assert env["CONTAINER_STATUS_SOURCE"]["value"] == "kubernetes"
+    assert env["POD_NAMESPACE"]["valueFrom"] == {"fieldRef": {"fieldPath": "metadata.namespace"}}
+    pod = _deployments()["container-status"]["spec"]["template"]["spec"]
+    [script] = [volume for volume in pod["volumes"] if volume["name"] == "script"]
+    assert script["configMap"]["name"] == "container-status-script"
+    [mount] = [mount for mount in container["volumeMounts"] if mount["name"] == "script"]
+    assert mount["mountPath"] == "/app"
+    # okd-apply.sh makes the ConfigMap from the Compose script: both run the same file.
+    apply = (ROOT / "manifests" / "okd-apply.sh").read_text(encoding="utf-8")
+    assert 'container-status-script "$ROOT/docker/container-status/container_status.py"' in apply
+
+
+def test_container_status_uses_the_service_names_of_alloy() -> None:
+    # The overview panels put the container-status lines next to the lines of each service.
+    assert dict(KUBERNETES_SERVICE_NAMES) == _renames()

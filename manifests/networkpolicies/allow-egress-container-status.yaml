@@ -1,0 +1,46 @@
+# container-status lists namespace pods from the Kubernetes API server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-container-status
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector:
+    matchLabels:
+      app: container-status
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # OpenShift kube-apiserver runs on host-networked control-plane nodes (TCP 6443)
+    # behind the kubernetes.default.svc ClusterIP (TCP 443). OVN-Kubernetes DNATs
+    # service traffic to the control-plane node IP before egress policy evaluation,
+    # which is not matched by namespaceSelector on hostNetwork pods; restrict to
+    # private/cluster ranges on API server ports 6443 and 443 only.
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 192.168.0.0/16
+        - ipBlock:
+            cidr: 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 6443
+        - protocol: TCP
+          port: 443

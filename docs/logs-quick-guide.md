@@ -38,7 +38,14 @@ Open http://localhost:3000 and log in as `admin` with the password of the key `G
 
 On OpenShift, each start of the Grafana pod makes a new Grafana database. The data sources, the dashboards and the admin password come from the repository and the Secret. Changes in the Grafana UI are lost at the next start, for example a user, a changed password or a dashboard that you saved in the UI. Add a dashboard as a JSON file in `docker/grafana/provisioning/dashboards/`. To change the admin password, change the Secret and restart Grafana: see [manifests/README.md](../manifests/README.md#logs-loki-alloy-and-grafana).
 
-`container-status` reads the Docker API and does not run on OpenShift, so the container-state panels on **BioParser overview** show no data there.
+On OpenShift, `container-status` reads the pods of the namespace from the Kubernetes API, not the Docker API, and writes the same lines. The panels of **BioParser overview** are the same as in Compose, with these differences:
+
+- A container is named after its Deployment, for example `bioparser-api-dep/bioparser-api`, and not after its pod. When a Deployment has more than one pod, the pod that runs and is ready stands for it.
+- The health check result comes from the readiness probe. A container without a readiness probe has no health check result.
+- A container that exits while its pod stays is a crash, also when the liveness probe made Kubernetes stop it. A deleted pod is not an exit: the new pod takes its place.
+- The init containers (`wait-for-postgres`, `migrate` and `wait-for-api`) are not on the panels. While one of them fails, the main container of its pod shows `stopped`: read the lines of the init container in **BioParser logs**, for example `{service_name="migrate"}`.
+- During a rollout, the pod that runs and is ready stands for the Deployment in the state panels. A new pod that crashes is still counted in **Crashes** and shown in **Container events**.
+- A Deployment without a pod, for example after `oc scale --replicas=0`, is not on the panels.
 
 ## Dashboards
 

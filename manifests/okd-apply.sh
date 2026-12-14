@@ -44,18 +44,21 @@ Phases apply in this order (default apply uses the full list):
   4. core        postgres, all manifests/vllm/*.yaml, mineru Deployments
   5. app         API and worker Deployments
   6. redis       redis Deployment
-  7. logging     Loki, Alloy and Grafana (manifests/logging/), and their ConfigMaps
+  7. logging     Loki, Alloy, Grafana and container-status (manifests/logging/), and their
+                 ConfigMaps
   8. traefik     Traefik (manifests/traefik/) and its ConfigMap
   9. route       api-route.yaml to Traefik (course host for ${DEFAULT_OKD_NAMESPACE})
  10. netpol      NetworkPolicies: the allow policies, then deny-all-ingress and deny-all-egress
 
 Not in the default apply:
-  rbac           The ServiceAccount, Role and RoleBinding of Alloy. An admin of the project
-                 applies them once: the role edit can neither make nor read a Role.
+  rbac           The ServiceAccounts, Roles and RoleBindings of Alloy and container-status.
+                 An admin of the project applies them once: the role edit can neither make
+                 nor read a Role.
 
 The logging and traefik phases make ConfigMaps from repository files (loki-config,
-alloy-config, grafana-plugins-config, grafana-datasources, grafana-dashboards and
-traefik-config) and apply them server-side. list prints only manifest files.
+alloy-config, grafana-plugins-config, grafana-datasources, grafana-dashboards,
+container-status-script and traefik-config) and apply them server-side.
+list prints only manifest files.
 
 Secrets are not applied by this script. See manifests/README.md.
 
@@ -184,7 +187,8 @@ files_for_phase() {
         "$MANIFESTS/logging/loki-service.yaml" \
         "$MANIFESTS/logging/loki-deployment.yaml" \
         "$MANIFESTS/logging/alloy-deployment.yaml" \
-        "$MANIFESTS/logging/grafana-deployment.yaml"
+        "$MANIFESTS/logging/grafana-deployment.yaml" \
+        "$MANIFESTS/logging/container-status-deployment.yaml"
       ;;
     traefik)
       emit_required_files \
@@ -201,7 +205,9 @@ files_for_phase() {
         "$MANIFESTS/networkpolicies/deny-all-egress.yaml"
       ;;
     rbac)
-      emit_required_files "$MANIFESTS/logging/alloy-rbac.yaml"
+      emit_required_files \
+        "$MANIFESTS/logging/alloy-rbac.yaml" \
+        "$MANIFESTS/logging/container-status-rbac.yaml"
       ;;
     *)
       echo "error: unknown phase: $phase (use config|storage|services|core|app|redis|logging|traefik|route|netpol|vllm|rbac)" >&2
@@ -251,7 +257,8 @@ generated_configmaps() {
         alloy-config "$MANIFESTS/logging/config.alloy" \
         grafana-plugins-config "$ROOT/docker/grafana/provisioning/plugins" \
         grafana-datasources "$ROOT/docker/grafana/provisioning/datasources" \
-        grafana-dashboards "$ROOT/docker/grafana/provisioning/dashboards"
+        grafana-dashboards "$ROOT/docker/grafana/provisioning/dashboards" \
+        container-status-script "$ROOT/docker/container-status/container_status.py"
       ;;
     traefik)
       printf '%s\t%s\t%s\n' \
@@ -671,7 +678,7 @@ capture_vllm_template_before_apply "$NS"
 apply_rc=0
 if (( ${#GENERATED[@]} > 0 )); then
   run_generated apply "$NS" || apply_rc=$?
-  echo "note: Loki, Alloy, Traefik and the Grafana data sources read their config only at start. After a change, run oc rollout restart deployment/<name>."
+  echo "note: Loki, Alloy, Traefik, container-status and the Grafana data sources read their config only at start. After a change, run oc rollout restart deployment/<name>."
 fi
 split_route_files "${FILES[@]}"
 first_output=""
