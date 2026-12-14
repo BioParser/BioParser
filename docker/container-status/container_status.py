@@ -345,11 +345,15 @@ class Monitor:
             if due or self._snapshot_pending:
                 time_ns = self._clock_ns()
                 trigger: Trigger = "interval" if due else "event"
-                for container in self._docker.containers(self._project):
+                containers = self._docker.containers(self._project)
+                live_ids = {c.container_id for c in containers}
+                live_names = {c.name for c in containers}
+                for container in containers:
                     status = self._exit_status(container)
                     self._emit(
                         snapshot_record(container, time_ns, trigger=trigger, exit_status=status)
                     )
+                self._prune_stale_state(live_ids, live_names)
                 self._snapshot_pending = False
                 if due:
                     self._next_snapshot = self._monotonic() + self._snapshot_seconds
@@ -450,6 +454,15 @@ class Monitor:
             return "stopped"  # a stop signal that came before an exit not read yet
         return self._exits.get(container.name)
 
+    def _prune_stale_state(self, live_ids: set[str], live_names: set[str]) -> None:
+        """Drop tracking entries for removed containers so maps stay bounded."""
+        for container_id in list(self._health):
+            if container_id not in live_ids:
+                del self._health[container_id]
+        for container_name in list(self._exits):
+            if container_name not in live_names:
+                del self._exits[container_name]
+
     def _forget_old_signals(self, now_ns: int) -> None:
         for container_id, signalled_ns in list(self._stop_signals.items()):
             if now_ns - signalled_ns > STOP_WINDOW_NS:
@@ -502,14 +515,19 @@ def json_lines(stream: TextIO) -> Callable[[Record], None]:
 
 def run(monitor: Monitor, stop: Event, *, poll_seconds: float, heartbeat: Path) -> None:
     """Step until stop is set. The heartbeat file records each step that reached Docker."""
-    beating = True
+    heartbeat_failed = False
     while not stop.is_set():
-        if monitor.step() and beating:
+        if monitor.step():
             try:
                 heartbeat.touch()
             except OSError as exc:
-                beating = False
-                monitor.log("warn", f"cannot write the heartbeat file {heartbeat}: {exc}")
+                if not heartbeat_failed:
+                    heartbeat_failed = True
+                    monitor.log("warn", f"cannot write the heartbeat file {heartbeat}: {exc}")
+            else:
+                if heartbeat_failed:
+                    heartbeat_failed = False
+                    monitor.log("info", f"heartbeat file {heartbeat} writable again")
         stop.wait(poll_seconds)
 
 

@@ -13,6 +13,7 @@ from bioparser.extract.backend.default.table_grid import (
     LinkedItem,
     TableGrid,
     cell_lines,
+    genus_prefix_pattern,
     name_pattern,
     name_words,
     qualifies_values,
@@ -48,10 +49,10 @@ STAGE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bjuveniles?\b|\bjuv\.", re.IGNORECASE), "Juvenile"),
     (re.compile(r"\badults?\b|\bad\.", re.IGNORECASE), "Adult"),
 )
-_STATISTIC = re.compile(
-    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|"
-    r"S\.E\.M\.|S\.D\.|S\.E\.|SEM|SD|SE)(?!\w)"
+_STATISTIC_LONG = re.compile(
+    r"\b(?:(?i:standard deviations?|standard errors?(?: of the mean)?)|S\.E\.M\.|S\.D\.|S\.E\.)(?!\w)"
 )
+_STATISTIC_SHORT = re.compile(r"\b(?:SEM|SD|SE(?!\s+[A-Z][a-z]))(?!\w)")
 _CONTINUED_CAPTION = re.compile(
     r"^\s*(?:table|tab\.|tabla|tabela|tableau)\s*([A-Z]?\d+)\b.*?(?:continued|cont\.|contd\.?)",
     re.IGNORECASE,
@@ -253,7 +254,7 @@ def _taxa_pattern(genera: frozenset[str]) -> re.Pattern[str] | None:
         return None
     stop = "|".join(sorted(NOT_EPITHETS))
     full = "|".join(re.escape(g) for g in sorted(genera))
-    abbr = "|".join(rf"{re.escape(g[0])}[a-z]{{0,2}}\." for g in sorted(genera))
+    abbr = "|".join(rf"{genus_prefix_pattern(g)}\." for g in sorted(genera))
     word = rf"(?!(?:{stop})\b)[a-z]{{3,}}"
     return re.compile(
         rf"(?<!\w)(?:(?:{full})\s+|(?:{abbr})\s*){word}(?:\s+{word}{_MARK_AFTER})?(?!\w)"
@@ -447,14 +448,15 @@ def article_trait_names(
                     if not _is_clean_trait_label(lb, taxon):
                         continue
                     expanded = _defined(lb)
-                    if expanded and (
-                        _trait_key(expanded) in keys
-                        or len(_trait_words(expanded) & words)
-                        >= max(1, len(_trait_words(expanded)) - 1)
-                    ):
-                        item.record["verbatimTraitName"] = _pick_line_label(lbls, taxon)
-                        matched_def = True
-                        break
+                    if expanded:
+                        exp_words = _trait_words(expanded)
+                        needed = len(exp_words) if len(exp_words) <= 2 else len(exp_words) - 1
+                        if _trait_key(expanded) in keys or (
+                            bool(exp_words) and len(exp_words & words) >= needed
+                        ):
+                            item.record["verbatimTraitName"] = _pick_line_label(lbls, taxon)
+                            matched_def = True
+                            break
                 if matched_def:
                     break
             if matched_def:
@@ -594,10 +596,12 @@ def derive_trait_names(items: Sequence[LinkedItem], full_text: str) -> None:
             item.record["traitName"] = cache[label]
 
 
-def _effective_captions(table: TableGrid, grids: Mapping[str, TableGrid]) -> list[str]:
-    texts = [table.caption, *(text for _, text in table.footnotes)]
-    parent = grids.get(table.continues) if table.continues else None
-    if parent is None and (m_cont := _CONTINUED_CAPTION.match(table.caption)):
+def _find_parent_table(table: TableGrid, grids: Mapping[str, TableGrid]) -> TableGrid | None:
+    if table.continues:
+        parent = grids.get(table.continues)
+        if parent is not None:
+            return parent
+    if m_cont := _CONTINUED_CAPTION.match(table.caption):
         target = m_cont.group(1).casefold()
         for prev in grids.values():
             if prev.block_id == table.block_id:
@@ -608,16 +612,22 @@ def _effective_captions(table: TableGrid, grids: Mapping[str, TableGrid]) -> lis
                 and m_prev.group(1).casefold() == target
                 and not _CONTINUED_CAPTION.match(prev.caption)
             ):
-                parent = prev
-                break
-    if parent is not None:
-        texts = [
-            table.caption,
-            parent.caption,
-            *(t for _, t in table.footnotes),
-            *(t for _, t in parent.footnotes),
-        ]
-    return texts
+                return prev
+    return None
+
+
+def _effective_captions(table: TableGrid, grids: Mapping[str, TableGrid]) -> list[str]:
+    captions: list[str] = []
+    footnotes: list[str] = []
+    visited: set[str] = set()
+    current: TableGrid | None = table
+    while current is not None and current.block_id not in visited:
+        visited.add(current.block_id)
+        if current.caption:
+            captions.append(current.caption)
+        footnotes.extend(text for _, text in current.footnotes)
+        current = _find_parent_table(current, grids)
+    return [*captions, *footnotes]
 
 
 def _found_context(
@@ -626,17 +636,25 @@ def _found_context(
     out: list[str] = []
     for text in texts:
         val = CELL_CODES.get(column, {}).get(text.strip().casefold()) if labels else None
-        if val is None:
-            val = next((v for pat, v in words if pat.search(text)), None)
-            if val is not None and column == "sex" and val != "Mixed":
+        if val is not None:
+            if val not in out:
+                out.append(val)
+            continue
+        if column == "sex":
+            matched = next((v for pat, v in words if pat.search(text)), None)
+            if matched is not None and matched != "Mixed":
                 both = re.search(r"\bfemales?\b|♀", text, re.IGNORECASE) and re.search(
                     r"(?<!fe)\bmales?\b|♂", text, re.IGNORECASE
                 )
                 if both:
                     out += [v for v in ("Female", "Male") if v not in out]
                     continue
-        if val is not None and val not in out:
-            out.append(val)
+            if matched is not None and matched not in out:
+                out.append(matched)
+        else:
+            for pat, v in words:
+                if pat.search(text) and v not in out:
+                    out.append(v)
     return out
 
 
@@ -676,9 +694,19 @@ def article_context_fields(items: Sequence[LinkedItem], grids: Mapping[str, Tabl
             else:
                 rec.pop(col, None)
         if rec.get("dispersion"):
-            stated = next(
-                (m.group(0) for texts in places for t in texts if (m := _STATISTIC.search(t))), ""
-            )
+            # Within each specificity level (cell labels first, then captions/footnotes),
+            # prefer unambiguous full/dotted statistic names before bare SD/SE.
+            stated = ""
+            for texts in places:
+                stated = next(
+                    (m.group(0) for t in texts if (m := _STATISTIC_LONG.search(t))),
+                    "",
+                ) or next(
+                    (m.group(0) for t in texts if (m := _STATISTIC_SHORT.search(t))),
+                    "",
+                )
+                if stated:
+                    break
             if stated:
                 rec["statisticalMethod"] = stated
 

@@ -231,76 +231,14 @@
       }
     },
     "/api/documents": {
-      "get": {
-        "summary": "List Documents",
-        "operationId": "list_documents_api_documents_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/DocumentMetadataResponse"
-                  },
-                  "type": "array",
-                  "title": "Response List Documents Api Documents Get"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                },
-                "examples": {
-                  "unauthorized": {
-                    "summary": "Invalid or missing API key",
-                    "value": {
-                      "detail": {
-                        "code": "unauthorized",
-                        "message": "Invalid or missing API key"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Service Unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                },
-                "examples": {
-                  "database_unavailable": {
-                    "summary": "Database is unavailable",
-                    "value": {
-                      "detail": {
-                        "code": "database_unavailable",
-                        "message": "Database is unavailable"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
+      "post": {
+        "summary": "Upload Document",
+        "operationId": "upload_document_api_documents_post",
         "security": [
           {
             "ApiKeyAuth": []
           }
-        ]
-      },
-      "post": {
-        "summary": "Upload Document",
-        "operationId": "upload_document_api_documents_post",
+        ],
         "requestBody": {
           "content": {
             "multipart/form-data": {
@@ -332,12 +270,8 @@
             }
           },
           "400": {
-            "description": "Bad Request",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                },
                 "examples": {
                   "missing_file": {
                     "summary": "No file part in the request",
@@ -375,17 +309,17 @@
                       }
                     }
                   }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/json": {
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                },
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
                 "examples": {
                   "unauthorized": {
                     "summary": "Invalid or missing API key",
@@ -396,17 +330,17 @@
                       }
                     }
                   }
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Content Too Large",
-            "content": {
-              "application/json": {
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                },
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
                 "examples": {
                   "content_too_large": {
                     "summary": "Content Too Large",
@@ -417,17 +351,17 @@
                       }
                     }
                   }
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "Unsupported Media Type",
-            "content": {
-              "application/json": {
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                },
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
                 "examples": {
                   "unsupported_content_type": {
                     "summary": "Only application/pdf uploads are accepted",
@@ -438,17 +372,17 @@
                       }
                     }
                   }
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Unprocessable Content",
-            "content": {
-              "application/json": {
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                },
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
                 "examples": {
                   "title_too_long": {
                     "summary": "Title must be at most 500 characters",
@@ -459,17 +393,17 @@
                       }
                     }
                   }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Service Unavailable",
-            "content": {
-              "application/json": {
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                },
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
                 "examples": {
                   "storage_unavailable": {
                     "summary": "Artifact storage is unavailable",
@@ -489,16 +423,117 @@
                       }
                     }
                   }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Service Unavailable"
           }
-        },
+        }
+      },
+      "get": {
+        "summary": "List Documents",
+        "operationId": "list_documents_api_documents_get",
         "security": [
           {
             "ApiKeyAuth": []
           }
-        ]
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DocumentMetadataResponse"
+                  },
+                  "title": "Response List Documents Api Documents Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unauthorized": {
+                    "summary": "Invalid or missing API key",
+                    "value": {
+                      "detail": {
+                        "code": "unauthorized",
+                        "message": "Invalid or missing API key"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "database_unavailable": {
+                    "summary": "Database is unavailable",
+                    "value": {
+                      "detail": {
+                        "code": "database_unavailable",
+                        "message": "Database is unavailable"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/documents/{checksum}": {
@@ -1138,6 +1173,29 @@
               "default": "ets",
               "title": "Detail"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           }
         ],
         "responses": {
@@ -1345,6 +1403,29 @@
               "type": "string",
               "default": "ets",
               "title": "Detail"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],

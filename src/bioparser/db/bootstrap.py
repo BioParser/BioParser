@@ -16,6 +16,9 @@ from bioparser.db.engine import sync_database_url
 # Compose and CI log in with this name. It is not the image superuser.
 APP_ROLE = "bioparser_app"
 _TABLE_PRIVILEGES = "SELECT, INSERT, UPDATE, DELETE"
+# Matches MIGRATION_ADVISORY_LOCK_KEY in bioparser.db.migrate so concurrent upgrade/bootstrap
+# initContainers serialize cleanly across both schema DDL and role/privilege grants.
+_MIGRATION_ADVISORY_LOCK_KEY = 0x42494F5041525345
 
 
 def bootstrap(url: str, password: str) -> None:
@@ -30,6 +33,10 @@ def bootstrap(url: str, password: str) -> None:
     engine = create_engine(sync_database_url(url))
     try:
         with engine.begin() as connection:
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {"key": _MIGRATION_ADVISORY_LOCK_KEY},
+            )
             # This transaction's statements stay out of the server log.
             connection.exec_driver_sql("SET LOCAL log_statement = 'none'")
             connection.exec_driver_sql("SET LOCAL log_min_error_statement = 'panic'")

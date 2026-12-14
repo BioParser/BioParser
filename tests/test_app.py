@@ -1550,9 +1550,10 @@ def test_a_pdf_at_the_advertised_limit_is_accepted(
 
 def test_the_body_limit_leaves_room_for_the_multipart_envelope() -> None:
     limits = [
-        middleware.kwargs["max_body_size"]
+        (limit() if callable(limit) else limit)
         for middleware in api_app.user_middleware
         if getattr(middleware.cls, "__name__", None) == TypedRequestBodyLimitMiddleware.__name__
+        for limit in [middleware.kwargs["max_body_size"]]
     ]
 
     assert limits == [max_body_bytes()]
@@ -1675,9 +1676,15 @@ def test_submit_returns_503_when_postgres_unavailable(
     assert response.status_code == 503
     ErrorResponse.model_validate(response.json())
     assert response.json()["detail"]["code"] == "database_unavailable"
-    assert len(artifact_storage.artifacts) == 1
+    assert len(artifact_storage.artifacts) == 0
     assert parse_queue.messages == []
-    assert events == ["artifact.store", "document.create", "job_state.create"]
+    assert events == [
+        "artifact.store",
+        "document.create",
+        "job_state.create",
+        "document.get",
+        "artifact.delete",
+    ]
     assert jobs.documents == {}
     assert jobs.states == {}
 

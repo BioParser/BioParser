@@ -233,15 +233,20 @@ class FileSystemArtifactStorage:
             metadata_path.parent.mkdir(parents=True, exist_ok=True)
             blob_data_path.parent.mkdir(parents=True, exist_ok=True)
 
-            blob_data_path.write_bytes(content)
             blob_written = True
+            self._write_bytes_durable(blob_data_path, content)
+            self._fsync_dir(blob_data_path.parent)
 
-            tmp_meta_path.write_text(blob_meta.model_dump_json(indent=2), encoding="utf-8")
             tmp_meta_written = True
+            self._write_bytes_durable(
+                tmp_meta_path,
+                blob_meta.model_dump_json(indent=2).encode("utf-8"),
+            )
 
             try:
                 os.link(tmp_meta_path, metadata_path)
                 committed = True
+                self._fsync_dir(metadata_path.parent)
                 LOGGER.debug("Successfully stored artifact: %s", aid)
             except FileExistsError as exc:
                 LOGGER.debug("Artifact already exists (race collision): %s", aid)
@@ -310,6 +315,47 @@ class FileSystemArtifactStorage:
         record, content = self._read_current_artifact(artifact_path)
         return StoredArtifact(content=content, metadata=record.to_artifact_metadata())
 
+    @staticmethod
+    def _write_bytes_durable(path: Path, data: bytes) -> None:
+        with path.open("wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    @staticmethod
+    def _fsync_dir(directory: Path) -> None:
+        if not hasattr(os, "O_RDONLY"):
+            return
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        try:
+            fd = os.open(directory, flags)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    def _delete(self, artifact_path: str) -> None:
+        """Remove an artifact's metadata and backing blob if present."""
+        self._validate_artifact_path(artifact_path)
+        metadata_path = self._get_metadata_path(artifact_path)
+        blob_path: Path | None = None
+        try:
+            record = self._read_file_blob_metadata(artifact_path)
+            blob_path = self._get_blob_data_path(artifact_path, record.blob_id)
+        except (ArtifactNotFoundError, StorageError):
+            pass
+        with contextlib.suppress(OSError):
+            metadata_path.unlink(missing_ok=True)
+            self._fsync_dir(metadata_path.parent)
+        if blob_path is not None:
+            with contextlib.suppress(OSError):
+                blob_path.unlink(missing_ok=True)
+                self._fsync_dir(blob_path.parent)
+
     def _exists(self, artifact_path: str) -> bool:
         self._validate_artifact_path(artifact_path)
         metadata_path = self._get_metadata_path(artifact_path)
@@ -319,6 +365,9 @@ class FileSystemArtifactStorage:
 
     async def store(self, content: bytes, metadata: ArtifactMetadata) -> str:
         return await asyncio.to_thread(self._store, content, metadata)
+
+    async def delete(self, artifact_path: str) -> None:
+        await asyncio.to_thread(self._delete, artifact_path)
 
     async def retrieve(self, artifact_path: str) -> bytes:
         return await asyncio.to_thread(self._retrieve, artifact_path)

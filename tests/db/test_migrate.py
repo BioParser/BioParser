@@ -374,9 +374,11 @@ def _assert_jobs_table(admin_url: str, name: str) -> None:
     assert _check_names(admin_url, name, table_name="jobs") == _CHECKS
     assert _foreign_key_names(admin_url, name) == {"jobs_document_checksum_fkey"}
     assert "jobs_document_checksum_idx" in _index_names(admin_url, name)
+    assert "jobs_active_created_at_idx" in _index_names(admin_url, name)
     assert _trigger_names(admin_url, name) == {"jobs_set_updated_at"}
     assert _columns(admin_url, name, table_name="documents") == _DOCUMENTS_COLUMNS
     assert _check_names(admin_url, name, table_name="documents") == _DOCUMENTS_CHECKS
+    assert "documents_created_at_idx" in _index_names(admin_url, name, table_name="documents")
 
 
 def _columns(
@@ -430,13 +432,13 @@ def _foreign_key_names(admin_url: str, name: str) -> set[str]:
     return found
 
 
-def _index_names(admin_url: str, name: str) -> set[str]:
+def _index_names(admin_url: str, name: str, table_name: str = "jobs") -> set[str]:
     url = make_url(admin_url).set(database=name)
     engine = create_engine(url)
     with engine.connect() as connection:
         rows = connection.execute(
             text(
-                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'jobs'"
+                f"SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = '{table_name}'"
             )
         )
         found = {str(index) for (index,) in rows}

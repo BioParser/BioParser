@@ -24,8 +24,19 @@ if [ $# -eq 0 ]; then
 fi
 
 tmp=$(mktemp -d)
-: > "$tmp/args"
+cleanup() {
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 : > "$tmp/envfiles"
+
+arg_index=0
+push_arg() {
+  arg_index=$((arg_index + 1))
+  printf '%s' "$1" > "$tmp/arg.$(printf '%06d' "$arg_index")"
+}
 
 need_file=0
 have_dev=0
@@ -33,8 +44,8 @@ inserted=0
 
 append_dev_flag() {
   if [ "$need_file" -eq 1 ] && [ "$have_dev" -eq 0 ] && [ "$inserted" -eq 0 ]; then
-    printf '%s\n' -f >> "$tmp/args"
-    printf '%s\n' docker-compose.dev.yml >> "$tmp/args"
+    push_arg -f
+    push_arg docker-compose.dev.yml
     inserted=1
   fi
 }
@@ -43,7 +54,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --)
       append_dev_flag
-      printf '%s\n' "$1" >> "$tmp/args"
+      push_arg "$1"
       shift
       break
       ;;
@@ -53,13 +64,13 @@ while [ $# -gt 0 ]; do
         exit 1
       fi
       printf '%s\n' "$2" >> "$tmp/envfiles"
-      printf '%s\n' "$1" >> "$tmp/args"
-      printf '%s\n' "$2" >> "$tmp/args"
+      push_arg "$1"
+      push_arg "$2"
       shift 2
       ;;
     --env-file=*)
       printf '%s\n' "${1#--env-file=}" >> "$tmp/envfiles"
-      printf '%s\n' "$1" >> "$tmp/args"
+      push_arg "$1"
       shift
       ;;
     -f | --file)
@@ -72,8 +83,8 @@ while [ $# -gt 0 ]; do
       if [ "$base" = docker-compose.dev.yml ]; then
         have_dev=1
       fi
-      printf '%s\n' "$1" >> "$tmp/args"
-      printf '%s\n' "$2" >> "$tmp/args"
+      push_arg "$1"
+      push_arg "$2"
       shift 2
       ;;
     --file=*)
@@ -83,11 +94,11 @@ while [ $# -gt 0 ]; do
       if [ "$base" = docker-compose.dev.yml ]; then
         have_dev=1
       fi
-      printf '%s\n' "$1" >> "$tmp/args"
+      push_arg "$1"
       shift
       ;;
     -*)
-      printf '%s\n' "$1" >> "$tmp/args"
+      push_arg "$1"
       shift
       ;;
     *)
@@ -98,7 +109,7 @@ while [ $# -gt 0 ]; do
 done
 
 while [ $# -gt 0 ]; do
-  printf '%s\n' "$1" >> "$tmp/args"
+  push_arg "$1"
   shift
 done
 append_dev_flag
@@ -271,9 +282,13 @@ if [ -n "$compose_file" ]; then
 fi
 
 set --
-while IFS= read -r arg || [ -n "$arg" ]; do
-  set -- "$@" "$arg"
-done < "$tmp/args"
+i=1
+while [ "$i" -le "$arg_index" ]; do
+  raw=$(cat "$tmp/arg.$(printf '%06d' "$i")"; printf x)
+  set -- "$@" "${raw%x}"
+  i=$((i + 1))
+done
 rm -rf "$tmp"
+trap - EXIT INT TERM
 
 exec docker compose "$@"

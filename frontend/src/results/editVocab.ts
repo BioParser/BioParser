@@ -4,7 +4,7 @@ import type { EtsColumn } from "./fieldLabels";
 // Controlled values the API accepts on PATCH. Display uses rowCellText (e.g. Yes/No for booleans).
 // Keep lists in sync with src/bioparser/ets/vocab.py via tests/fixtures/ets_edit_vocab.json.
 export const EDIT_VOCAB: Partial<Record<EtsColumn, readonly string[]>> = {
-  sex: ["male", "female", "subadult", "unknown", "hermaphrodite"],
+  sex: ["male", "female", "subadult", "unknown", "hermaphrodite", "mixed"],
   basisOfRecord: [
     "LivingSpecimen",
     "PreservedSpecimen",

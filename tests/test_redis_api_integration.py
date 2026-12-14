@@ -368,7 +368,9 @@ async def test_a_failed_job_insert_rolls_back_the_new_document(
 
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "database_unavailable"
-    assert await postgres_api.retrieve(f"pdf/{checksum}") == MINIMAL_PDF
+    # Once Postgres confirms the rolled-back document row does not exist, the newly
+    # uploaded orphan PDF blob is cleaned up rather than leaked on disk.
+    assert not await postgres_api.exists(f"pdf/{checksum}")
     async with database.transaction() as connection:
         assert await document_queries.get(connection, checksum) is None
         assert await job_queries.list_jobs(connection) == []

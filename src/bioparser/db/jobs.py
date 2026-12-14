@@ -16,7 +16,6 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
-    and_,
     func,
     insert,
     or_,
@@ -66,6 +65,12 @@ class Job(Base):
             name="jobs_status_check",
         ),
         Index("jobs_document_checksum_idx", "document_checksum"),
+        Index(
+            "jobs_active_created_at_idx",
+            text("created_at DESC"),
+            text("job_id DESC"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
         CheckConstraint(
             "parse_result_ref IS NULL OR parse_result_ref <> ''",
             name="jobs_parse_result_ref_check",
@@ -212,12 +217,26 @@ async def get(connection: AsyncConnection, job_id: UUID) -> JobState | None:
     return _row_to_job_state(cast(Mapping[str, object], row))
 
 
+async def lock_for_update(connection: AsyncConnection, job_id: UUID) -> bool:
+    """Lock a non-deleted job row FOR UPDATE; return False if missing or soft-deleted."""
+    row = (
+        await connection.execute(
+            select(Job.job_id)
+            .where(Job.job_id == job_id, Job.deleted_at.is_(None))
+            .with_for_update()
+        )
+    ).one_or_none()
+    return row is not None
+
+
 async def list_jobs(
     connection: AsyncConnection,
     *,
     job_id: UUID | None = None,
     status: JobStatus | None = None,
     parser: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[tuple[JobState, str | None, str | None]]:
     """Jobs joined to their document names, newest first. Deleted jobs are left out."""
     stmt = (
@@ -231,31 +250,66 @@ async def list_jobs(
         stmt = stmt.where(Job.status == status)
     if parser is not None:
         stmt = stmt.where(Job.parser == parser)
-    stmt = stmt.order_by(Job.created_at.desc())
+    stmt = stmt.order_by(Job.created_at.desc(), Job.job_id.desc())
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     rows = (await connection.execute(stmt)).mappings().all()
     return [_job_and_name(cast(Mapping[str, object], row)) for row in rows]
+
+
+async def count_jobs(
+    connection: AsyncConnection,
+    *,
+    status: JobStatus | None = None,
+    parser: str | None = None,
+) -> int:
+    """Count non-deleted jobs matching the given optional filters."""
+    stmt = select(func.count()).select_from(Job).where(Job.deleted_at.is_(None))
+    if status is not None:
+        stmt = stmt.where(Job.status == status)
+    if parser is not None:
+        stmt = stmt.where(Job.parser == parser)
+    return int((await connection.execute(stmt)).scalar_one())
 
 
 async def list_jobs_for_document(
     connection: AsyncConnection,
     checksum: Sha256Hex,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[tuple[JobState, str | None, str | None]] | None:
     """Jobs for one document, newest first. None when that document does not exist.
 
     Deleted jobs are left out. A document whose jobs are all deleted has an empty list.
     """
-    stmt = (
-        select(Document.display_name, Document.title, Job.__table__)
-        .select_from(Document)
-        .outerjoin(Job, and_(Job.document_checksum == Document.checksum, Job.deleted_at.is_(None)))
-        .where(Document.checksum == checksum)
-        .order_by(Job.created_at.desc())
+    doc_row = (
+        (
+            await connection.execute(
+                select(Document.display_name, Document.title).where(Document.checksum == checksum)
+            )
+        )
+        .mappings()
+        .one_or_none()
     )
-    rows = (await connection.execute(stmt)).mappings().all()
-    if not rows:
+    if doc_row is None:
         return None
+    display_name = cast(str | None, doc_row["display_name"])
+    title = cast(str | None, doc_row["title"])
+    stmt = (
+        select(Job.__table__)
+        .where(Job.document_checksum == checksum, Job.deleted_at.is_(None))
+        .order_by(Job.created_at.desc(), Job.job_id.desc())
+    )
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await connection.execute(stmt)).mappings().all()
     return [
-        _job_and_name(cast(Mapping[str, object], row)) for row in rows if row["job_id"] is not None
+        (_row_to_job_state(cast(Mapping[str, object], row)), display_name, title) for row in rows
     ]
 
 

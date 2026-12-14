@@ -115,7 +115,8 @@ NOT_EPITHETS = frozenset(
 _LABEL_UNIT = re.compile(r"[\(\[]\s*(?:mm|cm|m|mg|g|kg|ml|Hz|kHz|ms|s|%|°C)\s*[\)\]]\s*$")
 _FOOTNOTE_CHARS = "*†‡§¶#"
 _VALUE_MARKS = re.compile(r"[†‡§¶*#]+")
-_FOOTNOTE_MARK = re.compile(r"\^\S*")
+_FOOTNOTE_MARK = re.compile(r"\^(?!(?:st|nd|rd|th)(?:\b|$))\S*", re.IGNORECASE)
+_ORDINAL_SUFFIXES = frozenset({"st", "nd", "rd", "th"})
 _LATEX_PM = re.compile(r"\\pm\b")
 _LATEX_CMD = re.compile(r"\\[a-zA-Z]+")
 _LATEX_REST = re.compile(r"\\[,;!]|[${}]")
@@ -318,6 +319,9 @@ def _strip_footnote_suffix(text: str) -> str:
             and sep + 1 < len(cleaned)
             and not any(ch.isspace() for ch in cleaned[sep + 1 :])
         ):
+            suffix = cleaned[sep + 1 :]
+            if sep > 0 and cleaned[sep - 1].isdigit() and suffix.casefold() in _ORDINAL_SUFFIXES:
+                break
             cleaned = cleaned[:sep].rstrip()
             continue
         break
@@ -413,6 +417,12 @@ def name_words(name: str) -> list[str]:
     return out
 
 
+def genus_prefix_pattern(genus: str) -> str:
+    """Match only genuine 1..3 letter prefixes of ``genus`` (e.g. M/My/Myo for Myotis)."""
+    prefixes = [re.escape(genus[:k]) for k in range(min(3, len(genus)), 0, -1)]
+    return f"(?:{'|'.join(prefixes)})"
+
+
 def name_pattern(name: str, *, subspecies: bool = False) -> re.Pattern[str] | None:
     words = name_words(name)
     if not words:
@@ -422,8 +432,9 @@ def name_pattern(name: str, *, subspecies: bool = False) -> re.Pattern[str] | No
         dotted = rf"{re.escape(genus[:-1])}[a-z]*\."
         plain = rf"{re.escape(genus[:-1])}[a-z]+"
     elif re.fullmatch(r"[A-Z][a-z]+", genus):
-        dotted = rf"{re.escape(genus[0])}[a-z]{{0,2}}\."
-        plain = rf"(?:{re.escape(genus)}|{re.escape(genus[0])}[a-z]{{0,2}})"
+        prefix = genus_prefix_pattern(genus)
+        dotted = rf"{prefix}\."
+        plain = rf"(?:{re.escape(genus)}|{prefix})"
     else:
         return None
     if not epithets:

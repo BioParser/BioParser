@@ -48,6 +48,19 @@ def build_worker(
     async def enqueue_extraction(job_id: UUID) -> None:
         await extract_queue.submit(ExtractJobMessage(job_id=job_id))
 
+    orig_close = getattr(queue, "close", None)
+
+    def close_queues() -> None:
+        try:
+            if callable(orig_close):
+                orig_close()
+        finally:
+            close_extract = getattr(extract_queue, "close", None)
+            if callable(close_extract):
+                close_extract()
+
+    queue.close = close_queues  # type: ignore[attr-defined]
+
     handler = ParseJobHandler(
         database_url=str(settings.database_url),
         database_password=settings.database_password,
@@ -66,10 +79,19 @@ def main() -> None:
     setup_logging(settings.log_level)
     liveness = LivenessServer(settings.liveness_port)
     liveness.start()
+    queue: JobConsumer[ParseJobMessage] | None = None
     try:
         queue, handler = build_worker(settings)
+        is_healthy = getattr(queue, "is_healthy", None)
+        if callable(is_healthy):
+            liveness.set_check(is_healthy)
         stop = Event()
         install_shutdown(stop)
         queue.consume(handler, stop=stop)
     finally:
-        liveness.close()
+        try:
+            close_queue = getattr(queue, "close", None)
+            if callable(close_queue):
+                close_queue()
+        finally:
+            liveness.close()

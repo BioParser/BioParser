@@ -7,7 +7,18 @@ from datetime import datetime
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, String, Text, select, text, update
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Index,
+    String,
+    Text,
+    func,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import Mapped, mapped_column
@@ -23,6 +34,7 @@ class Document(Base):
     __table_args__ = (
         CheckConstraint("checksum ~ '^[0-9a-f]{64}$'", name="documents_checksum_hex_check"),
         CheckConstraint("size_bytes >= 0", name="documents_size_bytes_check"),
+        Index("documents_created_at_idx", text("created_at DESC"), text("checksum DESC")),
     )
 
     checksum: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -103,13 +115,24 @@ async def create(
     return doc, created
 
 
-async def list_documents(connection: AsyncConnection) -> list[DocumentRecord]:
-    """List all stored documents, ordered by creation time descending."""
-    rows = (
-        (await connection.execute(select(Document.__table__).order_by(Document.created_at.desc())))
-        .mappings()
-        .all()
-    )
+async def count_documents(connection: AsyncConnection) -> int:
+    """Count all stored documents."""
+    return int((await connection.execute(select(func.count()).select_from(Document))).scalar_one())
+
+
+async def list_documents(
+    connection: AsyncConnection,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[DocumentRecord]:
+    """List stored documents, ordered by creation time descending."""
+    stmt = select(Document.__table__).order_by(Document.created_at.desc(), Document.checksum.desc())
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await connection.execute(stmt)).mappings().all()
     return [_row_to_document_record(cast(Mapping[str, object], r)) for r in rows]
 
 

@@ -37,5 +37,6 @@ services:
       OMP_NUM_THREADS: "8"
       VLLM_CPU_KVCACHE_SPACE: "4"
     mem_limit: 24g
+    memswap_limit: 24g
     healthcheck:
       start_period: 600s

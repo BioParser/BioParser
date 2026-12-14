@@ -646,9 +646,15 @@ def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: boo
             if _is_table(prev) or _CONTINUED_TABLE.match(prev):
                 continue
             if (m_prev := _TABLE_CAP_NUM.match(prev)) and m_prev.group(1).casefold() == tnum:
+                remaining = DOC_CONTEXT_CHARS - used
+                if remaining <= 0:
+                    break
                 snippet = f"Continued table caption: {prev[:500].strip()}"
-                parts.append(snippet)
-                used += len(snippet) + 1
+                if len(snippet) > remaining:
+                    snippet = snippet[:remaining].rstrip()
+                if snippet:
+                    parts.append(snippet)
+                    used += len(snippet) + 1
                 seen_tables.add(tnum)
                 break
     candidates: list[tuple[int, int, str]] = []

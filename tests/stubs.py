@@ -301,6 +301,10 @@ class MemoryStorage:
         except KeyError as exc:
             raise ArtifactNotFoundError(artifact_path) from exc
 
+    async def delete(self, artifact_path: str) -> None:
+        self.payloads.pop(artifact_path, None)
+        self.metadata.pop(artifact_path, None)
+
     async def exists(self, artifact_path: str) -> bool:
         return artifact_path in self.payloads
 
@@ -364,6 +368,10 @@ class StubArtifactStorage:
             return StoredArtifact(content=content, metadata=meta)
         except KeyError as exc:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_path}") from exc
+
+    async def delete(self, artifact_path: str) -> None:
+        self.events.append("artifact.delete")
+        self.artifacts.pop(artifact_path, None)
 
     async def exists(self, artifact_path: str) -> bool:
         self.events.append("artifact.exists")
@@ -602,6 +610,12 @@ class StubJobs:
         del self.states[str(job_id)]
         return "deleted"
 
+    async def lock_for_update(self, connection: object, job_id: object) -> bool:
+        self.events.append("job_state.lock_for_update")
+        if self.get_error is not None:
+            raise self.get_error
+        return str(job_id) in self.states
+
     async def list_jobs(
         self,
         connection: object,
@@ -609,6 +623,8 @@ class StubJobs:
         job_id: object = None,
         status: JobStatus | None = None,
         parser: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[tuple[JobState, str | None, str | None]]:
         self.events.append("job_state.list")
         if self.get_error is not None:
@@ -622,23 +638,49 @@ class StubJobs:
             jobs = [j for j in jobs if j.status == status]
         if parser is not None:
             jobs = [j for j in jobs if j.parser == parser]
+        if offset > 0:
+            jobs = jobs[offset:]
+        if limit is not None:
+            jobs = jobs[:limit]
         return [(job, self._name(job), self._title(job)) for job in jobs]
+
+    async def count_jobs(
+        self,
+        connection: object,
+        *,
+        status: JobStatus | None = None,
+        parser: str | None = None,
+    ) -> int:
+        if self.get_error is not None:
+            raise self.get_error
+        if self.doc_get_error is not None:
+            raise self.doc_get_error
+        jobs = list(self.states.values())
+        if status is not None:
+            jobs = [j for j in jobs if j.status == status]
+        if parser is not None:
+            jobs = [j for j in jobs if j.parser == parser]
+        return len(jobs)
 
     async def list_jobs_for_document(
         self,
         connection: object,
         checksum: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[tuple[JobState, str | None, str | None]] | None:
         self.events.append("job_state.list_for_document")
         if self.get_error is not None:
             raise self.get_error
         if checksum not in self.documents:
             return None
-        return [
-            (job, self._name(job), self._title(job))
-            for job in self.states.values()
-            if job.document_checksum == checksum
-        ]
+        jobs = [job for job in self.states.values() if job.document_checksum == checksum]
+        if offset > 0:
+            jobs = jobs[offset:]
+        if limit is not None:
+            jobs = jobs[:limit]
+        return [(job, self._name(job), self._title(job)) for job in jobs]
 
     async def get_document(self, connection: object, checksum: str) -> DocumentRecord | None:
         self.events.append("document.get")
@@ -674,21 +716,43 @@ class StubJobs:
         self.documents[checksum] = record
         return record, True
 
-    async def list_documents(self, connection: object) -> list[DocumentRecord]:
+    async def count_documents(self, connection: object) -> int:
+        if self.doc_get_error is not None:
+            raise self.doc_get_error
+        return len(self.documents)
+
+    async def list_documents(
+        self,
+        connection: object,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[DocumentRecord]:
         self.events.append("document.list")
         if self.doc_get_error is not None:
             raise self.doc_get_error
         docs = list(self.documents.values())
         docs.sort(key=lambda d: d.created_at, reverse=True)
+        if offset > 0:
+            docs = docs[offset:]
+        if limit is not None:
+            docs = docs[:limit]
         return docs
 
-    async def list_job_ets_edits(self, connection: object, job_id: object) -> list[StoredEdit]:
+    async def list_job_ets_edits(
+        self,
+        connection: object,
+        job_id: object,
+        *,
+        observation_indices: Collection[int] | None = None,
+    ) -> list[StoredEdit]:
         self.events.append("job_ets_edits.list")
         job_key = str(job_id)
+        allowed = set(observation_indices) if observation_indices is not None else None
         edits = [
             StoredEdit(observation_index=index, column=column, value=value)
             for (stored_job, index, column), value in self.ets_edits.items()
-            if stored_job == job_key
+            if stored_job == job_key and (allowed is None or index in allowed)
         ]
         edits.sort(key=lambda edit: (edit.observation_index, edit.column))
         return edits
@@ -783,20 +847,40 @@ def bind_jobs(monkeypatch: Any) -> None:
     async def cancel_unfinished(connection: object, job_id: object) -> str:
         return await tables[-1].cancel_unfinished(connection, job_id)
 
+    async def lock_for_update(connection: object, job_id: object) -> bool:
+        return await tables[-1].lock_for_update(connection, job_id)
+
     async def list_jobs(
         connection: object,
         *,
         job_id: object = None,
         status: JobStatus | None = None,
         parser: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[tuple[JobState, str | None, str | None]]:
-        return await tables[-1].list_jobs(connection, job_id=job_id, status=status, parser=parser)
+        return await tables[-1].list_jobs(
+            connection, job_id=job_id, status=status, parser=parser, limit=limit, offset=offset
+        )
+
+    async def count_jobs(
+        connection: object,
+        *,
+        status: JobStatus | None = None,
+        parser: str | None = None,
+    ) -> int:
+        return await tables[-1].count_jobs(connection, status=status, parser=parser)
 
     async def list_jobs_for_document(
         connection: object,
         checksum: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[tuple[JobState, str | None, str | None]] | None:
-        return await tables[-1].list_jobs_for_document(connection, checksum)
+        return await tables[-1].list_jobs_for_document(
+            connection, checksum, limit=limit, offset=offset
+        )
 
     async def get_document(connection: object, checksum: str) -> DocumentRecord | None:
         return await tables[-1].get_document(connection, checksum)
@@ -817,8 +901,16 @@ def bind_jobs(monkeypatch: Any) -> None:
             title=title,
         )
 
-    async def list_documents(connection: object) -> list[DocumentRecord]:
-        return await tables[-1].list_documents(connection)
+    async def count_documents(connection: object) -> int:
+        return await tables[-1].count_documents(connection)
+
+    async def list_documents(
+        connection: object,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[DocumentRecord]:
+        return await tables[-1].list_documents(connection, limit=limit, offset=offset)
 
     async def update_document_title(
         connection: object, checksum: str, title: str | None
@@ -865,15 +957,25 @@ def bind_jobs(monkeypatch: Any) -> None:
     monkeypatch.setattr(job_queries, "mark_failed", mark_failed)
     monkeypatch.setattr(job_queries, "delete_finished", delete_finished)
     monkeypatch.setattr(job_queries, "cancel_unfinished", cancel_unfinished)
+    monkeypatch.setattr(job_queries, "lock_for_update", lock_for_update)
     monkeypatch.setattr(job_queries, "list_jobs", list_jobs)
+    monkeypatch.setattr(job_queries, "count_jobs", count_jobs)
     monkeypatch.setattr(job_queries, "list_jobs_for_document", list_jobs_for_document)
     monkeypatch.setattr(document_queries, "get", get_document)
     monkeypatch.setattr(document_queries, "create", create_document)
     monkeypatch.setattr(document_queries, "list_documents", list_documents)
+    monkeypatch.setattr(document_queries, "count_documents", count_documents)
     monkeypatch.setattr(document_queries, "update_title", update_document_title)
 
-    async def list_job_ets_edits(connection: object, job_id: object) -> list[StoredEdit]:
-        return await tables[-1].list_job_ets_edits(connection, job_id)
+    async def list_job_ets_edits(
+        connection: object,
+        job_id: object,
+        *,
+        observation_indices: Collection[int] | None = None,
+    ) -> list[StoredEdit]:
+        return await tables[-1].list_job_ets_edits(
+            connection, job_id, observation_indices=observation_indices
+        )
 
     async def apply_job_ets_edits(
         connection: object, job_id: object, edits: list[CellEdit]

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, Text, Uuid, delete, select
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, Text, Uuid, delete, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import Mapped, mapped_column
@@ -28,18 +29,24 @@ class JobEtsEdit(Base):
     value: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-async def list_for_job(connection: AsyncConnection, job_id: UUID) -> list[StoredEdit]:
-    rows = (
-        await connection.execute(
-            select(
-                JobEtsEdit.observation_index,
-                JobEtsEdit.column,
-                JobEtsEdit.value,
-            )
-            .where(JobEtsEdit.job_id == job_id)
-            .order_by(JobEtsEdit.observation_index, JobEtsEdit.column)
-        )
-    ).all()
+async def list_for_job(
+    connection: AsyncConnection,
+    job_id: UUID,
+    *,
+    observation_indices: Collection[int] | None = None,
+) -> list[StoredEdit]:
+    stmt = select(
+        JobEtsEdit.observation_index,
+        JobEtsEdit.column,
+        JobEtsEdit.value,
+    ).where(JobEtsEdit.job_id == job_id)
+    if observation_indices is not None:
+        indices = tuple(observation_indices)
+        if not indices:
+            return []
+        stmt = stmt.where(JobEtsEdit.observation_index.in_(indices))
+    stmt = stmt.order_by(JobEtsEdit.observation_index, JobEtsEdit.column)
+    rows = (await connection.execute(stmt)).all()
     return [
         StoredEdit(
             observation_index=int(row.observation_index),
@@ -55,30 +62,40 @@ async def apply_edits(
     job_id: UUID,
     edits: list[CellEdit],
 ) -> None:
+    if not edits:
+        return
+    # Coalesce repeated edits to the same (observation_index, column) in batch order
+    # so a single batched DELETE and a single batched INSERT ... ON CONFLICT suffice.
+    final_by_key: dict[tuple[int, str], str | None] = {}
     for edit in edits:
         column = storage_column_name(edit.column)
-        key = {
+        final_by_key[(edit.observation_index, column)] = edit.value
+
+    delete_keys = [key for key, value in final_by_key.items() if value is None]
+    upsert_rows = [
+        {
             "job_id": job_id,
-            "observation_index": edit.observation_index,
+            "observation_index": obs_index,
             "column": column,
+            "value": value,
         }
-        if edit.value is None:
-            await connection.execute(
-                delete(JobEtsEdit).where(
-                    JobEtsEdit.job_id == job_id,
-                    JobEtsEdit.observation_index == edit.observation_index,
-                    JobEtsEdit.column == column,
-                )
+        for (obs_index, column), value in final_by_key.items()
+        if value is not None
+    ]
+
+    if delete_keys:
+        await connection.execute(
+            delete(JobEtsEdit).where(
+                JobEtsEdit.job_id == job_id,
+                tuple_(JobEtsEdit.observation_index, JobEtsEdit.column).in_(delete_keys),
             )
-            continue
-        value = edit.value
-        stmt = (
-            pg_insert(JobEtsEdit)
-            .values(**key, value=value)
-            .on_conflict_do_update(
-                index_elements=["job_id", "observation_index", "column"],
-                set_={"value": value},
-            )
+        )
+
+    if upsert_rows:
+        stmt = pg_insert(JobEtsEdit).values(upsert_rows)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["job_id", "observation_index", "column"],
+            set_={"value": stmt.excluded.value},
         )
         await connection.execute(stmt)
 

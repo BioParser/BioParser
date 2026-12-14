@@ -62,10 +62,13 @@ def apply_hook(site_packages: Path, hook: Hook) -> None:
     text = path.read_text(encoding="utf-8")
     if hook.new in text or (hook.marker and hook.marker in text):
         return
-    if hook.old not in text:
+    matches = text.count(hook.old)
+    if matches == 0:
         raise SystemExit(
             f"patch does not match {path}. The installed file is not the pinned release."
         )
+    if matches > 1:
+        raise SystemExit(f"patch matched {matches} occurrences in {path}; expected exactly 1.")
     path.write_text(text.replace(hook.old, hook.new, 1), encoding="utf-8")
 
 

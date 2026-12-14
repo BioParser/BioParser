@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
+from bioparser.ets.assess import assess_edited_warnings
 from bioparser.ets.models import EtsRow
 from bioparser.ets.vocab import match_aggregate, match_basis, match_sex
 
@@ -292,6 +293,43 @@ def project_stored_edits(existing: list[StoredEdit], batch: list[CellEdit]) -> l
     ]
 
 
+def _reassess_edited_row(row: EtsRow, edited_fields: set[str]) -> EtsRow:
+    """Re-run ETS numeric/date/coordinate/range checks on curator-edited fields."""
+    if not edited_fields:
+        return row
+    warnings = row.warnings
+    if "eventDate" in edited_fields:
+        # Clear stale date_mismatch warnings against the previous eventDate before re-checking.
+        kept = [
+            part
+            for part in (piece.strip() for piece in warnings.split("|"))
+            if part != "" and not part.startswith("date_mismatch:")
+        ]
+        warnings = " | ".join(kept)
+    row_values = {
+        name: _cell_text(row, name) or None
+        for name in (
+            "individualCount",
+            "age",
+            "elevation",
+            "dispersion",
+            "measurementValue_min",
+            "measurementValue_max",
+            "year",
+            "month",
+            "day",
+            "eventDate",
+            "measurementDeterminedDate",
+            "decimalLongitude",
+            "decimalLatitude",
+            "countryCode",
+        )
+    }
+    for code in assess_edited_warnings(row_values, edited_fields):
+        warnings = _append_warning_code(warnings, code)
+    return row.model_copy(update={"warnings": warnings})
+
+
 def apply_job_edits(rows: list[EtsRow], edits: list[StoredEdit]) -> list[EtsRow]:
     """Return a copy of ``rows`` with stored overrides applied."""
     if not edits:
@@ -306,10 +344,13 @@ def apply_job_edits(rows: list[EtsRow], edits: list[StoredEdit]) -> list[EtsRow]
             out.append(row)
             continue
         current = row
+        edited_fields: set[str] = set()
         for column, raw in overrides.items():
             field = editable_column(column)
             if field is None:
                 continue
             current = _apply_value(current, field, raw)
+            edited_fields.add(field)
+        current = _reassess_edited_row(current, edited_fields)
         out.append(current)
     return out

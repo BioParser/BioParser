@@ -50,6 +50,8 @@ _DOMINANCE_RATIO = 3
 def norm_value(value: str) -> str:
     """Casefolded whitespace/decimal normal form, safe on extreme exponents."""
     cleaned = " ".join(value.split()).casefold()
+    if "_" in cleaned:
+        return cleaned
     try:
         dec = Decimal(cleaned)
         if not dec.is_finite() or abs(dec.adjusted()) > 100:
@@ -59,10 +61,14 @@ def norm_value(value: str) -> str:
         return cleaned
 
 
+_THOUSANDS_GROUPED = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$", re.ASCII)
+
+
 def _canonical_numbers(token: str) -> set[str]:
     variants = {token}
     if "," in token:
-        variants.add(token.replace(",", ""))
+        if _THOUSANDS_GROUPED.fullmatch(token):
+            variants.add(token.replace(",", ""))
         if token.count(",") == 1 and "." not in token:
             variants.add(token.replace(",", "."))
     out: set[str] = set()
@@ -74,14 +80,20 @@ def _canonical_numbers(token: str) -> set[str]:
     return out
 
 
+_THOUSANDS_TOKEN = re.compile(r"^[1-9]\d{0,2}(?:,\d{3})+$", re.ASCII)
+
+
 def numbers_in(text: str, *, min_value: int = 10) -> set[str]:
     """Canonical numbers in text, filtering integers below min_value."""
     out: set[str] = set()
     for token in _NUMBER.findall(text):
         if len(token) > MAX_NUMBER_CHARS:
             continue
+        has_decimal = "." in token or (
+            token.count(",") == 1 and "." not in token and not _THOUSANDS_TOKEN.fullmatch(token)
+        )
         for canon in _canonical_numbers(token):
-            if "." in canon or int(canon) >= min_value:
+            if has_decimal or "." in canon or int(canon) >= min_value:
                 out.add(canon)
     return out
 
@@ -293,14 +305,22 @@ def prepare_stream_records(records: Sequence[Record]) -> list[dict[str, str]]:
     return out
 
 
-def _signature(record: Record) -> tuple[str, str, str]:
+def _signature(record: Record) -> tuple[str, str, str, str, str, str, str]:
     value = next((v for c in _MAIN_VALUES if (v := norm_value(record.get(c, "")))), "")
-    return _taxon_key(record), norm_value(record.get("verbatimTraitName", "")), value
+    return (
+        _taxon_key(record),
+        norm_value(record.get("verbatimTraitName", "")),
+        value,
+        norm_value(record.get("dispersion", "")),
+        norm_value(record.get("measurementValue_min", "")),
+        norm_value(record.get("measurementValue_max", "")),
+        norm_value(record.get("individualCount", "")),
+    )
 
 
 def vote_context(kept: Sequence[Record], runs: Sequence[Sequence[Record]]) -> list[dict[str, str]]:
-    """Set each context column to the majority value among runs matching (taxon, trait, value)."""
-    pool: dict[tuple[str, str, str], list[Record]] = defaultdict(list)
+    """Set each context column to the majority value among runs matching the observation signature."""
+    pool: dict[tuple[str, str, str, str, str, str, str], list[Record]] = defaultdict(list)
     for run in runs:
         for record in run:
             pool[_signature(record)].append(record)

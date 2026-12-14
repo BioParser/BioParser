@@ -1,6 +1,7 @@
 """Judge one stored observation. The observation is left unchanged."""
 
 import re
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Literal
 
@@ -21,6 +22,7 @@ from bioparser.ets.notices import (
     NumericField,
     OutOfRange,
     TextField,
+    format_warning,
 )
 from bioparser.ets.numbers import (
     normalize_decimal_text,
@@ -453,3 +455,131 @@ def _parse_country_code(
         warnings.append(NotInVocabulary(field="countryCode"))
         return text
     return text.upper()
+
+
+_DATE_CROSS_FIELDS = frozenset({"year", "month", "day", "eventDate"})
+_BOUND_CROSS_FIELDS = frozenset({"measurementValue_min", "measurementValue_max"})
+
+
+def assess_edited_warnings(
+    row_values: Mapping[str, str | None],
+    edited_fields: Collection[str],
+) -> list[str]:
+    """Re-run column and cross-column ETS quality checks for curator-edited fields."""
+    edited = set(edited_fields)
+    notices: list[Notice] = []
+
+    def _text(field: str) -> str | None:
+        raw = row_values.get(field)
+        if raw is None or raw == "":
+            return None
+        return raw
+
+    if "individualCount" in edited and (val := _text("individualCount")) is not None:
+        parsed_int = parse_integer(val)
+        if parsed_int is None:
+            notices.append(NotNumeric(field="individualCount"))
+        elif parsed_int < 1:
+            notices.append(OutOfRange(field="individualCount"))
+
+    for field in ("age", "elevation"):
+        if (
+            field in edited
+            and (val := _text(field)) is not None
+            and parse_signed_decimal(val) is None
+        ):
+            notices.append(NotNumeric(field=field))
+
+    if "dispersion" in edited and (val := _text("dispersion")) is not None:
+        parsed_dec = parse_signed_decimal(val)
+        if parsed_dec is None:
+            notices.append(NotNumeric(field="dispersion"))
+        elif parsed_dec < 0:
+            notices.append(OutOfRange(field="dispersion"))
+
+    for bound_field in ("measurementValue_min", "measurementValue_max"):
+        if (
+            bound_field in edited
+            and (val := _text(bound_field)) is not None
+            and parse_signed_decimal(val) is None
+        ):
+            notices.append(NotNumeric(field=bound_field))
+
+    if edited & _BOUND_CROSS_FIELDS:
+        min_text = _text("measurementValue_min")
+        max_text = _text("measurementValue_max")
+        parsed_min = None if min_text is None else parse_signed_decimal(min_text)
+        parsed_max = None if max_text is None else parse_signed_decimal(max_text)
+        if parsed_min is not None and parsed_max is not None and parsed_min > parsed_max:
+            notices.append(BoundsReversed())
+
+    int_bounds: tuple[tuple[Literal["year", "month", "day"], int, int], ...] = (
+        ("year", 1000, 9999),
+        ("month", 1, 12),
+        ("day", 1, 31),
+    )
+    for int_field, low, high in int_bounds:
+        if int_field in edited and (val := _text(int_field)) is not None:
+            parsed_int = parse_integer(val)
+            if parsed_int is None:
+                notices.append(NotNumeric(field=int_field))
+            elif not low <= parsed_int <= high:
+                notices.append(OutOfRange(field=int_field))
+
+    date_fields: tuple[DateField, ...] = ("eventDate", "measurementDeterminedDate")
+    for date_field in date_fields:
+        if (
+            date_field in edited
+            and (val := _text(date_field)) is not None
+            and parse_date(val) is None
+        ):
+            if is_ambiguous_date(val):
+                notices.append(AmbiguousDate(field=date_field))
+            else:
+                notices.append(NotADate(field=date_field))
+
+    if edited & _DATE_CROSS_FIELDS:
+        event_text = _text("eventDate")
+        parsed_event = None if event_text is None else parse_date(event_text)
+        year_text = _text("year")
+        month_text = _text("month")
+        day_text = _text("day")
+        parsed_year = None if year_text is None else parse_integer(year_text)
+        parsed_month = None if month_text is None else parse_integer(month_text)
+        parsed_day = None if day_text is None else parse_integer(day_text)
+        if parsed_event is not None:
+            parts = parsed_event.split("-")
+            if parsed_year is not None and parsed_year != int(parts[0]):
+                notices.append(DateMismatch(field="year"))
+            if len(parts) >= 2 and parsed_month is not None and parsed_month != int(parts[1]):
+                notices.append(DateMismatch(field="month"))
+            if len(parts) == 3 and parsed_day is not None and parsed_day != int(parts[2]):
+                notices.append(DateMismatch(field="day"))
+        if parsed_year is not None and parsed_month is not None and parsed_day is not None:
+            try:
+                datetime(parsed_year, parsed_month, parsed_day)
+            except ValueError:
+                notices.append(NotACalendarDay())
+
+    coord_bounds: tuple[
+        tuple[Literal["decimalLongitude", "decimalLatitude"], float, float], ...
+    ] = (
+        ("decimalLongitude", -180.0, 180.0),
+        ("decimalLatitude", -90.0, 90.0),
+    )
+    for coord_field, low_f, high_f in coord_bounds:
+        if coord_field in edited and (val := _text(coord_field)) is not None:
+            parsed_coord = parse_signed_decimal(val)
+            if parsed_coord is None:
+                notices.append(NotNumeric(field=coord_field))
+            elif not low_f <= parsed_coord <= high_f:
+                notices.append(OutOfRange(field=coord_field))
+
+    if (
+        "countryCode" in edited
+        and (val := _text("countryCode")) is not None
+        and _COUNTRY_CODE.fullmatch(val) is None
+    ):
+        notices.append(NotInVocabulary(field="countryCode"))
+
+    return [format_warning(notice) for notice in notices]

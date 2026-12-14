@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -11,12 +14,17 @@ from alembic import command
 from alembic.config import Config
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from bioparser.db.bootstrap import bootstrap
 from bioparser.db.engine import sync_database_url
 from bioparser.docker_secrets import SECRETS_DIR
+
+# Deterministic 64-bit Postgres advisory lock key ("BIOPARSE" ASCII) to serialize
+# concurrent rolling-update migration initContainers.
+MIGRATION_ADVISORY_LOCK_KEY = 0x42494F5041525345
 
 
 class _Passwords(BaseSettings):
@@ -35,9 +43,36 @@ def alembic_config(url: str) -> Config:
     return config
 
 
+@contextmanager
+def _migration_advisory_lock(url: str) -> Iterator[None]:
+    """Serialize concurrent Alembic migrations with a session-level Postgres advisory lock."""
+    engine = create_engine(sync_database_url(url))
+    try:
+        with engine.connect() as connection:
+            connection.execute(
+                text("SELECT pg_advisory_lock(:key)"),
+                {"key": MIGRATION_ADVISORY_LOCK_KEY},
+            )
+            connection.commit()
+            try:
+                yield
+            finally:
+                # Session advisory locks release automatically on disconnect; never mask a
+                # migration exception if the database connection dropped mid-run.
+                with contextlib.suppress(Exception):
+                    connection.execute(
+                        text("SELECT pg_advisory_unlock(:key)"),
+                        {"key": MIGRATION_ADVISORY_LOCK_KEY},
+                    )
+                    connection.commit()
+    finally:
+        engine.dispose()
+
+
 def upgrade(url: str) -> None:
-    """Upgrade the database at url to the latest revision."""
-    command.upgrade(alembic_config(url), "head")
+    """Upgrade the database at url to the latest revision under a Postgres advisory lock."""
+    with _migration_advisory_lock(url):
+        command.upgrade(alembic_config(url), "head")
 
 
 def main() -> None:

@@ -97,6 +97,7 @@ export function PdfViewer({
 
   useEffect(() => {
     let stopped = false;
+    setRenderError(null);
     pdf.getPage(page).then(
       (loaded) => {
         if (stopped) {
@@ -108,6 +109,7 @@ export function PdfViewer({
       () => {
         if (!stopped) {
           setSize(null);
+          setRenderError(`Could not render page ${page} of the PDF.`);
         }
       },
     );
@@ -143,6 +145,7 @@ export function PdfViewer({
     }
     let stopped = false;
     let task: RenderTask | null = null;
+    setRenderError(null);
     (async () => {
       const loaded = await pdf.getPage(page);
       if (stopped) {
@@ -168,6 +171,7 @@ export function PdfViewer({
       if (stopped || isCancelledRender(error)) {
         return;
       }
+      setRenderError(`Could not render page ${page} of the PDF.`);
     });
     return () => {
       stopped = true;
@@ -270,6 +274,7 @@ export function PdfViewer({
   );
   const swallowClick = useRef(false);
   const [panning, setPanning] = useState(false);
+  const [renderError, setRenderError] = useState<string | null>(null);
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
     const scroller = scrollRef.current;
     if (event.button !== 0 || scroller === null) {
@@ -443,6 +448,11 @@ export function PdfViewer({
           }
         >
           <canvas ref={canvasRef} role="img" aria-label={`Page ${page} of the PDF`} />
+          {renderError !== null && (
+            <p role="alert" className="insp-render-error">
+              {renderError}
+            </p>
+          )}
           {children}
         </div>
       </div>

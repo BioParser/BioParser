@@ -17,7 +17,7 @@ class DefaultExtractorConfig:
 
     samples: int = 8
     min_votes: int = 5
-    decision_threshold: float = 0.50
+    decision_threshold: float = 0.75
     temperature: float = 1.0
     min_p: float = 0.2
     top_p: float = 1.0

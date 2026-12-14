@@ -31,8 +31,13 @@ describe("checkPdf", () => {
     await expect(checkPdf(pdf("%PDF-1.7\n", "text/plain"), LIMIT)).resolves.toBe(NOT_PDF);
   });
 
-  it("refuses a file without a type", async () => {
-    await expect(checkPdf(pdf("%PDF-1.7\n", ""), LIMIT)).resolves.toBe(NOT_PDF);
+  it("accepts a valid PDF without a MIME type or with application/x-pdf", async () => {
+    await expect(checkPdf(pdf("%PDF-1.7\n", ""), LIMIT)).resolves.toBeNull();
+    await expect(checkPdf(pdf("%PDF-1.7\n", "application/x-pdf"), LIMIT)).resolves.toBeNull();
+  });
+
+  it("refuses a file without a MIME type that lacks the %PDF- header", async () => {
+    await expect(checkPdf(pdf("not a pdf", ""), LIMIT)).resolves.toBe(NO_PDF_HEADER);
   });
 
   it("refuses an empty file", async () => {

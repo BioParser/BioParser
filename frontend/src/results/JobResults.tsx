@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type EtsRow,
   getExtractionArtifact,
@@ -27,6 +27,11 @@ import { usePageHideFlush } from "./usePageHideFlush";
 import { flagsRow, parseWarnings } from "./warnings";
 
 type EtsRowsResponse = components["schemas"]["EtsRowsResponse"];
+
+// Browser fetch keepalive bodies are capped around 64 KiB; warn on beforeunload above 60 KiB
+// or above MAX_PATCH_ETS_EDITS (1000) ops.
+const SAFE_KEEPALIVE_BYTES = 60_000;
+const MAX_PATCH_ETS_EDITS = 1000;
 
 type JobResultsProps = {
   jobId: string;
@@ -60,6 +65,19 @@ export function JobResults({
   rowDraftsRef.current = rowDrafts;
   const extractorRowsRef = useRef<EtsRow[] | null>(null);
   const [enteringEditMode, setEnteringEditMode] = useState(false);
+  const enterEditAbortRef = useRef<AbortController | null>(null);
+  const saveInFlightRef = useRef(false);
+  const pendingSaveRowsRef = useRef<Set<number>>(new Set());
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: abort & clear pending queue whenever jobId changes or on unmount.
+  useEffect(() => {
+    return () => {
+      enterEditAbortRef.current?.abort();
+      enterEditAbortRef.current = null;
+      pendingSaveRowsRef.current.clear();
+      saveInFlightRef.current = false;
+    };
+  }, [jobId]);
   type SaveEditsPayload = {
     ops: Parameters<typeof patchJobEtsEdits>[1];
     /** Row index for per-row blur save; omit for Stop editing batch save. */
@@ -140,22 +158,23 @@ export function JobResults({
     setRowDrafts(next);
   }
 
-  function saveRow(observationIndex: number, row: EtsRow) {
-    if (saveEdits.isPending && savingRowIndex !== observationIndex) {
-      return;
-    }
+  function dispatchRowSave(observationIndex: number, fallbackRow?: EtsRow): boolean {
     const baselineRow =
       queryClient.getQueryData<EtsRowsResponse>(resultsQueryKey(jobId))?.rows[observationIndex] ??
       results.data?.rows[observationIndex] ??
-      row;
+      fallbackRow;
+    if (baselineRow === undefined) {
+      return false;
+    }
     const draft =
       rowDraftsRef.current[observationIndex] ??
       draftFromRow(baselineRow, fieldsForRow(observationIndex, baselineRow));
     const extractorRow = extractorRowsRef.current?.[observationIndex] ?? baselineRow;
     const ops = buildEtsEditOps(observationIndex, baselineRow, extractorRow, draft);
     if (ops.length === 0) {
-      return;
+      return false;
     }
+    saveInFlightRef.current = true;
     setSavingRowIndex(observationIndex);
     saveEdits.mutate(
       { ops, errorScope: observationIndex },
@@ -166,24 +185,50 @@ export function JobResults({
           if (savedRow === undefined) {
             return;
           }
-          setRowDrafts((current) => {
-            const previous = current[observationIndex] ?? draft;
-            return {
-              ...current,
-              [observationIndex]: syncDraftAfterSave(
-                savedRow,
-                fieldsForRow(observationIndex, savedRow),
-                previous,
-                ops,
-              ),
-            };
-          });
+          // Compute and update ref synchronously before onSettled drains the next queued row.
+          const previous = rowDraftsRef.current[observationIndex] ?? draft;
+          const synced = syncDraftAfterSave(
+            savedRow,
+            fieldsForRow(observationIndex, savedRow),
+            previous,
+            ops,
+          );
+          const next = { ...rowDraftsRef.current, [observationIndex]: synced };
+          rowDraftsRef.current = next;
+          setRowDrafts(next);
         },
         onSettled: () => {
+          saveInFlightRef.current = false;
           setSavingRowIndex(null);
+          drainPendingSaves();
         },
       },
     );
+    return true;
+  }
+
+  function drainPendingSaves() {
+    while (!saveInFlightRef.current) {
+      const nextIter = pendingSaveRowsRef.current.values().next();
+      if (nextIter.done) {
+        return;
+      }
+      const nextRow = nextIter.value;
+      pendingSaveRowsRef.current.delete(nextRow);
+      if (dispatchRowSave(nextRow)) {
+        return;
+      }
+    }
+  }
+
+  function saveRow(observationIndex: number, row: EtsRow) {
+    if (saveInFlightRef.current || saveEdits.isPending) {
+      pendingSaveRowsRef.current.add(observationIndex);
+      return;
+    }
+    if (!dispatchRowSave(observationIndex, row)) {
+      drainPendingSaves();
+    }
   }
 
   function editPropsForRow(observationIndex: number, row: EtsRow): FieldListEditProps | undefined {
@@ -241,13 +286,26 @@ export function JobResults({
   const collectPendingEditOpsRef = useRef(collectPendingEditOps);
   collectPendingEditOpsRef.current = collectPendingEditOps;
 
-  usePageHideFlush(tableEditMode, () => {
-    const ops = collectPendingEditOpsRef.current();
-    if (ops.length === 0) {
-      return;
-    }
-    patchJobEtsEditsKeepalive(jobId, ops);
-  });
+  usePageHideFlush(
+    tableEditMode,
+    () => {
+      const ops = collectPendingEditOpsRef.current();
+      if (ops.length === 0) {
+        return;
+      }
+      patchJobEtsEditsKeepalive(jobId, ops);
+    },
+    () => {
+      const ops = collectPendingEditOpsRef.current();
+      if (ops.length === 0) {
+        return false;
+      }
+      if (ops.length > MAX_PATCH_ETS_EDITS) {
+        return true;
+      }
+      return new TextEncoder().encode(JSON.stringify({ edits: ops })).length > SAFE_KEEPALIVE_BYTES;
+    },
+  );
 
   // Every open list uses the widest label among them, so the values share one left edge.
   // biome-ignore lint/correctness/useExhaustiveDependencies: rerun after the open lists or the rows change.
@@ -302,8 +360,10 @@ export function JobResults({
   const allOpen = shown.length > 0 && shown.every((entry) => expanded.has(entry.index));
 
   function exitTableEditMode() {
+    pendingSaveRowsRef.current.clear();
     setTableEditMode(false);
     setRowDrafts({});
+    rowDraftsRef.current = {};
     extractorRowsRef.current = null;
     setBatchEditError(null);
     setRowEditErrors({});
@@ -311,20 +371,25 @@ export function JobResults({
   }
 
   function toggleTableEditMode() {
-    if (saveEdits.isPending) {
+    if (saveInFlightRef.current || saveEdits.isPending) {
       return;
     }
     if (tableEditMode) {
+      pendingSaveRowsRef.current.clear();
       const ops = collectPendingEditOps();
       if (ops.length === 0) {
         exitTableEditMode();
         return;
       }
+      saveInFlightRef.current = true;
       saveEdits.mutate(
         { ops },
         {
           onSuccess: () => {
             exitTableEditMode();
+          },
+          onSettled: () => {
+            saveInFlightRef.current = false;
           },
         },
       );
@@ -333,18 +398,30 @@ export function JobResults({
     if (enteringEditMode) {
       return;
     }
+    enterEditAbortRef.current?.abort();
+    const controller = new AbortController();
+    enterEditAbortRef.current = controller;
     setEnteringEditMode(true);
-    void getJobEts(jobId, { source: true })
+    void getJobEts(jobId, { source: true, signal: controller.signal })
       .then((body) => {
+        if (controller.signal.aborted) {
+          return;
+        }
         extractorRowsRef.current = body.rows;
         setTableEditMode(true);
         setEnterEditError(null);
       })
       .catch(() => {
+        if (controller.signal.aborted) {
+          return;
+        }
         setEnterEditError("Could not load extractor rows for editing. Try again.");
       })
       .finally(() => {
-        setEnteringEditMode(false);
+        if (enterEditAbortRef.current === controller) {
+          enterEditAbortRef.current = null;
+          setEnteringEditMode(false);
+        }
       });
   }
 

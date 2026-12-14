@@ -4,6 +4,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFESTS="${ROOT}/manifests"
+TMP_DIR="$(mktemp -d)"
+cleanup_tmp_dir() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup_tmp_dir EXIT
+trap 'cleanup_tmp_dir; exit 130' INT
+trap 'cleanup_tmp_dir; exit 143' TERM
 
 # This repo's OKD manifests target one namespace and Route host. Override namespace with -n if needed.
 DEFAULT_OKD_NAMESPACE="biogpt-ohtu-s2026"
@@ -151,7 +158,7 @@ files_for_phase() {
       ;;
     core)
       local core_tmp
-      core_tmp="$(mktemp)"
+      core_tmp="$(mktemp "$TMP_DIR/core.XXXXXX")"
       emit_required_files \
         "$MANIFESTS/postgres/postgres-deployment.yaml" \
         "$MANIFESTS/mineru/mineru-deployment.yaml" >"$core_tmp" \
@@ -205,8 +212,8 @@ files_for_phase() {
 
 files_default() {
   local tmp combined phase
-  tmp="$(mktemp)"
-  combined="$(mktemp)"
+  tmp="$(mktemp "$TMP_DIR/default.XXXXXX")"
+  combined="$(mktemp "$TMP_DIR/combined.XXXXXX")"
   for phase in "${DEFAULT_PHASES[@]}"; do
     files_for_phase "$phase" >>"$tmp" || { rm -f "$tmp" "$combined"; return 1; }
   done
@@ -218,7 +225,7 @@ files_default() {
 collect_files() {
   local phase="${1:-}"
   local list_tmp
-  list_tmp="$(mktemp)"
+  list_tmp="$(mktemp "$TMP_DIR/list.XXXXXX")"
   FILES=()
   if [[ -z "$phase" ]]; then
     files_default >"$list_tmp" || { rm -f "$list_tmp"; die "failed to collect manifest list"; }
@@ -354,7 +361,7 @@ validate_vllm_patch() {
     || die "vllm-cpu-patch ConfigMap must include verify-cpu-logprob-patch.py"
 
   local vllm_list_tmp first_vllm
-  vllm_list_tmp="$(mktemp)"
+  vllm_list_tmp="$(mktemp "$TMP_DIR/vllm.XXXXXX")"
   gather_vllm_yamls >"$vllm_list_tmp" || { rm -f "$vllm_list_tmp"; die "no YAML under manifests/vllm"; }
   first_vllm="$(head -1 "$vllm_list_tmp")"
   rm -f "$vllm_list_tmp"

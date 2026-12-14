@@ -23,7 +23,7 @@ import re
 import time
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
-from threading import Event, Lock, Timer
+from threading import Event, Lock, Thread, Timer
 from typing import Any
 
 import dramatiq
@@ -144,6 +144,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
         self._shutdown_grace_s = shutdown_grace_s
         self._handler: JobHandler[T] | None = None
         self._loop_thread: EventLoopThread | None = None
+        self._worker: Worker | None = None
         self._blocking: concurrent.futures.ThreadPoolExecutor | None = None
         self._abandoned: list[concurrent.futures.ThreadPoolExecutor] = []
         self._consuming = Lock()
@@ -224,6 +225,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
             # messages if the worker dies or restarts.
             worker.queue_prefetch = 1
             worker.start()
+            self._worker = worker
             shutdown_timer: Timer | None = None
             try:
                 if until_empty:
@@ -234,6 +236,7 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
                 else:
                     (stop if stop is not None else Event()).wait()
             finally:
+                self._worker = None
                 try:
                     # Stop fetching before any shutdown requeue so this dying worker cannot
                     # pull its own requeued message back off the broker. Stopping worker
@@ -312,15 +315,58 @@ class DramatiqJobConsumer[T: BaseModel](JobConsumer[T]):
                     loop_thread.stop()  # type: ignore[no-untyped-call]
                     self._loop_thread = None
 
+    def is_healthy(self) -> bool:
+        """Return False if the active event loop or Dramatiq consumer/worker threads died."""
+        loop_thread = self._loop_thread
+        if loop_thread is not None and (
+            not loop_thread.is_alive() or not loop_thread.loop.is_running()
+        ):
+            return False
+        worker = self._worker
+        if worker is not None:
+            workers = list(worker.workers)
+            consumers = list(worker.consumers.values())
+            if not workers or not consumers:
+                return False
+            if any(not wthread.is_alive() for wthread in workers):
+                return False
+            if any(not cthread.is_alive() for cthread in consumers):
+                return False
+        return True
+
+    def close(self) -> None:
+        """Close the underlying Dramatiq broker and its Redis connection pool."""
+        _close_broker(self._broker)
+
     def _close_blocking(self) -> None:
-        """Stop the blocking pools. A thread that is still inside a call is not waited on."""
+        """Stop the blocking pools with a bounded wait so stuck I/O cannot hang shutdown."""
         current = self._blocking
         self._blocking = None
         for executor in self._abandoned:
             executor.shutdown(wait=False)
         self._abandoned.clear()
         if current is not None:
-            current.shutdown(wait=True)
+            done = Event()
+
+            def _wait_shutdown() -> None:
+                try:
+                    current.shutdown(wait=True)
+                finally:
+                    done.set()
+
+            waiter = Thread(
+                target=_wait_shutdown,
+                name=f"{self._name}-blocking-shutdown",
+                daemon=True,
+            )
+            waiter.start()
+            if not done.wait(timeout=_SHUTDOWN_CLEANUP_S):
+                LOGGER.warning(
+                    "blocking executor did not exit within %.1fs on queue %s; abandoning thread",
+                    _SHUTDOWN_CLEANUP_S,
+                    self._name,
+                )
+                current.shutdown(wait=False)
 
     def _replace_blocking_executor(self) -> None:
         loop_thread = self._loop_thread
@@ -795,6 +841,10 @@ class DramatiqJobSubmitter(JobSubmitter[BaseModel]):
         except TimeoutError:
             return False
 
+    def close(self) -> None:
+        """Close the underlying Dramatiq broker and its Redis connection pool."""
+        _close_broker(self._broker)
+
     def _submit(self, message: BaseModel) -> None:
         payload = message.model_dump(mode="json")
         # The consumer registers an actor whose name is the queue name.
@@ -809,6 +859,19 @@ class DramatiqJobSubmitter(JobSubmitter[BaseModel]):
             self._broker.enqueue(envelope)
         except redis.RedisError as exc:
             raise JobQueueError(f"could not enqueue on queue {self._name!r}") from exc
+
+
+def _close_broker(broker: Broker) -> None:
+    """Close broker and disconnect RedisBroker's underlying client and connection pool."""
+    try:
+        broker.close()
+    finally:
+        if isinstance(broker, RedisBroker):
+            client = broker.client
+            try:
+                client.close()
+            finally:
+                client.connection_pool.disconnect()
 
 
 def _require_queue_name(name: str) -> None:

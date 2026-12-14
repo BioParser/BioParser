@@ -24,22 +24,71 @@ class InvalidEtsEdit(Exception):
     """Curator edit batch failed normalization or validation."""
 
 
+def _normalize_and_validate_batch(
+    loaded: LoadedExtractionEts,
+    edits: list[CellEdit],
+) -> list[CellEdit]:
+    """Sync: sanitize, normalize against extractor rows, and validate batch values."""
+    try:
+        strict = [sanitize_cell_edit(edit) for edit in edits]
+        batch = normalize_cell_edits(strict, loaded.extractor_rows)
+        validate_cell_edits(batch, row_count=loaded.row_count)
+        validate_new_cell_values(batch)
+        return batch
+    except ValueError as exc:
+        raise InvalidEtsEdit(str(exc)) from exc
+
+
+async def normalize_patch_ets_edits(
+    loaded: LoadedExtractionEts,
+    edits: list[CellEdit],
+) -> list[CellEdit]:
+    """Run CPU-bound batch normalization and validation off the event loop before opening a DB tx."""
+    return await asyncio.to_thread(_normalize_and_validate_batch, loaded, edits)
+
+
+def verify_projected_ets_edits(
+    loaded: LoadedExtractionEts,
+    existing: list[StoredEdit],
+    batch: list[CellEdit],
+) -> None:
+    """Fast dry-run merge over only the touched rows so the DB lock is held minimally."""
+    if not batch:
+        return
+    touched = {edit.observation_index for edit in batch}
+    relevant_existing = [e for e in existing if e.observation_index in touched]
+    projected = project_stored_edits(relevant_existing, batch)
+    try:
+        subset_rows = [loaded.extractor_rows[idx] for idx in sorted(touched)]
+        index_map = {orig: new for new, orig in enumerate(sorted(touched))}
+        remapped = [
+            StoredEdit(index_map[e.observation_index], e.column, e.value) for e in projected
+        ]
+        apply_job_edits(subset_rows, remapped)
+    except ValueError as exc:
+        raise InvalidEtsEdit(str(exc)) from exc
+
+
+async def verify_projected_ets_edits_async(
+    loaded: LoadedExtractionEts,
+    existing: list[StoredEdit],
+    batch: list[CellEdit],
+) -> None:
+    """Offload touched-row dry-run projection off the event loop."""
+    if not batch:
+        return
+    await asyncio.to_thread(verify_projected_ets_edits, loaded, existing, batch)
+
+
 def _prepare_patch_ets_edits(
     loaded: LoadedExtractionEts,
     edits: list[CellEdit],
     existing: list[StoredEdit],
 ) -> list[CellEdit]:
     """Sync: normalize edits against ``loaded``, dry-run merge, return batch to persist."""
-    try:
-        strict = [sanitize_cell_edit(edit) for edit in edits]
-        batch = normalize_cell_edits(strict, loaded.extractor_rows)
-        validate_cell_edits(batch, row_count=loaded.row_count)
-        validate_new_cell_values(batch)
-        projected = project_stored_edits(existing, batch)
-        apply_job_edits(loaded.extractor_rows, projected)
-        return batch
-    except ValueError as exc:
-        raise InvalidEtsEdit(str(exc)) from exc
+    batch = _normalize_and_validate_batch(loaded, edits)
+    verify_projected_ets_edits(loaded, existing, batch)
+    return batch
 
 
 async def prepare_patch_ets_edits(

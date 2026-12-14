@@ -22,6 +22,7 @@ A glyph whose text is longer than one character shares its box in equal slices.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
@@ -58,10 +59,14 @@ class BlockGeometry(NamedTuple):
 
 
 def _number(value: object) -> float | None:
-    """A real number. A bool is not one."""
+    """A finite real number. A bool, NaN, Inf, or overflowing int is not one."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        num = float(value)
+    except OverflowError:
+        return None
+    return num if math.isfinite(num) else None
 
 
 def _int(value: object) -> int | None:
@@ -69,6 +74,8 @@ def _int(value: object) -> int | None:
 
 
 def _clamp(value: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
     return min(1.0, max(0.0, value))
 
 
@@ -92,7 +99,10 @@ def _characters(item: dict[str, Any]) -> list[tuple[str, float, float]]:
         return []
     if len(text) == 1:
         return [(text, left, right)]
-    step = (right - left) / len(text)
+    span = right - left
+    if not math.isfinite(span):
+        return []
+    step = span / len(text)
     return [(char, left + step * i, left + step * (i + 1)) for i, char in enumerate(text)]
 
 

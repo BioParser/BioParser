@@ -25,13 +25,20 @@ export function tooLarge(maxBytes: number): string {
   return `The file is over ${formatMiB(maxBytes)}.`;
 }
 
+const ACCEPTED_PDF_TYPES = new Set([
+  "",
+  "application/pdf",
+  "application/x-pdf",
+  "application/octet-stream",
+]);
+
 // The checks the API makes, so a file that would be refused is not sent. (The API checks
 // the size before the type; the order does not change what the curator sees.) Returns why
 // the file is refused, or null when it can be sent.
 export async function checkPdf(file: File, maxBytes: number): Promise<string | null> {
-  // The API accepts only application/pdf (validate_content_type), the type the browser
-  // gives a file ending in .pdf.
-  if (file.type !== "application/pdf") {
+  // Accept standard PDF MIME types as well as empty MIME (common on some browsers/OS configs)
+  // and let the %PDF- magic header below verify actual file content.
+  if (!ACCEPTED_PDF_TYPES.has(file.type.toLowerCase())) {
     return NOT_PDF;
   }
   if (file.size === 0) {

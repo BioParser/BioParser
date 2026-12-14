@@ -338,7 +338,11 @@ class TestErrorMessagesHideCauseText:
     async def test_write_error(
         self, storage: FileSystemArtifactStorage, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(Path, "write_bytes", _raise_os_error_with_planted_path)
+        monkeypatch.setattr(
+            FileSystemArtifactStorage,
+            "_write_bytes_durable",
+            staticmethod(_raise_os_error_with_planted_path),
+        )
 
         with pytest.raises(StorageError) as exc_info:
             await self._store(storage)

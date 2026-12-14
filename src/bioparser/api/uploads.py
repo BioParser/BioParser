@@ -4,6 +4,7 @@ import unicodedata
 import urllib.parse
 
 from fastapi import UploadFile
+from pydantic import ValidationError
 
 from . import config
 from .errors import (
@@ -32,7 +33,11 @@ MULTIPART_ALLOWANCE = 64 * 1024
 
 def max_body_bytes() -> int:
     """The request-body limit: the file limit plus the multipart envelope."""
-    return config.get_api_settings().max_upload_bytes + MULTIPART_ALLOWANCE
+    try:
+        limit = config.get_api_settings().max_upload_bytes
+    except ValidationError:
+        limit = config.DEFAULT_MAX_UPLOAD_BYTES
+    return limit + MULTIPART_ALLOWANCE
 
 
 def sanitize_display_name(
@@ -84,9 +89,14 @@ def require_file(file: UploadFile | None) -> UploadFile:
     return file
 
 
+_ACCEPTED_PDF_CONTENT_TYPES = frozenset(
+    {"application/pdf", "application/x-pdf", "application/octet-stream", ""}
+)
+
+
 def validate_content_type(file: UploadFile) -> None:
     content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
-    if content_type != "application/pdf":
+    if content_type not in _ACCEPTED_PDF_CONTENT_TYPES:
         raise http_error(415, UNSUPPORTED_CONTENT_TYPE)
 
 
