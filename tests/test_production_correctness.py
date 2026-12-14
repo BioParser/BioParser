@@ -585,6 +585,7 @@ def test_infra_config_scripts_and_patchkit_reliability(tmp_path: Path) -> None:
         (ROOT / "manifests" / "bioparser-configmap.yaml").read_text(encoding="utf-8")
     )
     assert "BIOPARSER_MINERU_TIMEOUT_SECONDS" not in cm["data"]
+    assert cm["data"]["BIOPARSER_EXTRACT_DECISION_THRESHOLD"] == "0.75"
 
     cpu = yaml.safe_load((ROOT / "docker-compose.cpu.yml").read_text(encoding="utf-8"))
     gpu = yaml.safe_load((ROOT / "docker-compose.gpu.yml").read_text(encoding="utf-8"))

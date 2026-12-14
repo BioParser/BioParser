@@ -47,7 +47,7 @@ class ExtractWorkerSettings(BaseSettings):
     # CPU deployments set BIOPARSER_EXTRACT_SAMPLES=0 for the single-pass greedy fast path.
     extract_samples: int = Field(default=8, ge=0)
     extract_min_votes: int = Field(default=5, ge=1)
-    extract_decision_threshold: float = Field(default=0.50, ge=0.0, le=1.0)
+    extract_decision_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     extract_block_chars: int = Field(default=DEFAULT_BLOCK_CHARS, ge=1_000)
 
     @property

@@ -26,7 +26,7 @@ data:
   # CPU fast path (single greedy pass). On a GPU vLLM deployment, set SAMPLES="8" and MIN_VOTES="5".
   BIOPARSER_EXTRACT_SAMPLES: "0"
   BIOPARSER_EXTRACT_MIN_VOTES: "5"
-  BIOPARSER_EXTRACT_DECISION_THRESHOLD: "0.50"
+  BIOPARSER_EXTRACT_DECISION_THRESHOLD: "0.75"
 
   # Queues and storage paths
   BIOPARSER_ARTIFACT_STORAGE_PATH: "/data"

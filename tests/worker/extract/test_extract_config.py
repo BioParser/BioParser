@@ -69,7 +69,7 @@ def test_default_extractor_voting_settings_and_cpu_fast_path(tmp_path: Path) -> 
     assert (cfg.samples, cfg.min_votes, cfg.decision_threshold, cfg.block_chars) == (
         8,
         5,
-        0.50,
+        0.75,
         24_000,
     )
 

@@ -51,7 +51,7 @@ Optional:
 `MINERU_API_CONCURRENCY`: how many parse jobs the `mineru` service runs at once (default `1`); more wait in its queue. Each running job needs its own memory, so raise the `mineru` `mem_limit` in the overlay with it.  
 `BIOPARSER_EXTRACT_SAMPLES`: sampled consensus passes for the default extraction path. Unset in `.env.example` so the GPU overlay defaults to `8` (with `BIOPARSER_EXTRACT_MIN_VOTES=5`) and the CPU overlay defaults to `0` (single-pass greedy fast path).  
 `BIOPARSER_EXTRACT_MIN_VOTES`: minimum supporting samples per value when `BIOPARSER_EXTRACT_SAMPLES > 0` (default `5`).  
-`BIOPARSER_EXTRACT_DECISION_THRESHOLD`: `P("no")` cutoff above which a block is skipped without generation (default `0.50`).  
+`BIOPARSER_EXTRACT_DECISION_THRESHOLD`: `P("no")` cutoff above which a block is skipped without generation (default `0.75`).  
 `VLLM_DTYPE`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_GPU_FRACTION`: vLLM serving overrides (GPU defaults: `bfloat16`, `32768`, `8`, `0.55`; CPU defaults: `bfloat16`, `16384`, `1`).  
 
 With `docker-compose.logging.yml`:
