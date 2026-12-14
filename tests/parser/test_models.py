@@ -1,4 +1,5 @@
 import pytest
+from stubs import boxes_for_range
 
 from bioparser.parser import ParserArtifact
 from bioparser.parser.models import (
@@ -11,7 +12,6 @@ from bioparser.parser.models import (
     ParserInfo,
     TextContent,
     TextLine,
-    boxes_for_range,
 )
 
 

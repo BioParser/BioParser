@@ -1,11 +1,10 @@
 """setup_logging(): one JSON handler on the root logger, level from BIOPARSER_LOG_LEVEL.
 
-Also log_context(), error_fields() and redact_url()."""
+Also log_context() and error_fields()."""
 
 import contextlib
 import importlib
 import io
-import itertools
 import json
 import logging
 import os
@@ -26,7 +25,6 @@ from bioparser.logging_config import (
     error_fields,
     log_context,
     parse_level,
-    redact_url,
     setup_logging,
 )
 from bioparser.services.mineru import MinerUError
@@ -262,62 +260,6 @@ def test_error_fields_name_types_never_messages() -> None:
         fields = error_fields(exc)
 
     assert fields == {"error": "RuntimeError", "cause": "ConnectionError"}
-
-
-@pytest.mark.parametrize(
-    ("url", "expected"),
-    [
-        ("http://vllm:8000/v1", "http://vllm:8000/v1"),
-        ("http://user:hunter2@vllm:8000/v1", "http://***@vllm:8000/v1"),
-        ("redis://:hunter2@redis:6379/0", "redis://***@redis:6379/0"),
-        ("http://[::1", "***"),  # unparseable: hidden, not echoed
-        ("user:hunter2@vllm:8000/v1", "//***@vllm:8000/v1"),
-        ("http://vllm:8000/v1?api_key=hunter2#top", "http://vllm:8000/v1"),
-    ],
-    ids=["no-userinfo", "user-password", "password-only", "malformed", "no-scheme", "query"],
-)
-def test_redact_url_hides_credentials(url: str, expected: str) -> None:
-    assert redact_url(url) == expected
-
-
-@pytest.mark.parametrize(
-    ("url", "expected"),
-    [
-        #  "pa?ss" came back as "http://user:pa", "pa/ss" unchanged
-        ("http://user:pa?ss@vllm:8000/v1", "***"),
-        ("http://user:pa/ss@vllm:8000/v1", "***"),
-        ("http://user:pa#ss@vllm:8000/v1", "***"),
-        ("redis://:pa/ss@redis:6379/0", "***"),
-        ("http://user:1234/5678@vllm:8000/v1", "***"),  # parses as host "user", port 1234
-        ("http://user:pa%2Fss@vllm:8000/v1", "http://***@vllm:8000/v1"),  # encoded: fine
-        ("http://user:p@ss@vllm:8000/v1", "http://***@vllm:8000/v1"),  # "@" alone: fine
-        ("http://vllm:8000/v1/a@b", "***"),  # cannot tell from the cases above
-    ],
-    ids=["query", "path", "fragment", "redis", "numeric", "encoded", "at-sign", "at-in-path"],
-)
-def test_redact_url_fails_closed_on_an_unencoded_delimiter_in_the_password(
-    url: str, expected: str
-) -> None:
-    assert redact_url(url) == expected
-
-
-def test_redact_url_returns_no_part_of_any_password() -> None:
-    """Every password of 1 to 4 characters over a hostile alphabet: only the safe forms.
-
-    Each is wrapped in "Z", which no template holds, so the output is either the
-    URL redacted as intended or "***", and never holds a "Z".
-    """
-    alphabet = "a1/?#@:%[]"
-    templates = {
-        "http://user:Z{}Z@vllm:8000/v1": "http://***@vllm:8000/v1",
-        "redis://:Z{}Z@redis:6379/0": "redis://***@redis:6379/0",
-        "user:Z{}Z@vllm:8000/v1?k=v": "//***@vllm:8000/v1",
-    }
-    for length in range(1, 5):
-        for chars in itertools.product(alphabet, repeat=length):
-            password = "".join(chars)
-            for template, redacted in templates.items():
-                assert redact_url(template.format(password)) in {redacted, "***"}, password
 
 
 def test_the_handler_follows_sys_stderr_after_it_is_replaced() -> None:

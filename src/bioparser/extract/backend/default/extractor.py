@@ -32,8 +32,6 @@ from bioparser.services.vllm.vllm import (
     VLLMContextLengthError,
     VLLMError,
     VLLMRequestRejectedError,
-    VLLMSchemaError,
-    VLLMTruncatedError,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -266,9 +264,7 @@ class DefaultExtractor:
                 bibliographicCitation=article_citation(records),
                 observations=observations,
             )
-        except VLLMSchemaError as exc:
-            raise ExtractionFailedError(str(exc)) from exc
-        except (VLLMTruncatedError, VLLMRequestRejectedError) as exc:
+        except VLLMRequestRejectedError as exc:
             raise ExtractionFailedError(f"vLLM could not answer: {type(exc).__name__}") from exc
         except VLLMError as exc:
             raise ExtractorProcessError(str(exc)) from exc

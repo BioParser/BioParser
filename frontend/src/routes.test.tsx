@@ -2,10 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { changeKeyInAnotherTab } from "./api/anotherTab";
 import { clearApiKey, setApiKey } from "./api/apiKey";
 import { getJob } from "./api/client";
 import { routes } from "./routes";
+import { changeKeyInAnotherTab } from "./test/anotherTab";
 
 // Vitest globals are off, so Testing Library cannot register its cleanup by itself.
 afterEach(cleanup);

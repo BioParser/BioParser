@@ -168,11 +168,6 @@ def _render_rows_markdown(rows: Sequence[Sequence[TableCell]]) -> str:
     return _render_rows_html(rows)
 
 
-def _render_table_html(cells: Sequence[TableCell]) -> str:
-    """Serialize TableContent cells back into MinerU-style HTML table markup."""
-    return _render_rows_html(_table_rows(cells))
-
-
 def _duplicate_header_count(
     parent_rows: Sequence[Sequence[TableCell]], child_rows: Sequence[Sequence[TableCell]]
 ) -> int:
@@ -752,18 +747,3 @@ def build_block_prompts_from_markdown(
             f'<article part="{i}/{len(blocks)}">\n' + "\n\n[...]\n\n".join(pieces) + "\n</article>"
         )
     return prompts
-
-
-def build_block_prompts(
-    artifact: ParserArtifact,
-    *,
-    block_chars: int = DEFAULT_BLOCK_CHARS,
-    doc_header: bool = True,
-) -> list[str]:
-    """Return <article> user prompts for all blocks of a parsed document."""
-    cleaned = clean_markdown(render_artifact_markdown(artifact))
-    return build_block_prompts_from_markdown(
-        cleaned,
-        block_chars=block_chars,
-        doc_header=doc_header,
-    )

@@ -4,11 +4,21 @@ import { etsCellText } from "./editVocab";
 import {
   buildEtsEditOps,
   draftFromRow,
-  emptyDraft,
+  type RowEditDraft,
   syncDraftAfterSave,
   visibleEditColumns,
 } from "./etsEditDraft";
 import type { EtsColumn } from "./fieldLabels";
+
+function emptyDraft(): RowEditDraft {
+  return {
+    values: {},
+    added: new Set(),
+    reverted: new Set(),
+    emptied: new Set(),
+    baseline: {},
+  };
+}
 
 describe("buildEtsEditOps", () => {
   const merged: EtsRow = {

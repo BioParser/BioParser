@@ -1,4 +1,4 @@
-"""VLLMService logging: one record per completion request, numbers only."""
+"""VLLMService logging and completion/tokenize behavior: numbers only, no prompt/key leaks."""
 
 import itertools
 import json
@@ -7,7 +7,6 @@ from collections.abc import Callable
 
 import httpx2
 import pytest
-from pydantic import BaseModel
 from stubs import Handler
 
 from bioparser import logging_config
@@ -19,9 +18,7 @@ from bioparser.services.vllm.vllm import (
     VLLMContextLengthError,
     VLLMError,
     VLLMRequestRejectedError,
-    VLLMSchemaError,
     VLLMService,
-    VLLMTruncatedError,
 )
 
 API_KEY = "sk-canary-api-key-7f3a"
@@ -46,19 +43,19 @@ def vllm_log(
     return caplog
 
 
-def _completion(
-    finish_reason: str = "stop", content: str = '{"observations": []}'
+def _text_completion(
+    finish_reason: str = "stop", text: str = "=Study 2026\tvalue=12.5\n"
 ) -> dict[str, object]:
     return {
         "id": "cmpl-1",
-        "object": "chat.completion",
+        "object": "text_completion",
         "created": 0,
         "model": "stub-model",
         "choices": [
             {
                 "index": 0,
+                "text": text,
                 "finish_reason": finish_reason,
-                "message": {"role": "assistant", "content": content},
             }
         ],
         "usage": {"prompt_tokens": 120, "completion_tokens": 34, "total_tokens": 154},
@@ -80,13 +77,9 @@ def make_service(
     return make
 
 
-class _Reply(BaseModel):
-    observations: list[object] = []
-
-
-async def _generate_model(service: VLLMService) -> _Reply:
+async def _sample_one(service: VLLMService) -> list[CompletionSample]:
     try:
-        return await service.generate_model(PROMPT, _Reply, system_prompt="sys", max_tokens=64)
+        return await service.sample_completions([1, 2, 3], n=1, max_tokens=64)
     finally:
         await service.aclose()
 
@@ -104,9 +97,9 @@ def _completions(caplog: pytest.LogCaptureFixture) -> list[tuple[int, dict[str, 
 async def test_a_completion_logs_latency_finish_reason_and_usage(
     vllm_log: pytest.LogCaptureFixture, make_service: Callable[[Handler], VLLMService]
 ) -> None:
-    service = make_service(lambda _request: httpx2.Response(200, json=_completion()))
+    service = make_service(lambda _request: httpx2.Response(200, json=_text_completion()))
 
-    await _generate_model(service)
+    await _sample_one(service)
 
     assert _completions(vllm_log) == [
         (
@@ -126,11 +119,11 @@ async def test_a_completion_logs_latency_finish_reason_and_usage(
 async def test_a_completion_cut_off_by_max_tokens_logs_a_warning(
     vllm_log: pytest.LogCaptureFixture, make_service: Callable[[Handler], VLLMService]
 ) -> None:
-    service = make_service(lambda _request: httpx2.Response(200, json=_completion("length")))
+    service = make_service(lambda _request: httpx2.Response(200, json=_text_completion("length")))
 
-    with pytest.raises(VLLMTruncatedError):
-        await _generate_model(service)
+    samples = await _sample_one(service)
 
+    assert samples == [CompletionSample(text="=Study 2026\tvalue=12.5\n", truncated=True)]
     [(level, fields)] = _completions(vllm_log)
     assert (level, fields["finish_reason"]) == (logging.WARNING, "length")
 
@@ -177,28 +170,14 @@ async def test_the_one_token_gate_expects_length_and_warns_on_other_finishes(
 
 
 @pytest.mark.anyio
-async def test_a_body_that_does_not_match_the_model_is_a_schema_error(
-    make_service: Callable[[Handler], VLLMService],
-) -> None:
-    service = make_service(
-        lambda _request: httpx2.Response(200, json=_completion(content="canary-not-json"))
-    )
-
-    with pytest.raises(VLLMSchemaError, match="json_invalid") as raised:
-        await _generate_model(service)
-
-    assert "canary-not-json" not in str(raised.value)
-
-
-@pytest.mark.anyio
 async def test_a_completion_without_choices_is_a_vllm_error(
     vllm_log: pytest.LogCaptureFixture, make_service: Callable[[Handler], VLLMService]
 ) -> None:
-    body = _completion() | {"choices": []}
+    body = _text_completion() | {"choices": []}
     service = make_service(lambda _request: httpx2.Response(200, json=body))
 
-    with pytest.raises(VLLMError, match="no choices"):  # the pipeline maps it to 502
-        await _generate_model(service)
+    with pytest.raises(VLLMError, match="no choices"):
+        await _sample_one(service)
 
     [(level, fields)] = _completions(vllm_log)
     assert (level, fields["finish_reason"]) == (logging.WARNING, None)
@@ -214,7 +193,7 @@ async def test_a_rejected_request_is_not_an_outage(
     service = make_service(lambda _request: httpx2.Response(status, json={"error": "rejected"}))
 
     with pytest.raises(VLLMRequestRejectedError):
-        await _generate_model(service)
+        await _sample_one(service)
 
     [(level, fields)] = _completions(vllm_log)
     assert level == logging.WARNING
@@ -271,7 +250,7 @@ async def test_a_failed_request_logs_a_warning_with_the_error_type(
     service = make_service(handler)
 
     with pytest.raises(VLLMError):
-        await _generate_model(service)
+        await _sample_one(service)
 
     assert _completions(vllm_log) == [(logging.WARNING, {"latency_ms": 250.0, "error": error})]
 
@@ -284,27 +263,31 @@ async def test_neither_the_configured_api_key_nor_the_prompt_is_logged(
     vllm_transport: Callable[[Handler], None],
     status: int,
 ) -> None:
-    # Configured the way production is: env -> Settings -> VLLMService -> AsyncOpenAI
     monkeypatch.setenv("BIOPARSER_VLLM_API_KEY", API_KEY)
-    caplog.set_level(logging.DEBUG)  # every logger: bioparser, openai and httpx2 included
+    caplog.set_level(logging.DEBUG)
     sent_headers: list[str] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         sent_headers.append(request.headers["authorization"])
         if request.url.path.endswith("/models"):
             return httpx2.Response(200, json={"object": "list", "data": [{"id": "stub-model"}]})
-        body = _completion() if status == 200 else {"error": {"message": "invalid api key"}}
+        if request.url.path.endswith("/tokenize"):
+            return httpx2.Response(200, json={"count": 3, "tokens": [1, 2, 3]})
+        body = _text_completion() if status == 200 else {"error": {"message": "invalid api key"}}
         return httpx2.Response(status, json=body)
 
     vllm_transport(handler)
-    service = VLLMService()  # no preset model: discovery sends the key too
+    service = VLLMService()
     try:
-        await _generate_model(service)
-    except VLLMError:
-        pass  # the 401 case: only the logs matter here
+        tokens = await service.tokenize_chat(PROMPT, system_prompt="sys")
+        try:
+            await service.sample_completions(tokens, n=1, max_tokens=64)
+        except VLLMError:
+            pass
+    finally:
+        await service.aclose()
 
-    # The key really was in play, on discovery and on the completion
-    assert sent_headers == [f"Bearer {API_KEY}"] * 2
+    assert sent_headers == [f"Bearer {API_KEY}"] * 3
     rendered = "\n".join(JsonFormatter().format(record) for record in caplog.records)
     assert "vllm completion finished" in rendered or "vllm request failed" in rendered
     assert API_KEY not in rendered
@@ -317,73 +300,6 @@ def test_the_api_key_is_masked_when_settings_are_printed() -> None:
     assert API_KEY not in repr(settings)
     assert API_KEY not in str(settings)
     assert settings.vllm_api_key.get_secret_value() == API_KEY
-
-
-async def _ask(service: VLLMService, method: str) -> str | _Reply:
-    if method == "generate":
-        return await service.generate(PROMPT, max_tokens=64)
-    return await service.generate_model(PROMPT, _Reply, system_prompt="sys", max_tokens=64)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("method", ["generate", "generate_model"])
-async def test_a_404_clears_the_cached_model_and_rediscovers_it(
-    vllm_transport: Callable[[Handler], None],
-    method: str,
-) -> None:
-    model_discoveries = 0
-    requested_models: list[str] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        nonlocal model_discoveries
-
-        if request.url.path.endswith("/models"):
-            model_discoveries += 1
-            model = "old-model" if model_discoveries == 1 else "new-model"
-            return httpx2.Response(
-                200,
-                json={
-                    "object": "list",
-                    "data": [{"id": model}],
-                },
-            )
-
-        body = json.loads(request.content)
-        requested_models.append(body["model"])
-
-        if body["model"] == "old-model":
-            return httpx2.Response(
-                404,
-                json={
-                    "error": {
-                        "message": "model not found",
-                        "type": "invalid_request_error",
-                        "code": "model_not_found",
-                    }
-                },
-            )
-
-        return httpx2.Response(
-            200,
-            json=_completion() | {"model": "new-model"},
-        )
-
-    vllm_transport(handler)
-    service = VLLMService()
-
-    try:
-        with pytest.raises(VLLMError):
-            await _ask(service, method)
-
-        assert service.model is None
-
-        result = await _ask(service, method)
-    finally:
-        await service.aclose()
-
-    assert result == ('{"observations": []}' if method == "generate" else _Reply())
-    assert model_discoveries == 2
-    assert requested_models == ["old-model", "new-model"]
 
 
 def _model_list(card: dict[str, object]) -> dict[str, object]:
@@ -400,7 +316,7 @@ async def test_a_reported_context_window_is_the_servers_max_model_len(
                 200,
                 json=_model_list({"id": "served-model", "max_model_len": 4096}),
             )
-        return httpx2.Response(200, json=_completion())
+        return httpx2.Response(200, json=_text_completion())
 
     vllm_transport(handler)
     service = VLLMService()
@@ -422,14 +338,14 @@ async def test_a_reported_context_window_is_the_servers_max_model_len(
     ],
     ids=["omitted", "null", "zero", "bool"],
 )
-async def test_a_missing_context_window_does_not_block_chat(
+async def test_a_missing_context_window_does_not_block_completions(
     vllm_transport: Callable[[Handler], None],
     card: dict[str, object],
 ) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith("/models"):
             return httpx2.Response(200, json=_model_list(card))
-        return httpx2.Response(200, json=_completion())
+        return httpx2.Response(200, json=_text_completion())
 
     vllm_transport(handler)
     service = VLLMService()
@@ -437,7 +353,8 @@ async def test_a_missing_context_window_does_not_block_chat(
         assert await service.get_model() == "stub-model"
         with pytest.raises(VLLMError, match="max_model_len"):
             await service.get_max_model_len()
-        assert await service.generate("hello") == '{"observations": []}'
+        samples = await service.sample_completions([1, 2, 3], n=1, max_tokens=16)
+        assert samples == [CompletionSample(text="=Study 2026\tvalue=12.5\n", truncated=False)]
     finally:
         await service.aclose()
 
@@ -470,14 +387,14 @@ async def test_a_404_replaces_the_cached_context_window(
                     }
                 },
             )
-        return httpx2.Response(200, json=_completion() | {"model": "new-model"})
+        return httpx2.Response(200, json=_text_completion() | {"model": "new-model"})
 
     vllm_transport(handler)
     service = VLLMService()
     try:
         assert await service.get_max_model_len() == 4096
         with pytest.raises(VLLMError):
-            await service.generate("hello")
+            await service.sample_completions([1, 2, 3], n=1, max_tokens=16)
         assert service.model is None
         assert await service.get_max_model_len() == 8192
         assert service.model == "new-model"
@@ -491,99 +408,6 @@ def test_the_client_has_no_concurrency_cap() -> None:
     assert "vllm_enable_thinking" not in vllm_config.Settings.model_fields
 
 
-def _chat(
-    bodies: list[dict[str, object]],
-    *,
-    status: int = 200,
-    model: str = "stub-model",
-) -> Handler:
-    """Record each chat body. Discovery answers with [model]."""
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        if request.url.path.endswith("/models"):
-            return httpx2.Response(200, json={"object": "list", "data": [{"id": model}]})
-        body = json.loads(request.content)
-        bodies.append(body)
-        if status != 200:
-            return httpx2.Response(
-                status,
-                json={
-                    "error": {
-                        "message": "model not found",
-                        "type": "invalid_request_error",
-                        "code": "model_not_found",
-                    }
-                },
-            )
-        return httpx2.Response(200, json=_completion() | {"model": model})
-
-    return handler
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
-async def test_a_call_sends_its_own_thinking_flag(
-    monkeypatch: pytest.MonkeyPatch,
-    vllm_transport: Callable[[Handler], None],
-    enabled: bool,
-) -> None:
-    monkeypatch.setenv("BIOPARSER_VLLM_MAX_TOKENS", "1024")
-    bodies: list[dict[str, object]] = []
-    vllm_transport(_chat(bodies))
-    service = VLLMService()
-    try:
-        await service.generate_model(
-            PROMPT, _Reply, system_prompt="sys", max_tokens=64, enable_thinking=enabled
-        )
-        await service.generate("hello", max_tokens=64, enable_thinking=enabled)
-    finally:
-        await service.aclose()
-
-    assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": enabled}
-    assert bodies[1]["chat_template_kwargs"] == {"enable_thinking": enabled}
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("method", ["generate", "generate_model"])
-async def test_an_omitted_token_ceiling_uses_the_client_setting(
-    monkeypatch: pytest.MonkeyPatch,
-    vllm_transport: Callable[[Handler], None],
-    method: str,
-) -> None:
-    monkeypatch.setenv("BIOPARSER_VLLM_MAX_TOKENS", "256")
-    bodies: list[dict[str, object]] = []
-    vllm_transport(_chat(bodies))
-    service = VLLMService()
-    try:
-        if method == "generate":
-            await service.generate("hello")
-        else:
-            await service.generate_model(PROMPT, _Reply, system_prompt="sys")
-    finally:
-        await service.aclose()
-
-    assert bodies[0]["max_tokens"] == 256
-
-
-@pytest.mark.anyio
-async def test_a_caller_may_ask_for_fewer_tokens_than_the_ceiling(
-    monkeypatch: pytest.MonkeyPatch,
-    vllm_transport: Callable[[Handler], None],
-) -> None:
-    monkeypatch.setenv("BIOPARSER_VLLM_MAX_TOKENS", "256")
-    bodies: list[dict[str, object]] = []
-    vllm_transport(_chat(bodies))
-    service = VLLMService()
-    try:
-        await service.generate("hello", max_tokens=64)
-        await service.generate_model(PROMPT, _Reply, system_prompt="sys", max_tokens=32)
-        await service.generate("hello", max_tokens=999)
-    finally:
-        await service.aclose()
-
-    assert [body["max_tokens"] for body in bodies] == [64, 32, 256]
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("max_tokens", [0, -1])
 async def test_a_non_positive_token_count_is_rejected(
@@ -593,101 +417,7 @@ async def test_a_non_positive_token_count_is_rejected(
     service = make_service(lambda _request: httpx2.Response(500, json={"error": "unused"}))
     try:
         with pytest.raises(VLLMError, match="at least 1"):
-            await service.generate("hello", max_tokens=max_tokens)
-    finally:
-        await service.aclose()
-
-
-def _window(max_tokens: int, budget: int) -> VLLMService:
-    service = VLLMService()
-    service.model = "stub-model"
-    service._max_tokens = max_tokens
-    window = max_tokens + budget
-
-    async def cached_window() -> int:
-        return window
-
-    service.get_max_model_len = cached_window  # type: ignore[method-assign]
-    return service
-
-
-@pytest.mark.anyio
-async def test_an_exact_prefix_is_kept_and_one_token_over_is_dropped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def count(_self: VLLMService, prompt: str, **_kwargs: object) -> int:
-        return len(prompt)
-
-    monkeypatch.setattr(VLLMService, "count_chat_tokens", count)
-    service = _window(max_tokens=4, budget=8)
-    try:
-        kept = await service.fit_prefix(["aaaa", "bbbb", "c"], separator="")
-    finally:
-        await service.aclose()
-
-    assert kept == 2
-
-
-@pytest.mark.anyio
-async def test_a_part_past_the_byte_bound_is_measured_and_the_tail_is_not(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen: list[str] = []
-
-    async def count(_self: VLLMService, prompt: str, **_kwargs: object) -> int:
-        seen.append(prompt)
-        return len(prompt)
-
-    monkeypatch.setattr(VLLMService, "count_chat_tokens", count)
-    service = _window(max_tokens=4, budget=6)
-    try:
-        kept = await service.fit_prefix(["x" * 14, "y" * 30], separator="")
-    finally:
-        await service.aclose()
-
-    assert seen == ["", "x" * 14]
-    assert kept == 0
-
-
-@pytest.mark.anyio
-async def test_doubling_then_binary_search_finds_the_longest_prefix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen: list[int] = []
-
-    async def count(_self: VLLMService, prompt: str, **_kwargs: object) -> int:
-        seen.append(len(prompt))
-        return len(prompt) // 4
-
-    monkeypatch.setattr(VLLMService, "count_chat_tokens", count)
-    service = _window(max_tokens=4, budget=8)
-    try:
-        kept = await service.fit_prefix(["a"] * 80, separator="")
-    finally:
-        await service.aclose()
-
-    assert kept == 35
-    assert seen == [0, 16, 32, 64, 48, 40, 36, 34, 35]
-
-
-@pytest.mark.anyio
-async def test_an_empty_part_list_still_checks_the_system_prompt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def count(
-        _self: VLLMService,
-        prompt: str,
-        *,
-        system_prompt: str | None = None,
-        enable_thinking: bool = False,
-    ) -> int:
-        return len(system_prompt or "") + len(prompt)
-
-    monkeypatch.setattr(VLLMService, "count_chat_tokens", count)
-    service = _window(max_tokens=4, budget=6)
-    try:
-        with pytest.raises(VLLMContextLengthError, match="context window"):
-            await service.fit_prefix([], system_prompt="x" * 20)
+            await service.sample_completions([1, 2], n=1, max_tokens=max_tokens)
     finally:
         await service.aclose()
 
@@ -718,9 +448,9 @@ async def test_a_tokenize_404_clears_the_cached_model_and_rediscovers_it(
     service = VLLMService()
     try:
         with pytest.raises(VLLMError, match="404"):
-            await service.fit_prefix(["hello"])
+            await service.tokenize_chat("hello")
         assert service.model is None
-        assert await service.fit_prefix(["hello"]) == 1
+        assert await service.tokenize_chat("hello") == [1, 2, 3]
     finally:
         await service.aclose()
 
@@ -772,48 +502,13 @@ async def test_a_listed_model_replaces_a_stale_cached_id(
     service = VLLMService()
     service.model = "old-model"
     try:
-        assert await service.fit_prefix(["hello"]) == 1
+        assert await service.get_max_model_len() == 4096
+        assert await service.tokenize_chat("hello") == [1, 2, 3]
     finally:
         await service.aclose()
 
     assert service.model == "new-model"
     assert requested == ["new-model"]
-
-
-@pytest.mark.anyio
-async def test_tokenize_sends_the_chat_the_completion_would_send(
-    vllm_log: pytest.LogCaptureFixture,
-    make_service: Callable[[Handler], VLLMService],
-) -> None:
-    seen: list[httpx2.Request] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        seen.append(request)
-        if request.url.path.endswith("/models"):
-            return httpx2.Response(
-                200,
-                json=_model_list({"id": "stub-model", "max_model_len": 4096}),
-            )
-        return httpx2.Response(200, json={"count": 3, "max_model_len": 4096, "tokens": [1, 2, 3]})
-
-    service = make_service(handler)
-    service._max_tokens = 4093
-    try:
-        kept = await service.fit_prefix(["hello"], system_prompt="sys")
-    finally:
-        await service.aclose()
-
-    assert kept == 1
-    assert [request.url.path for request in seen] == ["/v1/models", "/tokenize", "/tokenize"]
-    body = json.loads(seen[2].content)
-    assert body["model"] == "stub-model"
-    assert body["messages"] == [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "hello"},
-    ]
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}
-    assert json.loads(seen[1].content)["messages"][1]["content"] == ""
-    assert "hello" not in json.dumps([record.getMessage() for record in vllm_log.records])
 
 
 @pytest.mark.anyio
@@ -832,7 +527,7 @@ async def test_a_context_length_rejection_is_its_own_error(
     )
     try:
         with pytest.raises(VLLMContextLengthError, match="context window") as raised:
-            await service.generate("hello")
+            await service.sample_completions([1, 2, 3], n=1, max_tokens=64)
     finally:
         await service.aclose()
 
@@ -856,15 +551,61 @@ async def test_tokenize_chat_and_tokenize_text_return_token_ids(
     service = make_service(handler)
     try:
         chat_ids = await service.tokenize_chat("hello", system_prompt="sys")
+        no_sys_ids = await service.tokenize_chat("hi", enable_thinking=True, timeout=5.0)
         ref_ids = await service.tokenize_text("ref")
     finally:
         await service.aclose()
 
     assert chat_ids == [10, 20, 30]
+    assert no_sys_ids == [10, 20, 30]
     assert ref_ids == [99]
-    assert seen[0]["add_generation_prompt"] is True
-    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
-    assert seen[1] == {"model": "stub-model", "prompt": "ref", "add_special_tokens": False}
+    assert seen[0] == {
+        "model": "stub-model",
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "hello"},
+        ],
+        "add_generation_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    assert seen[1] == {
+        "model": "stub-model",
+        "messages": [{"role": "user", "content": "hi"}],
+        "add_generation_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": True},
+    }
+    assert seen[2] == {"model": "stub-model", "prompt": "ref", "add_special_tokens": False}
+
+
+@pytest.mark.anyio
+async def test_sample_completions_omits_seed_when_none(
+    make_service: Callable[[Handler], VLLMService],
+) -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_bodies.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "cmpl-noseed",
+                "object": "text_completion",
+                "created": 0,
+                "model": "stub-model",
+                "choices": [{"index": 0, "text": "sampled", "finish_reason": "stop"}],
+            },
+        )
+
+    service = make_service(handler)
+    try:
+        samples = await service.sample_completions(
+            [1, 2], n=1, temperature=0.7, max_tokens=16, seed=None
+        )
+    finally:
+        await service.aclose()
+
+    assert samples[0].text == "sampled"
+    assert "seed" not in seen_bodies[0]
 
 
 @pytest.mark.anyio

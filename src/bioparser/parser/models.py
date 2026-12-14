@@ -186,54 +186,6 @@ class TextLine(BaseModel):
         return cast(dict[str, Any], handler(fields))
 
 
-def boxes_for_range(lines: list[TextLine], start: int, end: int) -> list[BoundingBox]:
-    """One rectangle per line the half-open range touches, from the glyph edges inside it."""
-    if end <= start:
-        return []
-    boxes: list[BoundingBox] = []
-    for line in lines:
-        lo = max(start, line.start)
-        hi = min(end, line.end)
-        if lo >= hi:
-            continue
-        offset = lo - line.start
-        count = hi - lo
-        tops: list[float] = []
-        bottoms: list[float] = []
-        lefts: list[float] = []
-        rights: list[float] = []
-        for index, (left, right) in enumerate(
-            zip(
-                line.x0[offset : offset + count],
-                line.x1[offset : offset + count],
-                strict=True,
-            )
-        ):
-            if left is None or right is None:
-                continue
-            top, bottom = line.y0, line.y1
-            if line.glyph_y0 is not None and line.glyph_y1 is not None:
-                glyph_top = line.glyph_y0[offset + index]
-                glyph_bottom = line.glyph_y1[offset + index]
-                if glyph_top is not None and glyph_bottom is not None:
-                    top, bottom = glyph_top, glyph_bottom
-            lefts.append(left)
-            rights.append(right)
-            tops.append(top)
-            bottoms.append(bottom)
-        if not lefts:
-            continue
-        boxes.append(
-            BoundingBox(
-                x0=min(lefts),
-                y0=min(tops),
-                x1=max(rights),
-                y1=max(bottoms),
-            )
-        )
-    return boxes
-
-
 class TextContent(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 

@@ -129,6 +129,7 @@ _OPEN_SP = re.compile(r"spp?\.?", re.IGNORECASE)
 _DESIGNATION = re.compile(r"(?:\d+[A-Za-z]?|[A-Z]|[a-z]\d+)\.?")
 _SP_NUMBER = re.compile(r"spp?\d+[A-Za-z]?", re.IGNORECASE)
 _NUMBER_TOKEN = re.compile(r"\d+(?:[.,]\d+)*")
+SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
 
 
 @dataclass(frozen=True, slots=True)

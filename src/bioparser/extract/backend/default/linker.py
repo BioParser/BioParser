@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from bioparser.extract.backend.default.table_grid import (
+    SCRIPT_DIGITS,
     LinkedItem,
     TableGrid,
     build_table_grids,
@@ -33,7 +34,6 @@ _KEEP_FROM = re.compile(r"^\s*(?:appendix|table\s+[a-z]?\d|supplementary\s+table
 _HEADING_NUM = re.compile(r"^\s*(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.):]?\s+")
 _N_CELL = re.compile(r"^(?:n\s*[=:]\s*)?(\d+)$", re.IGNORECASE)
 _N_HEADER = re.compile(r"^(?:n|no\.?|sample\s+size|individuals?(?:\s*\(n\))?)$", re.IGNORECASE)
-_SCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉", "01234567890123456789")
 
 # (block_id, raw_text, base_offset, row_or_none, col_or_none)
 TextSource = tuple[str, str, int, int | None, int | None]
@@ -78,7 +78,7 @@ class ArtifactIndex:
 
 
 def _words(text: str) -> frozenset[str]:
-    return frozenset(_WORD.findall(text.translate(_SCRIPT_DIGITS).casefold()))
+    return frozenset(_WORD.findall(text.translate(SCRIPT_DIGITS).casefold()))
 
 
 def _is_back_matter_heading(text: str) -> bool:
@@ -215,7 +215,7 @@ def _taxon_key_word(record: Mapping[str, str]) -> str:
 
 
 def _trait_words(record: Mapping[str, str]) -> set[str]:
-    raw = record.get("verbatimTraitName", "").translate(_SCRIPT_DIGITS).casefold()
+    raw = record.get("verbatimTraitName", "").translate(SCRIPT_DIGITS).casefold()
     tokens = set(_WORD.findall(raw))
     multi = {t for t in tokens if len(t) >= 2}
     return multi or tokens

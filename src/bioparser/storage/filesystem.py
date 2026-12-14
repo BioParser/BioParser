@@ -33,8 +33,8 @@ from bioparser.storage.models import (
 )
 
 LOGGER = logging.getLogger(__name__)
-# Windows NTFS raises transient PermissionError when os.replace() and open() race on
-# the same metadata file, or when open() races with unlink() on a superseded data blob.
+# Windows NTFS can raise transient PermissionError when open() races with
+# concurrent metadata publishing or delete() on an artifact blob.
 _RETRY_ON_PERMISSION_ERROR = os.name == "nt"
 
 
@@ -59,11 +59,11 @@ class FileSystemArtifactStorage:
 
     Payloads are written as immutable blobs first, then the metadata JSON file is
     atomically published with exclusive ``os.link`` as the single commit point.
-    ``store()`` raises ``ArtifactAlreadyExistsError`` if the artifact already exists.
+    ``store()`` raises ``ArtifactAlreadyExistsError`` if the artifact already exists;
+    artifacts are immutable until removed via ``delete()``.
     All operations validate that generated paths remain strictly within the storage root.
     """
 
-    _MAX_REPLACE_RETRIES = 10
     _WINDOWS_IO_RETRIES = 20
     _WINDOWS_IO_RETRY_DELAY_S = 0.01
 
@@ -104,7 +104,7 @@ class FileSystemArtifactStorage:
         return content_path
 
     def _read_metadata_text(self, metadata_path: Path) -> str:
-        # On Windows, opening metadata_path while a concurrent os.replace() commits can
+        # On Windows, opening metadata_path while a concurrent link/unlink settles can
         # briefly raise PermissionError; retry briefly before failing.
         for attempt in range(self._WINDOWS_IO_RETRIES):
             try:
@@ -151,8 +151,8 @@ class FileSystemArtifactStorage:
         except FileNotFoundError as exc:
             raise ArtifactNotFoundError(f"Artifact content not found: {artifact_path}") from exc
         except PermissionError as exc:
-            # On Windows, opening a superseded blob marked delete-pending by a concurrent
-            # replace() or delete() raises PermissionError instead of FileNotFoundError.
+            # On Windows, opening a blob marked delete-pending by a concurrent delete()
+            # raises PermissionError instead of FileNotFoundError.
             if _RETRY_ON_PERMISSION_ERROR:
                 current_blob_id: str | None = None
                 superseded = False
@@ -274,26 +274,9 @@ class FileSystemArtifactStorage:
         return aid
 
     def _read_current_artifact(self, artifact_path: str) -> tuple[FileBlobMetadata, bytes]:
-        # Retry if metadata changes between reading the blob id and opening the blob file.
         record = self._read_file_blob_metadata(artifact_path)
-        for _ in range(self._MAX_REPLACE_RETRIES):
-            try:
-                content = self._read_content(artifact_path, record)
-                return record, content
-            except ArtifactNotFoundError:
-                refreshed = self._read_file_blob_metadata(artifact_path)
-                if refreshed.blob_id == record.blob_id:
-                    raise
-                record = refreshed
-        try:
-            return record, self._read_content(artifact_path, record)
-        except ArtifactNotFoundError as exc:
-            refreshed = self._read_file_blob_metadata(artifact_path)
-            if refreshed.blob_id != record.blob_id:
-                raise StorageError(
-                    f"Artifact {artifact_path} changed concurrently during read"
-                ) from exc
-            raise
+        content = self._read_content(artifact_path, record)
+        return record, content
 
     def _retrieve(self, artifact_path: str) -> bytes:
         _, content = self._read_current_artifact(artifact_path)
@@ -301,19 +284,8 @@ class FileSystemArtifactStorage:
 
     def _retrieve_metadata(self, artifact_path: str) -> ArtifactMetadata:
         record = self._read_file_blob_metadata(artifact_path)
-        for _ in range(self._MAX_REPLACE_RETRIES):
-            blob_path = self._get_blob_data_path(artifact_path, record.blob_id)
-            if blob_path.is_file():
-                return record.to_artifact_metadata()
-            refreshed = self._read_file_blob_metadata(artifact_path)
-            if refreshed.blob_id == record.blob_id:
-                raise ArtifactNotFoundError(f"Artifact content not found: {artifact_path}")
-            record = refreshed
         blob_path = self._get_blob_data_path(artifact_path, record.blob_id)
         if not blob_path.is_file():
-            refreshed = self._read_file_blob_metadata(artifact_path)
-            if refreshed.blob_id != record.blob_id:
-                raise StorageError(f"Artifact {artifact_path} changed concurrently during read")
             raise ArtifactNotFoundError(f"Artifact content not found: {artifact_path}")
         return record.to_artifact_metadata()
 
@@ -364,31 +336,23 @@ class FileSystemArtifactStorage:
 
     def _resolve_blob_path(self, artifact_path: str) -> tuple[Path, os.stat_result]:
         record = self._read_file_blob_metadata(artifact_path)
-        for _ in range(self._MAX_REPLACE_RETRIES + 1):
-            blob_path = self._get_blob_data_path(artifact_path, record.blob_id)
-            try:
-                st = blob_path.stat()
-            except FileNotFoundError as exc:
-                refreshed = self._read_file_blob_metadata(artifact_path)
-                if refreshed.blob_id == record.blob_id:
-                    raise ArtifactNotFoundError(
-                        f"Artifact content not found: {artifact_path}"
-                    ) from exc
-                record = refreshed
-                continue
-            except OSError as exc:
-                raise StorageError(
-                    f"Failed to stat artifact {artifact_path}: {type(exc).__name__}"
-                ) from exc
-            if not stat.S_ISREG(st.st_mode):
-                raise ArtifactNotFoundError(f"Artifact content is not a file: {artifact_path}")
-            if record.size_bytes is not None and st.st_size != record.size_bytes:
-                raise StoragePayloadError(
-                    f"Artifact {artifact_path} content size ({st.st_size}) does not match "
-                    f"metadata size_bytes ({record.size_bytes})"
-                )
-            return blob_path, st
-        raise StorageError(f"Artifact {artifact_path} changed concurrently during read")
+        blob_path = self._get_blob_data_path(artifact_path, record.blob_id)
+        try:
+            st = blob_path.stat()
+        except FileNotFoundError as exc:
+            raise ArtifactNotFoundError(f"Artifact content not found: {artifact_path}") from exc
+        except OSError as exc:
+            raise StorageError(
+                f"Failed to stat artifact {artifact_path}: {type(exc).__name__}"
+            ) from exc
+        if not stat.S_ISREG(st.st_mode):
+            raise ArtifactNotFoundError(f"Artifact content is not a file: {artifact_path}")
+        if record.size_bytes is not None and st.st_size != record.size_bytes:
+            raise StoragePayloadError(
+                f"Artifact {artifact_path} content size ({st.st_size}) does not match "
+                f"metadata size_bytes ({record.size_bytes})"
+            )
+        return blob_path, st
 
     def _exists(self, artifact_path: str) -> bool:
         self._validate_artifact_path(artifact_path)

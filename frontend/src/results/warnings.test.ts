@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flagsRow, informationalLabel, namedFields, parseWarnings, warningText } from "./warnings";
+import { flagsRow, namedFields, parseWarnings, warningText } from "./warnings";
 
 describe("parseWarnings", () => {
   it("reads no codes from an empty string", () => {
@@ -102,14 +102,11 @@ describe("warningText", () => {
 describe("flagsRow", () => {
   it("does not flag a row for an unverified name or trait", () => {
     expect(flagsRow("not_verified:scientificName")).toBe(false);
-    expect(informationalLabel("not_verified:scientificName")).toBe("Name not verified");
     expect(flagsRow("not_verified:traitName")).toBe(false);
-    expect(informationalLabel("not_verified:traitName")).toBe("Trait not verified");
   });
 
   it("does not flag a row for a hand-edited column", () => {
     expect(flagsRow("hand_edited:verbatimTraitValue")).toBe(false);
-    expect(informationalLabel("hand_edited:verbatimTraitValue")).toBeNull();
     expect(warningText("hand_edited:verbatimTraitValue")).toContain("edited by hand");
   });
 
@@ -125,6 +122,5 @@ describe("flagsRow", () => {
     "toString", // not an own property of the table
   ])("flags a row for %j", (code) => {
     expect(flagsRow(code)).toBe(true);
-    expect(informationalLabel(code)).toBeNull();
   });
 });

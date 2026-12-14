@@ -65,7 +65,6 @@ from bioparser.services.vllm import CompletionSample, VLLMService
 from bioparser.services.vllm.vllm import (
     VLLMError,
     VLLMRequestRejectedError,
-    VLLMTruncatedError,
 )
 from bioparser.worker.extract.before_claim import vllm_before_claim
 from bioparser.worker.extract.config import DEFAULT_EXTRACT_MAX_RETRIES
@@ -345,23 +344,6 @@ def test_schema_failure_is_permanent() -> None:
     assert jobs.state.status == "failed"
     assert jobs.state.error_code == "extraction_failed"
     assert jobs.state.parse_result_ref == PARSE_REF
-
-
-def test_truncated_output_is_permanent() -> None:
-    jobs = StubJobs(_parsed())
-    handler = ExtractJobHandler(
-        database_url="postgresql://unused",
-        storage=_storage(),
-        extractor_factory=_registered(_FailingVLLM(VLLMTruncatedError("cut off"))),
-        max_claims=DEFAULT_EXTRACT_MAX_RETRIES + 1,
-    )
-    asyncio.run(handler.handle(_message()))
-    asyncio.run(handler.aclose())
-
-    assert jobs.state is not None
-    assert jobs.state.status == "failed"
-    assert jobs.state.error_code == "extraction_failed"
-    assert jobs.state.claims("extracting") == 1
 
 
 def test_a_rejected_request_is_permanent() -> None:

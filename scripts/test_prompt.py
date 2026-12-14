@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import sys
 
+from httpx2 import ConnectError, TimeoutException
 from openai import APIConnectionError, APITimeoutError
 
 from bioparser.services.vllm import VLLMService
@@ -27,17 +28,34 @@ async def run_prompt(
     enable_thinking: bool = False,
     timeout: float | None = None,
 ) -> str:
+    effective_max = get_settings().vllm_max_tokens
+    if max_tokens is not None:
+        if max_tokens < 1:
+            raise ValueError("max_tokens must be at least 1")
+        effective_max = min(max_tokens, effective_max)
     service = VLLMService()
     try:
         await service.get_model()
-        return await service.generate(
+        tokens = await service.tokenize_chat(
             prompt,
             system_prompt=system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
             enable_thinking=enable_thinking,
             timeout=timeout,
         )
+        samples = await service.sample_completions(
+            tokens,
+            n=1,
+            temperature=temperature,
+            max_tokens=effective_max,
+            seed=None if temperature > 0 else 0,
+            timeout=timeout,
+        )
+        if samples[0].truncated:
+            print(
+                f"Warning: completion truncated at {effective_max} tokens.",
+                file=sys.stderr,
+            )
+        return samples[0].text
     finally:
         await service.aclose()
 
@@ -71,7 +89,10 @@ def main() -> None:
             )
         )
     except VLLMError as exc:
-        if not isinstance(exc.__cause__, (APIConnectionError, APITimeoutError)):
+        if not isinstance(
+            exc.__cause__,
+            (APIConnectionError, APITimeoutError, ConnectError, TimeoutException),
+        ):
             raise
         print(vllm_unreachable_message(get_settings().vllm_base_url), file=sys.stderr)
         raise SystemExit(1) from None

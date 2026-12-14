@@ -9,8 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
-from bioparser.parser.models import boxes_for_range
+from stubs import boxes_for_range
 
 _RUNTIME = (
     Path(__file__).resolve().parents[3]

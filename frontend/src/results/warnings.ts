@@ -71,40 +71,26 @@ const KINDS: Record<string, { fields: readonly EtsColumn[]; text: (label: string
   },
 };
 
-// Codes that are listed under a row but do not flag it, each with the short text the Flag
-// column shows when a row has no other warning. The adapter writes not_verified on every
-// stored name until a taxonomy lookup exists, so as a flag it would mark almost every row.
-// Every other code flags a row, including a code this table does not know yet. Severity
-// levels for the whole catalogue are #290.
-const INFORMATIONAL: Record<string, string> = {
-  "not_verified:scientificName": "Name not verified",
-  "not_verified:taxonRank": "Rank not verified",
-  "not_verified:traitName": "Trait not verified",
-};
+// Codes that are listed under a row but do not flag it. The adapter writes not_verified
+// on every stored name until a taxonomy lookup exists, so as a flag it would mark almost
+// every row. Every other code flags a row, including a code this table does not know yet.
+// Severity levels for the whole catalogue are #290.
+const INFORMATIONAL: ReadonlySet<string> = new Set([
+  "not_verified:scientificName",
+  "not_verified:taxonRank",
+  "not_verified:traitName",
+]);
 
 export function isHandEdited(code: string): boolean {
   return code.startsWith("hand_edited:");
 }
 
-export function isInvalidHandEdit(code: string): boolean {
+function isInvalidHandEdit(code: string): boolean {
   return code.startsWith("invalid_hand_edit:");
 }
 
-export function invalidHandEditCode(storageColumn: string): string {
-  return `invalid_hand_edit:${storageColumn}`;
-}
-
-export function invalidHandEditStorageColumn(code: string): string {
+function invalidHandEditStorageColumn(code: string): string {
   return code.slice("invalid_hand_edit:".length);
-}
-
-/** Warnings and JSON use the same keys as ``EtsColumn`` (e.g. ``class``). */
-export function warningStorageKey(column: EtsColumn): string {
-  return column;
-}
-
-export function etsColumnFromWarningStorage(storage: string): EtsColumn {
-  return storage as EtsColumn;
 }
 
 /** Storage column named by a persisted-edit warning, or null. */
@@ -123,9 +109,7 @@ export function handEditedCode(column: string): string {
 }
 
 export function invalidHandEditNamesColumn(code: string, column: EtsColumn): boolean {
-  return (
-    isInvalidHandEdit(code) && invalidHandEditStorageColumn(code) === warningStorageKey(column)
-  );
+  return isInvalidHandEdit(code) && invalidHandEditStorageColumn(code) === column;
 }
 
 // Whether this code makes its row flagged.
@@ -133,12 +117,7 @@ export function flagsRow(code: string): boolean {
   if (isHandEdited(code)) {
     return false;
   }
-  return !Object.hasOwn(INFORMATIONAL, code);
-}
-
-// The short text for an informational code, or null for a code that flags its row.
-export function informationalLabel(code: string): string | null {
-  return Object.hasOwn(INFORMATIONAL, code) ? INFORMATIONAL[code] : null;
+  return !INFORMATIONAL.has(code);
 }
 
 // Codes with a line of their own: a code that names several columns, or a field the adapter
@@ -175,7 +154,7 @@ export function namedFields(code: string): string[] {
 export function warningText(code: string): string | null {
   if (isInvalidHandEdit(code)) {
     const storage = invalidHandEditStorageColumn(code);
-    const etsColumn = etsColumnFromWarningStorage(storage);
+    const etsColumn = storage as EtsColumn;
     const label =
       etsColumn in FIELD_LABELS ? FIELD_LABELS[etsColumn] : storage.replaceAll(/([A-Z])/g, " $1");
     return (
@@ -185,7 +164,7 @@ export function warningText(code: string): string | null {
   }
   if (isHandEdited(code)) {
     const storage = code.slice("hand_edited:".length);
-    const etsColumn = etsColumnFromWarningStorage(storage);
+    const etsColumn = storage as EtsColumn;
     const label =
       etsColumn in FIELD_LABELS ? FIELD_LABELS[etsColumn] : storage.replaceAll(/([A-Z])/g, " $1");
     return `The ${label.toLowerCase()} was edited by hand.`;

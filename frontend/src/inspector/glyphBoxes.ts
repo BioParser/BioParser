@@ -8,7 +8,7 @@ type BoundingBox = Schemas["BoundingBox"];
 // edges inside the range. A sideways line uses each character's own vertical band. A line
 // whose characters in the range have no ink (a space, a dropped hyphen, MinerU's ^{ and }
 // markers) gives no box. Indexes are code points into the block text, like the evidence
-// ranges. This is boxes_for_range in src/bioparser/parser/models.py.
+// ranges. This matches the boxes_for_range helper in tests/stubs.py.
 export function boxesForRange(
   lines: readonly TextLine[],
   start: number,

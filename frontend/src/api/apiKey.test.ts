@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { changeKeyInAnotherTab } from "./anotherTab";
+import { changeKeyInAnotherTab } from "../test/anotherTab";
 import { clearApiKey, getApiKey, getRemovedReason, setApiKey, subscribeToApiKey } from "./apiKey";
 
 const STORAGE_KEY = "bioparser.apiKey";
