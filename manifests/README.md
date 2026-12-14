@@ -1,5 +1,7 @@
 # OKD/Kubernetes manifests
 
+Note: The manifests were tested on a cluster with 100Gi of storage, 18 vCPUs and 70Gi of memory.
+
 This folder includes the OKD/Kubernetes manifests (configs) for running BioParser on an OKD cluster. Docker compose can, and should be used instead, when running BioParser locally. See the project's main [README](../README.md) for more information about running BioParser using Docker Compose.
 
 ## Apply and diff
@@ -42,7 +44,7 @@ No manifest sets a namespace in its YAML: pass `-n <project>` to [okd-apply.sh](
 
 The ConfigMap holds no secret. `BIOPARSER_REDIS_URL` and `BIOPARSER_DATABASE_URL` hold no password: each container reads its passwords from files. `tests/test_manifest_secrets.py` checks this file.
 
-Because the OKD `vllm-server` manifest runs vLLM on CPU (`--max-num-seqs 1`), the committed ConfigMap sets `BIOPARSER_EXTRACT_SAMPLES: "0"` so the default extraction path uses its single-pass greedy fast path. If you point `BIOPARSER_VLLM_BASE_URL` at a GPU vLLM server (`--max-num-seqs 8`, `--max-model-len 32768`), set `BIOPARSER_EXTRACT_SAMPLES: "8"` and `BIOPARSER_EXTRACT_MIN_VOTES: "5"` for full consensus voting.
+Because the OKD `vllm-server` manifest runs vLLM on CPU (`--max-num-seqs 1`), the committed ConfigMap sets `BIOPARSER_EXTRACT_SAMPLES: "0"` and `BIOPARSER_EXTRACT_MAX_CONCURRENCY: "1"` so the default extraction path uses its single-pass greedy fast path. If you point `BIOPARSER_VLLM_BASE_URL` at a GPU vLLM server (`--max-num-seqs 8`, `--max-model-len 32768`), set `BIOPARSER_EXTRACT_SAMPLES: "8"`, `BIOPARSER_EXTRACT_MIN_VOTES: "5"`, and `BIOPARSER_EXTRACT_MAX_CONCURRENCY: "4"` for full consensus voting.
 
 ### Secrets (Secret)
 
@@ -174,7 +176,7 @@ The API and the workers must connect as `bioparser_app`. The row `bioparser` mus
 oc exec deployment/postgres -- psql -U bioparser -d bioparser -c "select usename, count(*) from pg_stat_activity where backend_type = 'client backend' group by usename"
 ```
 
-The workers and the API must use the Redis password. `/ready` opens only a TCP connection to Redis. This TCP connection does not prove that the clients use the password. A client without the correct password cannot keep a connection: its first command fails, and `redis-py` closes the connection. The workers keep their connections open. The IP of each worker pod must be in the first list:
+The workers and the API must use the Redis password. `/ready` checks the API's Redis connection with an authenticated `PING`, which does not verify the workers. A client without the correct password cannot keep a connection: its first command fails, and `redis-py` closes the connection. The workers keep their connections open. The IP of each worker pod must be in the first list:
 
 ```sh
 oc exec deployment/redis -- sh -c 'REDISCLI_AUTH="$(cat /etc/bioparser/secrets/redis_password)" redis-cli client list' | grep -o ' addr=[0-9.]*' | sort -u

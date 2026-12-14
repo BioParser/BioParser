@@ -1,13 +1,13 @@
 # Further development
 
-This document summarizes the key next steps and longer-term ideas for BioParser based on the repository state at handover (2026-12-13). Sections 1 to 4 cover concrete gaps and open GitHub issues relative to what is currently implemented, while Section 5 collects optional, longer-term explorations suggested by the team.
+This document summarizes the key next steps and longer-term ideas for BioParser based on the repository state at handover (2026-12-14). Sections 1 to 4 cover concrete gaps and open GitHub issues relative to what is currently implemented, while Section 5 collects optional, longer-term explorations suggested by the team.
 
 ## Current state
 
-- **Parsing & extraction:** MinerU 4.2.3 (with Advent 3B2 symbol-font repair, table-cell bounding boxes, character edges, script digits kept in tables, and joining of paragraphs split across tables/captions) paired with the `default` extraction pipeline, which calls the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` language model (trained in the [fine-tuning repository](https://github.com/BioParser/fine-tuning)) served via vLLM to extract 20 core ETS columns plus article-derived `traitName` and article-level `bibliographicCitation`, deterministically grounding results back to text spans and table cells.
+- **Parsing & extraction:** MinerU 4.2.3 (with Advent 3B2 symbol-font repair, table-cell bounding boxes, character edges, script digits kept in tables, and joining of paragraphs split across tables/captions) paired with the `default` extraction pipeline, which calls the fine-tuned `bioparser/bioparser-qwen3.5-4b-b4v6` language model (trained in the [fine-tuning repository](https://github.com/BioParser/fine-tuning)) served via vLLM to extract 20 core ETS columns plus article-derived `traitName`, normalized `traitUnit` (#551), and article-level `bibliographicCitation`, deterministically grounding results back to text spans and table cells.
 - **Backend & storage:** FastAPI, PostgreSQL with Alembic migrations and the least-privilege `bioparser_app` database role, Redis/Dramatiq queues, separate `parser-worker` and `extractor-worker` processes, filesystem-backed artifact storage, job cancellation, soft delete, stage durations, and Postgres-persisted per-job curator ETS edits (`job_ets_edits`, `PATCH /api/jobs/{id}/ets/edits`).
 - **Web UI:** React + TypeScript application with batch PDF upload, job reuse for already-uploaded PDFs, live status tracking, and a job page built around a job bar, a results table with table edit mode (CSV/JSON export), and an inspector (PDF page, parse, and field-level evidence highlights).
-- **Infrastructure & CI:** Docker Compose stacks (GPU support, Traefik HTTPS/Basic Auth/rate limiting with optional ACME/Let's Encrypt TLS overlays, Alloy/Loki/Grafana centralized logging with overview, jobs, and Traefik dashboards plus container status logging), course/development OKD manifests (`manifests/`), locked MinerU image dependencies, and a full CI/CD pipeline.
+- **Infrastructure & CI:** Docker Compose stacks (GPU support, Traefik HTTPS/Basic Auth/rate limiting with optional ACME/Let's Encrypt TLS overlays, Alloy/Loki/Grafana centralized logging with overview, jobs, and Traefik dashboards plus container status logging), course/development OKD manifests (`manifests/`, with Traefik, ingress/egress NetworkPolicies, and Alloy/Loki/Grafana plus Kubernetes `container-status`), locked MinerU image dependencies, and a full CI/CD pipeline.
 
 ---
 
@@ -15,13 +15,13 @@ This document summarizes the key next steps and longer-term ideas for BioParser 
 
 The current OKD cluster configuration (`manifests/`) is intended strictly for course and development use (running CPU-only vLLM and MinerU's `basic` tier), not post-course production. The client's top priority for further development is running BioParser reliably on a permanent server.
 
-- **Migration to a permanent GPU-backed production platform:** Move from the course-time OKD setup to a permanent (preferably GPU-backed) server leveraging the existing Docker Compose configurations (`docker-compose.gpu.yml`, `docker-compose.traefik.yml`, the ACME/TLS overlays, and `docker-compose.logging.yml`). GPU hosting enables MinerU's `standard` VLM tier and full 8-sample consensus extraction (`BIOPARSER_EXTRACT_SAMPLES=8`), and requires tuning VRAM sharing (`VLLM_GPU_FRACTION`, `MINERU_VIRTUAL_VRAM_SIZE`).
+- **Migration to a permanent GPU-backed production platform:** Move from the course-time OKD setup to a permanent (preferably GPU-backed) server leveraging the existing Docker Compose configurations (`docker-compose.gpu.yml`, `docker-compose.traefik.yml`, the ACME/TLS overlays, and `docker-compose.logging.yml`). GPU hosting enables MinerU's `standard` VLM tier and full 8-sample consensus extraction (`BIOPARSER_EXTRACT_SAMPLES=8`, `BIOPARSER_EXTRACT_MAX_CONCURRENCY=4`), and requires tuning VRAM sharing (`VLLM_GPU_FRACTION`, `MINERU_VIRTUAL_VRAM_SIZE`).
 - **Model optimization and resource efficiency:** Both MinerU and the language model are computationally heavy. Evaluate quantization (e.g., FP8/AWQ), lighter models, or optimizing the number of consensus passes to reduce latency and memory footprint.
 - **Production security, alerting, and user access:**
   - Replace the single shared `X-API-Key` (`src/bioparser/api/auth.py`, `frontend/src/pages/ApiKeyPage.tsx`) with a model where an admin API key can create and manage per-user API keys (e.g., one key per researcher).
   - Add Grafana service-down alert rules with email notifications (#160) on the production server.
 - **Queue and dependency resilience under load:**
-  - Account for vLLM load/busy state before claiming extraction jobs (`src/bioparser/worker/extract/before_claim.py` currently checks only `/health`, #269) and separate queue-wait budgets from generation budgets (#268).
+  - Account for vLLM load/busy state before claiming extraction jobs (`src/bioparser/worker/extract/before_claim.py` currently checks only vLLM reachability via `GET /v1/models`, #269) and separate queue-wait budgets from generation budgets (#268).
   - Enforce exclusive job claims across concurrent workers (#229) and re-queue orphaned jobs left mid-stage (#205).
 - **Artifact retention and object storage:** `ArtifactStorage` (`src/bioparser/storage/protocol.py`) currently supports only local filesystem storage (`FileSystemArtifactStorage`) with no automated retention or cleanup policy (`docs/architecture.md`). Production requires lifecycle rules and, if needed, an S3/MinIO backend.
 
@@ -58,7 +58,7 @@ Validation of in-text and table-cell evidence citations (`src/bioparser/extract/
 
 - **End-to-end pipeline testing (#34):** CI already runs unit tests, Redis/Postgres integration tests, Playwright UI tests against fixture data, and a conditional Compose stack test (`tests/test_compose_stack.py`, without MinerU or vLLM). What remains is a deterministic full-pipeline E2E test (PDF upload -> `parser-worker` -> `extractor-worker` -> ETS output with stubbed model services) and, optionally, a separate GPU-hosted smoke test against real MinerU and vLLM models.
 - **Dependency, build, and static asset hygiene:** MinerU container Python dependencies are locked via `uv.lock` (#495), while Dependabot rules and manual CI/Compose image pins still need auditing (#447), `/docs` and `/redoc` still load unpinned third-party CDN scripts (#304), and Vite native-config warnings and the duplicate frontend mock API remain to be resolved (#523).
-- **Schema versioning and documentation upkeep:** Include `content_schema_version` in artifact paths (#382) and clean up/synchronize documentation (#483, including avoiding hard-coded moving version numbers across multiple docs).
+- **Schema versioning:** Include `content_schema_version` in artifact paths (#382).
 
 ---
 

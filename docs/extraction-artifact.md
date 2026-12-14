@@ -150,7 +150,7 @@ The difference between the last two is what is kept beside the reading. Take two
 
 `sex` is the third question. A citation is the printed word. A correction keeps that word beside a reading, such as `male` for `males`. The row tries the reading first, then the printed word.
 
-Three fields are the exception to question 2: `scientificName`, `traitValue`, and `traitUnit`. Each is an **interpreted** value that sits beside a verbatim column, and it is omitted when the printed token is already the value. The verbatim column holds what was printed, and the paired field holds the standardized reading, such as `Mus musculus` for a printed `M. musculus`. The interpretation may be stored when the printed citation is absent. A consumer checks that citation when it needs the printed token.
+Four fields are the exception to question 2: `traitName`, `scientificName`, `traitValue`, and `traitUnit`. Each is an **interpreted** value that sits beside a verbatim column, and it is omitted when the printed token is already the value. The verbatim column holds what was printed, and the paired field holds the resolved or standardized reading, such as `Mus musculus` for a printed `M. musculus` or `forearm length` for a defined `FA`. The interpretation may be stored when the printed citation is absent. A consumer checks that citation when it needs the printed token.
 
 In the table below, the ETS term is the column the adapter fills from the field. A `-` means the field is not an ETS column. The Notes column explains a shape when it is not obvious.
 
@@ -171,7 +171,7 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `order` | printed + correction | | `order` | |
 | `family` | printed + correction | | `family` | |
 | `genus` | printed + correction | | `genus` | |
-| `sex` | printed + correction | | `sex` | Token list (`male`, `female`, `subadult`, `unknown`, `hermaphrodite`). A citation is the printed word. A correction keeps that word beside a reading. The row tries the reading first, then the printed word. If neither is in the list, the printed word stays. |
+| `sex` | printed + correction | | `sex` | Token list (`male`, `female`, `subadult`, `unknown`, `hermaphrodite`, `mixed`). A citation is the printed word. A correction keeps that word beside a reading. The row tries the reading first, then the printed word. If neither is in the list, the printed word stays. |
 | `lifeStage` | printed + correction | | `lifeStage` | Free text, so the printed token is already a usable value. Compare `age`. |
 | `age` | printed or interpreted | | `age` | A number. A paper prints `3 years` or `adult`. `adult` belongs in `lifeStage`. |
 | `morphotype` | printed + correction | | `morphotype` | |
@@ -209,11 +209,11 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `countryCode` | printed or interpreted | | `countryCode` | Two letters, matched ignoring case and written in uppercase. A paper prints `Germany`, read as `DE`. |
 | `occurrenceRemarks` | printed + correction | | `occurrenceRemarks` | |
 
-Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitID`, `measurementID`, and `warnings`. `taxonRank` is the rank of the accepted name, filled with `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
+Not in the artifact, because a later step assigns them: `taxonID`, `taxonRank`, `traitID`, `measurementID`, and `warnings`. `taxonRank` is inferred by the ETS adapter (with `not_verified:taxonRank`) until a taxonomy hit fills `taxonID`. A printed kingdom, phylum, class, order, family, or genus stays on the observation.
 
 ## Names and values
 
-Field names are the artifact's own, in camelCase, and follow the ETS terms where there is one. `taxonClass` and `measurementValueMin` differ from the ETS spellings `class` and `measurementValue_min`.
+Field names are the artifact's own, in camelCase, and follow the ETS terms where there is one. `taxonClass`, `measurementValueMin`, and `measurementValueMax` differ from the ETS spellings `class`, `measurementValue_min`, and `measurementValue_max`.
 
 The artifact does not enforce a set of allowed values. An interpretation `value` is a non-empty string. That includes `traitCode`, `sex`, `basisOfRecord`, `aggregateMeasure`, and `traitUnit`. An extractor may constrain its model to a set, or check afterwards. The adapter decides what a value means and warns on one it does not know.
 

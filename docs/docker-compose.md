@@ -64,7 +64,7 @@ vLLM serves the model named by `VLLM_MODEL`. Both fine-tuned models are on Huggi
 | `bioparser/bioparser-qwen3.5-0.8b-b08v7` | Faster, slightly less accurate overall. |
 | `Qwen/Qwen3.5-4B` | Base model, not fine-tuned. For trying the stack without access. Expect poor extraction quality. |
 
-Switch by setting `VLLM_MODEL` in `.env` and running `docker compose up -d vllm`. The extractor prompt and output format are written for the fine-tuned models. The service does not send usage reports (`VLLM_NO_USAGE_STATS=1`).
+Switch by setting `VLLM_MODEL` in `.env` and running `docker compose up -d vllm`. The extractor prompt and output format are written for the fine-tuned models (trained and evaluated in the [fine-tuning repository](https://github.com/BioParser/fine-tuning)). The service does not send usage reports (`VLLM_NO_USAGE_STATS=1`).
 
 ## Secrets
 
@@ -109,7 +109,7 @@ htpasswd -nbB <name> '<password>' > docker/traefik/users
 chmod 644 docker/traefik/users
 ```
 
-Set `TRAEFIK_USERS_FILE=./docker/traefik/users` in `.env`. Traefik listens on `TRAEFIK_HTTPS_PORT` (default 443; use 8443 on rootless Docker if 443 is unavailable). Plain HTTP to the API on `127.0.0.1:8080` is unchanged.
+Set `TRAEFIK_USERS_FILE=./docker/traefik/users` in `.env`. Traefik listens on `TRAEFIK_HTTPS_PORT` (default 443; use 8443 on rootless Docker if 443 is unavailable). Enabling this overlay stops publishing the API directly on `127.0.0.1:8080` so callers cannot bypass Traefik's TLS, Basic Auth, and rate limiting.
 
 Through Traefik you need **both** Basic Auth and `X-API-Key` for `/api/*`. Rate limits apply per client IP (see `docker/traefik/bioparser.yml`). Self-signed TLS is used unless you add your own certs in that file. Traefik drops a header whose name is not only letters, digits, and dashes, such as `X_Api_Key`, and it rejects some encoded characters in the path.
 

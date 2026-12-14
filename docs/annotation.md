@@ -1,7 +1,8 @@
 # Annotation guide for ETS trait labels
 
 This guide defines the 20 Ecological Trait-data Standard (ETS) columns and the annotation rules used by
-BioParser's default extractor and the model trained on them. Read it to label articles or to
+BioParser's default extractor and the models trained on them in the companion
+[fine-tuning repository](https://github.com/BioParser/fine-tuning). Read it to label articles or to
 understand what the extractor is meant to produce. See [extraction-artifact.md](extraction-artifact.md)
 for how observations are grounded to parser blocks and table cells, and
 [ets-adapter.md](ets-adapter.md) for how stored observations become ETS rows.
@@ -23,9 +24,10 @@ for how observations are grounded to parser blocks and table cells, and
 
 ## 2. The 20 ETS columns
 
-Note: section 5 (ETS output format rules) refines the rules below for `verbatimScientificName`,
-`scientificName`, `taxonRank`, `verbatimTraitName`, `statisticalMethod`, `sex`, `lifeStage`,
-`bibliographicCitation`, and `references`.
+Note: the table also includes the derived/normalized columns `traitName` and `traitUnit`;
+section 5 (ETS output format rules) refines the rules below for `verbatimScientificName`,
+`scientificName`, `taxonRank`, `verbatimTraitName`, `traitName`, `traitUnit`, `statisticalMethod`,
+`sex`, `lifeStage`, `bibliographicCitation`, and `references`.
 
 | Column | Rule |
 |---|---|
@@ -36,6 +38,7 @@ Note: section 5 (ETS output format rules) refines the rules below for `verbatimS
 | `verbatimTraitName` | Trait name as written in the article (table label or defined abbreviation form such as `"zygomatic width (ZYW)"`, `"HB - head and body length"`, `"FA: forearm length"`). |
 | `traitName` | Article-derived reading of the printed trait name, such as `forearm length` for a defined `FA`. Filled from a definition in the article when the model did not set one. The row copies it and warns `not_verified:traitName`. |
 | `verbatimTraitUnit` | Unit as written (`mm`, `g`, `kHz`). Omitted when no unit is printed (ratios, indices, counts). |
+| `traitUnit` | Normalized unit reading when the article prints a synonym (for example `mm` for `millimetres`). Omitted when the printed token is already that reading. The row copies it and warns `not_verified:traitUnit`. |
 | `individualCount` | Number of individuals (`n`) the value is based on, as stated in the article. |
 | `measurementValue_min` | Minimum of a reported range (`min–max`). |
 | `measurementValue_max` | Maximum of a reported range (`min–max`). |
@@ -93,8 +96,9 @@ emits ETS rows through the ETS adapter:
   evidence pointing to the exact parser block (and 0-based `row`, `column` for table cells) or
   text span. Unlocated values are discarded.
 - **Derived values and warnings.** Derived fields such as `taxonRank` (inferred in lowercase from
-  `scientificName` or `verbatimScientificName`), unverified `scientificName` expansions, and
-  article-derived `traitName` record ETS warnings in `warnings` rather than hiding uncertainty.
+  `scientificName` or `verbatimScientificName`), unverified `scientificName` expansions,
+  article-derived `traitName`, and normalized `traitUnit` record ETS warnings in `warnings` rather
+  than hiding uncertainty.
 - **Vocabulary fields (`sex`, `lifeStage`).** Shorthand codes printed in tables (`F`, `M`, `♀`,
   `♂`, `ad.`, `juv.`) are normalized to their ETS terms while keeping a grounded `Correction`
   pointing at the exact printed token.
