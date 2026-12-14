@@ -136,7 +136,7 @@ Each field has one of four shapes. The shape says which kinds of value it accept
 
 Ask these questions in order for a field.
 
-1. **Is it a required verbatim column?** (`verbatimTraitName`.) It is **printed or interpreted**: the printed token, or a reading when that token is not stored as a citation. `verbatimScientificName` is printed, and it is omitted when the paper does not name a subject. `verbatimTraitValue` is printed, and it is optional when the paper prints a minimum or a maximum and no single value. `verbatimTraitUnit` is printed or interpreted, and optional, because a measurement can be printed without a unit.
+1. **Is it a required verbatim column?** (`verbatimTraitName`.) It is **printed or interpreted**: the printed token, or a reading when that token is not stored as a citation. `verbatimScientificName` is printed, and it is omitted when the paper does not name a subject. `verbatimTraitValue` is printed, and it is optional when the paper prints a minimum or a maximum and no single value. `verbatimTraitUnit` is printed, and optional, because a measurement can be printed without a unit.
 2. **Does the paper ever print the value itself?** If not, it is **interpreted**. `basisOfRecord` is `LivingSpecimen`, and a paper does not print that.
 3. **Does the column keep the printed token beside a reading?** Free text does. `sex` does too, because the printed word and a reading of it can both be tried. The field is **printed + correction**.
 4. Otherwise the field is **printed or interpreted**. It is the printed token, or a value read from a wider phrase. A number, a date, a country code, and an occurrence id take this shape. The passage grounds the value. It is not a second column value.
@@ -163,8 +163,8 @@ In the table below, the ETS term is the column the adapter fills from the field.
 | `scientificName` | interpreted | | `scientificName` | Paired with `verbatimScientificName`. A name read from the printed citation, such as `Mus musculus`. The printed citation may be absent. A consumer checks it when it needs the printed name. The row copies the reading and warns `not_verified:scientificName` until a taxonomy hit replaces it. |
 | `verbatimTraitValue` | printed | | `verbatimTraitValue` | An exact citation of the printed value. Optional when the paper prints a minimum or a maximum and no single value. An observation needs this value or one of those bounds. |
 | `traitValue` | interpreted | | `traitValue` | Paired with `verbatimTraitValue`. A cleaned reading of the printed number, in the unit the paper printed. |
-| `verbatimTraitUnit` | printed or interpreted | | `verbatimTraitUnit` | Optional. A measurement can be printed without a unit. |
-| `traitUnit` | interpreted | | `traitUnit` | Paired with `verbatimTraitUnit`. A cleaned reading of the printed unit, such as `kg` for `kilograms`. |
+| `verbatimTraitUnit` | printed | | `verbatimTraitUnit` | Optional. A measurement can be printed without a unit. |
+| `traitUnit` | interpreted | | `traitUnit` | Paired with `verbatimTraitUnit`. A cleaned reading of the printed unit, such as `mm` for `millimetres`. The row copies it and warns `not_verified:traitUnit` until a trait list verifies it. Omitted when the printed token is already that reading. |
 | `kingdom` | printed + correction | | `kingdom` | |
 | `phylum` | printed + correction | | `phylum` | |
 | `taxonClass` | printed + correction | | `class` | Taxonomic class. Named `taxonClass` because `class` is a Python keyword. The ETS column is `class`. |

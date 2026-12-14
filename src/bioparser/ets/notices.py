@@ -79,12 +79,12 @@ class NotNumeric(BaseModel):
 
 
 class NotVerified(BaseModel):
-    """A model-read scientific name, article-derived trait name, or inferred rank without thesaurus/taxonomy confirmation."""
+    """A model reading or inferred rank without thesaurus or taxonomy confirmation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["not_verified"] = "not_verified"
-    field: Literal["scientificName", "taxonRank", "traitName"] = "scientificName"
+    field: Literal["scientificName", "taxonRank", "traitName", "traitUnit"] = "scientificName"
 
 
 class NotInVocabulary(BaseModel):

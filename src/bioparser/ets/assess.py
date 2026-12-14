@@ -130,9 +130,12 @@ def assess(observation: Observation) -> Assessment:
     if taxon_rank is not None:
         warnings.append(NotVerified(field="taxonRank"))
 
-    # A trait list publishes the standardized value and its unit.
+    # A trait list publishes the standardized value. A normalized unit stands
+    # alone with not_verified:traitUnit until that list verifies it.
     trait_value = None
-    trait_unit = None
+    trait_unit = stored_text(observation.traitUnit) if observation.traitUnit is not None else None
+    if trait_unit is not None:
+        warnings.append(NotVerified(field="traitUnit"))
 
     # basisOfRecord and aggregateMeasure stay empty outside their lists.
     # sex keeps the printed word and warns not_in_vocabulary.

@@ -162,7 +162,7 @@ flowchart LR
 
 - The **parser artifact** holds ordered content blocks. Each block has an ID, type, page, text and source coordinates. Format: [parser-artifact.md](parser-artifact.md).
 - The **extraction artifact** holds one observation per measurement. Each field keeps the printed text and a character range in a parser block. A field that cannot be located is not stored. Format: [extraction-artifact.md](extraction-artifact.md).
-- The **ETS adapter** turns observations into the rows users see and warns about doubtful values. Rules: [ets-adapter.md](ets-adapter.md).
+- The **ETS adapter** turns observations into the rows users see and warns about doubtful values. A stored `traitUnit` warns `not_verified:traitUnit`. `traitID` and `traitValue` stay empty until a later lookup. Rules: [ets-adapter.md](ets-adapter.md).
 
 The extractor worker validates every artifact before storing it, whichever extractor produced it. A mismatch between a range and the text it names fails the job. The worker never repairs a field.
 

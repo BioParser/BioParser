@@ -105,8 +105,9 @@ class Observation(BaseModel):
     An interpretation may be stored when its printed citation is absent.
     A consumer checks that citation when it needs the printed token.
     ``scientificName`` is the model's reading of the accepted name.
-    ``traitValue`` and ``traitUnit`` stay empty until a trait list
-    standardizes them.
+    ``traitUnit`` is the model's unit when the paper printed a different token,
+    such as ``mm`` for ``millimetres``. ``traitValue`` stays empty until a
+    trait list standardizes it.
 
     The artifact does not enforce a closed set of values. An interpretation's
     ``value`` is any non-empty string, including ``traitCode``. An extractor may
@@ -128,7 +129,7 @@ class Observation(BaseModel):
     verbatimTraitValue: Citation | None = None
 
     traitUnit: Interpretation | None = None
-    verbatimTraitUnit: CitationOrInterpretation | None = None
+    verbatimTraitUnit: Citation | None = None
 
     kingdom: CitationOrCorrection | None = None
     phylum: CitationOrCorrection | None = None

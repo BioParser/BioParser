@@ -202,17 +202,24 @@ def _cite_or_interpret_decimal(
     return Interpretation(value=normalize_decimal_text(value), passage=anchor)
 
 
-def _cite_unit(value: str, sources: Sequence[TextSource]) -> CitationOrInterpretation | None:
-    """Cite a unit directly or via a printed synonym (e.g. 'mm' <-> 'millimetres')."""
+def _cite_unit(
+    value: str, sources: Sequence[TextSource]
+) -> tuple[Citation | None, Interpretation | None]:
+    """Cite the printed unit, and keep a normalized synonym as a separate reading.
+
+    The model often writes ``mm`` when the paper prints ``millimetres``. The
+    citation is the printed token. The interpretation is the model's unit, and
+    only when that printed synonym is found in the text.
+    """
     value = value.strip()
     if not value:
-        return None
+        return None, None
     if cited := _cite_text(value, sources):
-        return cited
+        return cited, None
     for syn in _UNIT_SYNONYMS.get(value.casefold(), ()):
         if syn != value.casefold() and (cited := _cite_text(syn, sources)):
-            return Interpretation(value=value, passage=cited)
-    return None
+            return cited, Interpretation(value=value, passage=cited)
+    return None, None
 
 
 def _cite_statistical_method(
@@ -389,6 +396,7 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
     )
 
     all_srcs = [*local_srcs, *doc_srcs, *index.table_sources]
+    verbatim_unit, trait_unit = _cite_unit(rec.get("verbatimTraitUnit", ""), all_srcs)
     raw_verbatim_taxon = rec.get("verbatimScientificName", "").strip()
     verbatim_taxon = _cite_taxon(raw_verbatim_taxon, all_srcs)
     sci_name_raw = rec.get("scientificName", "").strip()
@@ -416,7 +424,8 @@ def _to_observation(item: LinkedItem, index: ArtifactIndex) -> Observation | Non
         verbatimScientificName=verbatim_taxon,
         scientificName=sci_name,
         verbatimTraitValue=val,
-        verbatimTraitUnit=_cite_unit(rec.get("verbatimTraitUnit", ""), all_srcs),
+        traitUnit=trait_unit,
+        verbatimTraitUnit=verbatim_unit,
         sex=sex,
         lifeStage=stage,
         measurementDeterminedBy=_cite_text(rec.get("measurementDeterminedBy", ""), all_srcs),

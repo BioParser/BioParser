@@ -47,6 +47,7 @@ describe("warningText", () => {
   it.each([
     ["not_verified:scientificName", "The scientific name is the model's reading."],
     ["not_verified:traitName", "The trait name is derived from the article text."],
+    ["not_verified:traitUnit", "The trait unit is a normalized reading of the printed unit."],
     ["not_numeric:individualCount", "The individual count is not a number."],
     ["not_numeric:measurementValue_min", "The measurement value min is not a number."],
     ["not_numeric:decimalLongitude", "The decimal longitude is not a number."],
@@ -103,6 +104,7 @@ describe("flagsRow", () => {
   it("does not flag a row for an unverified name or trait", () => {
     expect(flagsRow("not_verified:scientificName")).toBe(false);
     expect(flagsRow("not_verified:traitName")).toBe(false);
+    expect(flagsRow("not_verified:traitUnit")).toBe(false);
   });
 
   it("does not flag a row for a hand-edited column", () => {

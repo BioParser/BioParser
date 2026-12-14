@@ -32,8 +32,9 @@ Note: section 5 (ETS output format rules) refines the rules below for `verbatimS
 | `bibliographicCitation` | The article citation, stored once on the extraction artifact and copied to the ETS dataset (`GET /api/jobs/{job_id}/ets`, alongside `author`). Null when the extractor did not set one. The string has no evidence range. The frontend CSV export appends it to every row. |
 | `verbatimScientificName` | Scientific name of the measured taxon as printed in the article. |
 | `scientificName` | Expanded/accepted scientific name when resolved from the article text (for example `"M. ater"` -> `"Myotis ater"`). |
-| `taxonRank` | Derived from the taxon name in lowercase: `species` (two words), `subspecies` (three words), `genus` (one word), or higher-taxon rank by suffix (`-oidea` superfamily, `-idae` family, `-inae` subfamily, `-ini` tribe, `-ina` subtribe). |
+| `taxonRank` | Derived in lowercase from `scientificName`, or from `verbatimScientificName` when that is absent. Two epithets give `species`, as do `sp. nov.` and a numbered placeholder such as `sp. 1`. Three epithets give `subspecies`. One word is a rank from its suffix (`-oidea` superfamily, `-idae` family, `-inae` subfamily, `-ini` tribe) or `genus`. `-ina` is not a rank, because genera such as Blarina end that way. |
 | `verbatimTraitName` | Trait name as written in the article (table label or defined abbreviation form such as `"zygomatic width (ZYW)"`, `"HB - head and body length"`, `"FA: forearm length"`). |
+| `traitName` | Article-derived reading of the printed trait name, such as `forearm length` for a defined `FA`. Filled from a definition in the article when the model did not set one. The row copies it and warns `not_verified:traitName`. |
 | `verbatimTraitUnit` | Unit as written (`mm`, `g`, `kHz`). Omitted when no unit is printed (ratios, indices, counts). |
 | `individualCount` | Number of individuals (`n`) the value is based on, as stated in the article. |
 | `measurementValue_min` | Minimum of a reported range (`min–max`). |
@@ -92,8 +93,8 @@ emits ETS rows through the ETS adapter:
   evidence pointing to the exact parser block (and 0-based `row`, `column` for table cells) or
   text span. Unlocated values are discarded.
 - **Derived values and warnings.** Derived fields such as `taxonRank` (inferred in lowercase from
-  `scientificName` or `verbatimScientificName`) and unverified `scientificName` expansions record
-  ETS warnings in `warnings` rather than hiding uncertainty.
+  `scientificName` or `verbatimScientificName`), unverified `scientificName` expansions, and
+  article-derived `traitName` record ETS warnings in `warnings` rather than hiding uncertainty.
 - **Vocabulary fields (`sex`, `lifeStage`).** Shorthand codes printed in tables (`F`, `M`, `♀`,
   `♂`, `ad.`, `juv.`) are normalized to their ETS terms while keeping a grounded `Correction`
   pointing at the exact printed token.
@@ -103,6 +104,7 @@ emits ETS rows through the ETS adapter:
   `"M. ater"`), while `scientificName` stores the resolved full name (`"Myotis ater"`) when the
   article defines or expands it. Table trait labels strip trailing unit parentheses (`"FA (mm)"`
   -> trait `"FA"`, unit `"mm"`), preserving superscripts and subscripts (`CM³L` vs `CM₃L`).
+  A definition in the article can fill `traitName`, such as `forearm length` for `FA`.
 - **Life stages.** Separate records are kept for each stated life stage (`adult`, `subadult`,
   `juvenile`).
 - **Supplementary files.** Supplementary files are only processed when explicitly supplied as

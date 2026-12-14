@@ -15,7 +15,7 @@ BioParser outputs the [Ecological Trait-data Standard (ETS)](https://ecologicalt
 These need external sources that are not chosen yet:
 
 - **Taxonomy lookup** for `scientificName` and `taxonID`. Until it exists, `taxonID` is empty and every stored name warns `not_verified:scientificName`.
-- **Trait list** for `traitID`, `traitValue` and `traitUnit`. ETS does not define one. Until it exists, those three stay empty. A stored `traitName` is copied and warns `not_verified:traitName` until a list verifies it. The artifact's `traitCode` and optional `traitValue` and `traitUnit` readings are what a list will use.
+- **Trait list** for `traitID` and `traitValue`. ETS does not define one. Until it exists, those two stay empty. A stored `traitName` is copied and warns `not_verified:traitName`. A stored `traitUnit` is copied and warns `not_verified:traitUnit`. The artifact's `traitCode` and optional `traitValue` and `traitUnit` readings are what a list will use.
 
 ## Deviations from ETS
 
@@ -37,9 +37,9 @@ Artifact fields use their own camelCase names. Only these differ from ETS:
 
 ## How values are derived
 
-**Copied as printed.** Names, trait values, units, ranges, dispersion and `statisticalMethod` keep the paper's spelling, so `0.20` stays `0.20`. The range and dispersion numbers are read with `verbatimTraitUnit`. A paper that prints only a range leaves `verbatimTraitValue` empty.
+**Copied as printed.** Names, verbatim trait values, units, and `statisticalMethod` keep the paper's spelling, so `0.20` stays `0.20`. The range and dispersion numbers are read with `verbatimTraitUnit`. A paper that prints only a range leaves `verbatimTraitValue` empty.
 
-**Citation or interpretation.** A field that accepts both uses the interpretation's value when there is one and the printed citation otherwise. A correction's narrow citation is kept for tracing and UI highlighting but not used for the column. Numeric and date columns are parsed from the text. Text that does not parse stays as printed and warns.
+**Citation or interpretation.** A field that accepts both uses the interpretation's value when there is one and the printed citation otherwise. A correction's narrow citation is kept for tracing and UI highlighting but not used for the column. Numeric and date columns are parsed from the text. On decimal columns, a unicode minus becomes `-`, and an unambiguous decimal comma such as `15,5` becomes `15.5`. The verbatim value stays as printed. Text that does not parse stays as printed and warns.
 
 **Controlled values.**
 
@@ -49,9 +49,11 @@ Artifact fields use their own camelCase names. Only these differ from ETS:
 
 **Dates.** `eventDate` and `measurementDeterminedDate` are written as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, keeping the reported precision. A numeric day and month are converted only when one number is greater than 12. Otherwise the text stays and warns `ambiguous_date`. A parsed `eventDate` fills missing `year`, `month` and `day` up to its precision. A conflicting existing value warns `date_mismatch`.
 
-**Taxon rank.** `taxonRank` is inferred in lowercase from `scientificName`, or from `verbatimScientificName` when that is absent. Two words give `species`, three give `subspecies`, and one word gives a rank from its suffix (`-oidea`, `-idae`, `-inae`, `-ini`, `-ina`) or `genus`. Names with `sp.`, `spp.`, `cf.`, `aff.` or parentheses leave it empty. An inferred rank warns `not_verified:taxonRank`. The rule is in the adapter's `assess` code.
+**Taxon rank.** `taxonRank` is inferred in lowercase from `scientificName`, or from `verbatimScientificName` when that is absent. Parentheses are removed first, and qualifiers (`cf.`, `aff.`, `nr.`, `?`) are skipped. `sp. nov.` is `species`. A numbered placeholder such as `sp. 1` is `species`. A bare `sp.` or `spp.` is `genus`, or `species` when another epithet follows. Otherwise one word uses a suffix (`-oidea`, `-idae`, `-inae`, `-ini`) or `genus`. `-ina` is not a suffix, because genera such as Blarina end that way. Two epithets give `species` and three give `subspecies`. The count stops at an author word (`&`, `and`, `et`, `ex`), a capital, or a digit. An inferred rank warns `not_verified:taxonRank`. The rule is in the adapter's `assess` code.
 
 **Taxon names.** `verbatimScientificName` stays the printed span, such as `M. musculus`. A stored `scientificName` is the model's reading of the accepted name, such as `Mus musculus`. A printed kingdom, phylum, class, order, family or genus is copied.
+
+**Trait unit.** `verbatimTraitUnit` is the printed unit. `traitUnit` is copied when the artifact stored a normalized reading, such as `mm` for a printed `millimetres`, and the row warns `not_verified:traitUnit`. It stays empty when the printed token is already that reading. `traitValue` stays empty until a trait list standardizes the measurement.
 
 **Other columns.** `references` is copied from `observation.references` and stays `null` when the paper produced the measurement itself. `occurrenceID` is the printed token or a value read from a wider phrase.
 

@@ -131,8 +131,8 @@ def test_a_stored_name_is_copied_and_not_verified() -> None:
     assert row.warnings == "not_verified:scientificName | not_verified:taxonRank"
 
 
-def test_a_stored_trait_part_does_not_fill_the_standardized_columns() -> None:
-    """A trait list fills the standardized columns. The printed value is copied."""
+def test_a_stored_trait_part_does_not_fill_the_standardized_value() -> None:
+    """A trait list fills the standardized value. A stored unit is copied unverified."""
     stored = _observation(
         traitValue=_read("13", "12.5 kg", start=20),
         traitUnit=_read("kg", "12.5 kg", start=20),
@@ -141,7 +141,9 @@ def test_a_stored_trait_part_does_not_fill_the_standardized_columns() -> None:
     row = to_canonical_ets_rows(_artifact(stored))[0]
 
     assert row.traitValue is None
-    assert row.traitUnit is None
+    assert row.traitID is None
+    assert row.traitUnit == "kg"
+    assert "not_verified:traitUnit" in row.warnings
     assert row.verbatimTraitValue == "12.5"
     assert row.verbatimTraitUnit == "kg"
 

@@ -34,7 +34,7 @@ class _EtsRowBase(BaseModel):
     verbatimScientificName: str | None = None
     taxonID: str | None = None
 
-    # The trait list fills the value and the unit. The verbatim fields are printed.
+    # The trait list fills the value. A normalized unit may stand alone until that list verifies it.
     traitValue: str | None = None
     verbatimTraitValue: str | None = None
     traitUnit: str | None = None
@@ -155,16 +155,17 @@ class CanonicalEtsRow(_EtsRowBase):
         """A trait list fills the identifier, name, and value together.
 
         An article-derived ``traitName`` may stand alone (with ``not_verified:traitName``)
-        when no trait list standardization is present. Whenever ``traitID`` or ``traitValue``
+        when no trait list standardization is present. A normalized ``traitUnit`` may
+        stand alone (with ``not_verified:traitUnit``). Whenever ``traitID`` or ``traitValue``
         is set, all three of ``traitID``, ``traitName``, and ``traitValue`` are filled together.
-        A unit belongs to that value, and the value is then a positive decimal.
+        A unit that belongs to that standardized value requires a positive decimal value.
         """
         if self.traitID is not None or self.traitValue is not None:
             named = (self.traitID, self.traitName, self.traitValue)
             if not all(field is not None for field in named):
                 raise ValueError("traitID, traitName, and traitValue are filled together")
         value = self.traitValue
-        if self.traitUnit is not None and (value is None or canonical_decimal(value) != value):
+        if value is not None and self.traitUnit is not None and canonical_decimal(value) != value:
             raise ValueError("traitValue is not a positive decimal in the trait unit")
         return self
 
