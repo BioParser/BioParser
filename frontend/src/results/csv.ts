@@ -5,12 +5,34 @@ import { ETS_COLUMNS } from "./etsColumns";
 // is wrapped in double quotes, with each double quote inside it doubled.
 const CRLF = "\r\n";
 const NEEDS_QUOTES = /[",\r\n]/;
+// Spreadsheet formula injection guard: cells beginning with TAB, CR, LF, or (after
+// optional leading whitespace) =, +, @, or a non-numeric '-' (preserving plain negative
+// numbers such as coordinates like -12.5) are prefixed with a single quote so Excel,
+// LibreOffice Calc, and Google Sheets do not evaluate them as formulas.
+const LEADING_CONTROL = /^[\t\r\n]/;
+const FORMULA_PREFIX = /^[=+@]/;
+const PLAIN_NEGATIVE_NUMBER = /^-\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+function neutralizeFormula(text: string): string {
+  if (LEADING_CONTROL.test(text)) {
+    return `'${text}`;
+  }
+  const trimmedStart = text.trimStart();
+  if (FORMULA_PREFIX.test(trimmedStart)) {
+    return `'${text}`;
+  }
+  if (trimmedStart.startsWith("-") && !PLAIN_NEGATIVE_NUMBER.test(text.trim())) {
+    return `'${text}`;
+  }
+  return text;
+}
 
 export function csvField(value: string | boolean | null | undefined): string {
   if (value === null || value === undefined) {
     return "";
   }
-  const text = String(value);
+  const raw = String(value);
+  const text = typeof value === "string" ? neutralizeFormula(raw) : raw;
   return NEEDS_QUOTES.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 

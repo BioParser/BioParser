@@ -8,7 +8,21 @@ secrets:
   traefik_users:
     file: ${TRAEFIK_USERS_FILE}
 
+networks:
+  backend:
+    internal: true
+  # Internal bridge shared only between Traefik and the API so Traefik cannot reach
+  # backend services (Postgres, Redis, MinerU, vLLM) and the API stays off `edge`.
+  traefik-api:
+    internal: true
+
 services:
+  # When Traefik is active, stop publishing the API directly on loopback so callers
+  # cannot bypass Traefik's Basic Auth, rate limiting, and TLS.
+  bioparser:
+    ports: !reset []
+    networks: !override [backend, traefik-api]
+
   traefik:
     image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
     user: "65534:65534"
@@ -52,12 +66,13 @@ services:
       - ./docker/traefik:/etc/traefik/conf.d:ro
     networks:
       - edge
+      - traefik-api
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /tmp
-    mem_limit: 256m
-    memswap_limit: 256m
+      - /tmp:size=128m
+    mem_limit: 512m
+    memswap_limit: 512m
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     healthcheck:

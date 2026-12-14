@@ -17,6 +17,7 @@ _SECURITY_HEADERS = {
         "form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
 
@@ -48,11 +49,12 @@ def ui(path: str) -> FileResponse:
         # ValueError for it on Linux but not on Windows.
         raise HTTPException(status_code=404)
 
-    # resolve() removes ".." and follows symlinks, so the check below keeps every
-    # request inside dist.
+    # resolve() removes ".." and follows symlinks, so the checks below keep every
+    # request inside dist and only give immutable caching to files actually inside dist/assets.
+    assets_dir = dist / "assets"
     candidate = (dist / path).resolve()
     if candidate.is_relative_to(dist) and candidate.is_file():
-        cache = _ASSET_CACHE if path.startswith("assets/") else _INDEX_CACHE
+        cache = _ASSET_CACHE if candidate.is_relative_to(assets_dir) else _INDEX_CACHE
         return FileResponse(candidate, headers={**_SECURITY_HEADERS, "Cache-Control": cache})
     if path.startswith("assets/"):
         # A missing script or stylesheet must fail, not come back as HTML.

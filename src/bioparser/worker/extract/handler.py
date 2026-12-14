@@ -17,6 +17,7 @@ from bioparser.extract.protocol import Extractor
 from bioparser.extractor_names import EXTRACTOR_VERSIONS
 from bioparser.jobs import JobState, JobStatus
 from bioparser.jobs.queue import ExtractJobMessage
+from bioparser.logging_config import error_fields
 from bioparser.parser.models import ParserArtifact
 from bioparser.services.vllm.vllm import VLLMService
 from bioparser.storage import ArtifactNotFoundError, ArtifactStorage
@@ -99,11 +100,14 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
                 version=expected_version,
             )
         except ExtractorBackendUnavailableError as exc:
-            LOGGER.error(f"extractor {state.extractor!r} cannot run: {exc}")
+            LOGGER.error(
+                "extractor backend cannot run",
+                extra={"extractor": state.extractor, **error_fields(exc)},
+            )
             raise PermanentJobFailure("internal_error") from exc
         except ExtractionFailedError as exc:
             cause = exc.__cause__ or exc
-            LOGGER.error(f"extraction failed ({type(cause).__name__}: {cause})")
+            LOGGER.error("extraction failed", extra=error_fields(cause))
             raise PermanentJobFailure("extraction_failed") from exc
         payload = artifact.model_dump_json().encode()
         return await store_json_artifact(
@@ -120,7 +124,10 @@ class ExtractJobHandler(StageJobHandler[ExtractJobMessage]):
         try:
             return self._extractor_factory(extractor_name)
         except ExtractorBackendUnavailableError as exc:
-            LOGGER.error(f"extractor {extractor_name!r} cannot run: {exc}")
+            LOGGER.error(
+                "extractor backend cannot run",
+                extra={"extractor": extractor_name, **error_fields(exc)},
+            )
             raise PermanentJobFailure("internal_error") from exc
 
     async def _load_parser_artifact(self, ref: str) -> ParserArtifact:
@@ -147,7 +154,7 @@ def _extraction_artifact_path(parse_result_ref: str, extractor: Extractor, state
         segments = extractor.artifact_path_segments(state)
         return extract_result_path(parse_result_ref, segments)
     except (ArtifactPathError, KeyError) as exc:
-        LOGGER.error(f"extractor cannot form an artifact path: {exc}")
+        LOGGER.error("extractor cannot form an artifact path", extra=error_fields(exc))
         raise PermanentJobFailure("internal_error") from exc
 
 

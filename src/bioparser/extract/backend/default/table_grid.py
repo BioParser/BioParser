@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import itertools
+import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+
+LOGGER = logging.getLogger(__name__)
+# Hard cap on expanded grid cells so malformed table spans cannot OOM the worker.
+MAX_GRID_CELLS = 50_000
 
 from bioparser.extract.backend.default.voting import NEW_NAME, SUPPORT_COLUMNS, numbers_in
 from bioparser.parser.models import (
@@ -190,8 +195,17 @@ class LinkedItem:
 def _build_grid(block: ContentBlock, page_number: int) -> TableGrid | None:
     if not isinstance(block.content, TableContent) or not block.content.cells:
         return None
+    if any(c.row < 0 or c.column < 0 for c in block.content.cells):
+        LOGGER.warning("skipping table grid with negative cell coordinates")
+        return None
     n_rows = max(c.row + max(c.rowspan, 1) for c in block.content.cells)
     n_cols = max(c.column + max(c.colspan, 1) for c in block.content.cells)
+    if n_rows * n_cols > MAX_GRID_CELLS:
+        LOGGER.warning(
+            "skipping oversized table grid",
+            extra={"n_rows": n_rows, "n_cols": n_cols, "max_cells": MAX_GRID_CELLS},
+        )
+        return None
     empty = GridCell(-1, -1, "")
     grid: list[list[GridCell]] = [[empty for _ in range(n_cols)] for _ in range(n_rows)]
     seen_anchors: set[tuple[int, int]] = set()

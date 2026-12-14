@@ -77,6 +77,7 @@ _QUICK_CALL_TIMEOUT_S = 5.0
 _FIRST_POLL_S = 0.5
 _MAX_POLL_S = 2.0
 _SPOOL_MEMORY_BYTES = 8 * _MIB
+_ZIP_READ_CHUNK_BYTES = 64 * 1024
 # A task reply describes one file and stays small.
 _REPLY_BYTES = 1 * _MIB
 # An error reply is read only for its V1 code, which fits well within this.
@@ -227,7 +228,7 @@ def _code_from_error_body(body: bytes | None) -> str:
         return "unknown"
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return "unknown"
     error = payload.get("error") if isinstance(payload, dict) else None
     return _allowed_code(error.get("code") if isinstance(error, dict) else None)
@@ -282,18 +283,35 @@ def _middle_json_from_zip(archive_file: IO[bytes]) -> dict[str, Any]:
                 member = archive.getinfo(_MIDDLE_JSON_MEMBER)
             except KeyError:
                 raise MinerUError("mineru-api result has no middle_json.json") from None
-            # zipfile does not inflate more than the declared size of a member. Thus this
-            # check limits the memory that the read uses.
+            if member.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+                raise MinerUError("mineru-api returned an unsupported ZIP compression method")
+            # Fast-reject honest headers before inflating, then stream with a hard byte cap
+            # because zipfile.ZipFile.read() ignores spoofed/data-descriptor file_size headers
+            # and inflates until DEFLATE EOF.
             if member.file_size > MAX_MIDDLE_JSON_BYTES:
                 raise MinerUPermanentError(
                     f"mineru-api middle_json.json exceeded {MAX_MIDDLE_JSON_BYTES} bytes"
                 )
-            raw = archive.read(member)
+            chunks: list[bytes] = []
+            total = 0
+            with archive.open(member) as fp:
+                while True:
+                    remaining = MAX_MIDDLE_JSON_BYTES + 1 - total
+                    chunk = fp.read(min(_ZIP_READ_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_MIDDLE_JSON_BYTES:
+                        raise MinerUPermanentError(
+                            f"mineru-api middle_json.json exceeded {MAX_MIDDLE_JSON_BYTES} bytes"
+                        )
+                    chunks.append(chunk)
+            raw = b"".join(chunks)
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
         raise MinerUError("mineru-api returned an unreadable result ZIP") from exc
     try:
         middle = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise MinerUError("mineru-api returned a non-JSON middle_json.json") from exc
     if not isinstance(middle, dict) or not middle:
         raise MinerUError("mineru-api returned no middle_json")

@@ -171,13 +171,14 @@ def test_a_failed_manifest_stops_the_route_with_a_message(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("phase", [[], ["--only", "netpol"]])
 def test_the_deny_policy_comes_after_the_allow_policies(phase: list[str]) -> None:
-    # In the other order, the pods accept no connection until the allow policies are there.
+    # In the other order, the pods accept/initiate no connection until the allow policies are there.
     proc = _run("list", *phase)
     assert proc.returncode == 0, proc.stderr + proc.stdout
     policies = [line for line in proc.stdout.splitlines() if "/networkpolicies/" in line]
-    assert policies[-1].endswith("/deny-all-ingress.yaml")
-    assert all("/allow-" in line for line in policies[:-1])
-    assert len(policies) > 1
+    assert policies[-2].endswith("/deny-all-ingress.yaml")
+    assert policies[-1].endswith("/deny-all-egress.yaml")
+    assert all("/allow-" in line for line in policies[:-2])
+    assert len(policies) > 2
 
 
 def test_the_policies_come_after_the_route(tmp_path: Path) -> None:

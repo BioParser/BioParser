@@ -15,6 +15,7 @@ from bioparser.db import jobs as job_queries
 from bioparser.hashing import sha256_bytes
 from bioparser.jobs import CorruptJobStateError, JobState, JobStatus
 from bioparser.jobs.queue import JobDeferred, ParseJobMessage, is_shutdown_cancellation
+from bioparser.logging_config import error_fields
 from bioparser.parser import (
     ParserArtifact,
     ParserBackendUnavailableError,
@@ -155,7 +156,10 @@ class ParseJobHandler(StageJobHandler[ParseJobMessage]):
         try:
             return self._parser_factory(parser_name)
         except ParserBackendUnavailableError as exc:
-            LOGGER.error(f"parser backend {parser_name!r} cannot run: {exc}")
+            LOGGER.error(
+                "parser backend cannot run",
+                extra={"parser": parser_name, **error_fields(exc)},
+            )
             raise PermanentJobFailure("parse_failed") from exc
 
     async def _parse(self, parser_name: str, parser: PdfParser, pdf: bytes) -> ParserArtifact:
@@ -163,7 +167,10 @@ class ParseJobHandler(StageJobHandler[ParseJobMessage]):
         try:
             return await parse_pdf_bytes(parser, pdf)
         except ParserBackendUnavailableError as exc:
-            LOGGER.error(f"parser backend {parser_name!r} cannot run: {exc}")
+            LOGGER.error(
+                "parser backend cannot run",
+                extra={"parser": parser_name, **error_fields(exc)},
+            )
             raise PermanentJobFailure("parse_failed") from exc
         except ParserTimeoutError as exc:
             # The parser's own limit. The queue's cancellation is handled by the stage.
@@ -184,7 +191,7 @@ def _parse_result_path(checksum: str, parser: PdfParser, state: JobState) -> str
         segments = parser.artifact_path_segments(state)
         return parse_result_path(checksum, segments)
     except (ArtifactPathError, KeyError) as exc:
-        LOGGER.error(f"parser cannot form an artifact path: {exc}")
+        LOGGER.error("parser cannot form an artifact path", extra=error_fields(exc))
         raise PermanentJobFailure("internal_error") from exc
 
 

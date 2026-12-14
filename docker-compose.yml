@@ -4,6 +4,12 @@ networks:
   edge:
   backend:
     internal: true
+  # Used by bioparser so 127.0.0.1:${BIOPARSER_PORT} can publish without giving
+  # the API container outbound internet access (mirrors frontend-publish in dev).
+  api-publish:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
 
 # Docker secrets: a service reads only the secrets it lists, in /run/secrets. Make the
 # files with scripts/generate_secrets.py (docs/docker-compose.md, "Secrets").
@@ -52,8 +58,13 @@ services:
       - ${HF_CACHE_DIR:-${USERPROFILE:-${HOME}}/.cache/huggingface}:/root/.cache/huggingface
     ports:
       - "127.0.0.1:${VLLM_PORT:-8000}:8000"
-    ipc: host
+    shm_size: 4g
     init: true
+    # Upstream vLLM runs as UID 0 against the host user's 0700 ~/.cache/huggingface bind mount;
+    # drop every capability except DAC_OVERRIDE so it can read/write the HF cache safely.
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
     healthcheck:
       test:
         - CMD-SHELL
@@ -100,7 +111,7 @@ services:
     # none, so it was the one that could take the host down.
     mem_limit: 4g
     memswap_limit: 4g
-    networks: [backend, edge]
+    networks: [backend, api-publish]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 

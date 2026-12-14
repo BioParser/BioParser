@@ -38,6 +38,30 @@ describe("csvField", () => {
     expect(csvField(true)).toBe("true");
     expect(csvField(false)).toBe("false");
   });
+
+  it.each([
+    ['=HYPERLINK("http://evil.test","click")', `"'=HYPERLINK(""http://evil.test"",""click"")"`],
+    ["=1+1", "'=1+1"],
+    ["+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"],
+    ["@SUM(1+1)", "'@SUM(1+1)"],
+    ["\t=1+1", "'\t=1+1"],
+    ["\r=1+1", `"'` + "\r=1+1" + `"`],
+    ["\n=1+1", `"'` + "\n=1+1" + `"`],
+    [" =1+1", "' =1+1"],
+    ["  +cmd|calc", "'  +cmd|calc"],
+    [" -2+3", "' -2+3"],
+    ["-2+3", "'-2+3"],
+    ["-cmd|calc", "'-cmd|calc"],
+  ])("neutralizes spreadsheet formula injection in %j", (value, expected) => {
+    expect(csvField(value)).toBe(expected);
+  });
+
+  it.each(["-12.5", "-0", "-100", "-1.2e-3"])(
+    "preserves plain negative numeric measurement %j without quoting a formula prefix",
+    (value) => {
+      expect(csvField(value)).toBe(value);
+    },
+  );
 });
 
 describe("toCsv", () => {

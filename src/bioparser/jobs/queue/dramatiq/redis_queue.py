@@ -778,6 +778,23 @@ class DramatiqJobSubmitter(JobSubmitter[BaseModel]):
     async def submit(self, message: BaseModel) -> None:
         await asyncio.to_thread(self._submit, message)
 
+    async def ping(self, timeout_s: float) -> bool:
+        """Return True when the underlying Redis broker responds to PING within timeout_s."""
+        if not isinstance(self._broker, RedisBroker):
+            return False
+        client = self._broker.client
+
+        def _ping() -> bool:
+            try:
+                return bool(client.ping())
+            except redis.RedisError:
+                return False
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_ping), timeout=timeout_s)
+        except TimeoutError:
+            return False
+
     def _submit(self, message: BaseModel) -> None:
         payload = message.model_dump(mode="json")
         # The consumer registers an actor whose name is the queue name.

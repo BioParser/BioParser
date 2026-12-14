@@ -79,7 +79,7 @@ spec:
         - name: config
           configMap:
             name: traefik-config
+        # Disk-backed scratch space for Traefik buffering middleware (21 MiB body ceiling).
         - name: tmp
           emptyDir:
-            medium: Memory
-            sizeLimit: 16Mi
+            sizeLimit: 256Mi

@@ -14,8 +14,24 @@ RATE_LIMIT = "bioparser-ratelimit"
 NOT_ON_THE_INTERNET = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
 
 
+class _ComposeSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that accepts Docker Compose v2 !reset and !override tags."""
+
+
+def _construct_compose_tag(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+_ComposeSafeLoader.add_constructor("!reset", _construct_compose_tag)
+_ComposeSafeLoader.add_constructor("!override", _construct_compose_tag)
+
+
 def _load(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeSafeLoader)  # noqa: S506
     assert isinstance(data, dict)
     return data
 
@@ -47,17 +63,33 @@ def _service(name: str) -> dict[str, Any]:
     return service
 
 
-def test_the_rate_limit_is_the_compose_value_and_the_only_middleware() -> None:
+def test_the_rate_limit_body_limit_and_headers_match_compose_without_basic_auth() -> None:
     compose = _load(COMPOSE_DYNAMIC)["http"]
     okd = _http()
     for key in ("average", "period", "burst"):
         okd_limit = okd["middlewares"][RATE_LIMIT]["rateLimit"]
         assert okd_limit[key] == compose["middlewares"][RATE_LIMIT]["rateLimit"][key], key
+    assert (
+        okd["middlewares"]["bioparser-bodylimit"] == compose["middlewares"]["bioparser-bodylimit"]
+    )
+    okd_headers = okd["middlewares"]["bioparser-headers"]["headers"]
+    compose_headers = compose["middlewares"]["bioparser-headers"]["headers"]
+    for key in (
+        "stsSeconds",
+        "stsIncludeSubdomains",
+        "contentTypeNosniff",
+        "frameDeny",
+        "referrerPolicy",
+    ):
+        assert okd_headers[key] == compose_headers[key], key
+    assert okd_headers["forceSTSHeader"] is True
     assert okd["routers"].keys() == compose["routers"].keys()
     # Compose also has Basic Auth. OKD has no login in Traefik: the API key is the only login.
     for name, router in okd["routers"].items():
-        assert router["middlewares"] == [RATE_LIMIT], name
-    assert okd["middlewares"].keys() == {RATE_LIMIT}
+        assert router["middlewares"] == ["bioparser-headers", RATE_LIMIT, "bioparser-bodylimit"], (
+            name
+        )
+    assert okd["middlewares"].keys() == {RATE_LIMIT, "bioparser-bodylimit", "bioparser-headers"}
     assert okd["services"] == compose["services"]
 
 

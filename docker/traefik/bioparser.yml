@@ -10,9 +10,12 @@ http:
         - "websecure"
       service: "bioparser"
       middlewares:
-        # The rate limit runs first. It also limits the Basic Auth password tries.
+        # Security headers run first so 429, 401, and 413 responses also carry HSTS and nosniff.
+        # The rate limit runs before Basic Auth so wrong password tries are rate-limited.
+        - "bioparser-headers"
         - "bioparser-ratelimit"
         - "bioparser-auth"
+        - "bioparser-bodylimit"
       tls: {}
 
   middlewares:
@@ -33,9 +36,27 @@ http:
       basicAuth:
         # The Compose secret from TRAEFIK_USERS_FILE. The repository ships no users.
         usersFile: "/run/secrets/traefik_users"
+        # Strip Authorization: Basic before forwarding to FastAPI so credentials never reach upstream.
+        removeHeader: true
+    bioparser-bodylimit:
+      buffering:
+        # 21 MiB: slightly above the 20 MiB upload ceiling plus multipart overhead.
+        maxRequestBodyBytes: 22020096
+    bioparser-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "no-referrer"
 
   services:
     bioparser:
       loadBalancer:
         servers:
           - url: "http://bioparser:8080"
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12

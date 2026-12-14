@@ -14,6 +14,28 @@ _HTPASSWD_ENTRY = re.compile(r"^[^#\s:][^:\s]*:\S+$", re.MULTILINE)
 _RATE_LIMIT = "bioparser-ratelimit"
 
 
+class _ComposeSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that accepts Docker Compose v2 !reset and !override tags."""
+
+
+def _construct_compose_tag(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+_ComposeSafeLoader.add_constructor("!reset", _construct_compose_tag)
+_ComposeSafeLoader.add_constructor("!override", _construct_compose_tag)
+
+
+def _load_compose(path: Path) -> dict[str, Any]:
+    data = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeSafeLoader)  # noqa: S506
+    assert isinstance(data, dict)
+    return data
+
+
 def _http_config() -> dict[str, Any]:
     """The `http` section of the dynamic configuration that the file provider loads."""
     config = yaml.safe_load((_TRAEFIK / "bioparser.yml").read_text(encoding="utf-8"))
@@ -49,12 +71,14 @@ def test_compose_refuses_traefik_without_a_users_file() -> None:
     assert "${TRAEFIK_USERS_FILE:?" in compose
 
 
-def test_every_router_starts_with_the_rate_limit() -> None:
-    # Basic Auth comes after the limit. The limit also counts the wrong passwords.
+def test_every_router_runs_headers_first_and_rate_limit_before_basic_auth() -> None:
+    # Security headers run first so 429/401/413 also get HSTS/nosniff; Basic Auth comes after the limit.
     routers = _http_config()["routers"]
     assert routers
     for name, router in routers.items():
-        assert router["middlewares"][0] == _RATE_LIMIT, name
+        mws = router["middlewares"]
+        assert mws[0] == "bioparser-headers", name
+        assert mws.index(_RATE_LIMIT) < mws.index("bioparser-auth"), name
 
 
 def test_the_rate_limit_is_on() -> None:
@@ -122,7 +146,8 @@ def test_acme_router_keeps_rate_limit_basic_auth_and_backend() -> None:
     assert acme["services"] == base["services"]
     router = acme["routers"]["bioparser"]
     assert router["entryPoints"] == ["websecure"]
-    assert router["middlewares"][0] == _RATE_LIMIT
+    assert router["middlewares"][0] == "bioparser-headers"
+    assert router["middlewares"].index(_RATE_LIMIT) < router["middlewares"].index("bioparser-auth")
     assert router["middlewares"] == base["routers"]["bioparser"]["middlewares"]
     assert router["tls"] == {"certResolver": "letsencrypt"}
     assert 'env "TRAEFIK_DOMAIN"' in router["rule"]
@@ -153,12 +178,34 @@ def test_git_and_docker_ignore_acme_secrets_and_state() -> None:
 
 
 def test_traefik_acme_dockerfile_pins_same_base_image_and_creates_letsencrypt_dir() -> None:
-    compose = yaml.safe_load((_ROOT / "docker-compose.traefik.yml").read_text(encoding="utf-8"))
+    compose = _load_compose(_ROOT / "docker-compose.traefik.yml")
     base_image = compose["services"]["traefik"]["image"]
     dockerfile = (_ROOT / "docker" / "traefik-acme.Dockerfile").read_text(encoding="utf-8")
     assert f"FROM {base_image}" in dockerfile
     assert "chown 65534:65534 /letsencrypt" in dockerfile
     assert "chmod 0700 /letsencrypt" in dockerfile
+
+
+def test_traefik_strips_basic_auth_sets_security_headers_tls_min_and_body_limit() -> None:
+    for path in (_TRAEFIK / "bioparser.yml", _TRAEFIK_ACME / "bioparser.yml"):
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert config["tls"]["options"]["default"]["minVersion"] == "VersionTLS12", path
+        middlewares = config["http"]["middlewares"]
+        assert middlewares["bioparser-auth"]["basicAuth"]["removeHeader"] is True, path
+        headers = middlewares["bioparser-headers"]["headers"]
+        assert headers["stsSeconds"] >= 31536000, path
+        assert headers["contentTypeNosniff"] is True, path
+        assert headers["frameDeny"] is True, path
+        assert headers["referrerPolicy"] == "no-referrer", path
+        bodylimit = middlewares["bioparser-bodylimit"]["buffering"]
+        assert 20 * 1024 * 1024 < bodylimit["maxRequestBodyBytes"] <= 25 * 1024 * 1024, path
+        router_mws = config["http"]["routers"]["bioparser"]["middlewares"]
+        assert router_mws == [
+            "bioparser-headers",
+            _RATE_LIMIT,
+            "bioparser-auth",
+            "bioparser-bodylimit",
+        ], path
 
 
 def test_acme_overlays_require_domain_and_email_and_harden_entrypoints() -> None:
