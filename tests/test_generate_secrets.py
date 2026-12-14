@@ -39,11 +39,12 @@ def test_it_makes_the_missing_files_and_keeps_the_others(
     assert not any(value in output for value in values.values())
     if os.name != "nt":  # Windows has no POSIX file modes
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
-        assert stat.S_IMODE((directory / "postgres_password").stat().st_mode) == 0o644
+        assert stat.S_IMODE((directory / "postgres_password").stat().st_mode) == 0o444
+        assert stat.S_IMODE((directory / "hf_token").stat().st_mode) == 0o644
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
-def test_a_file_that_you_wrote_gets_mode_0644_and_a_link_stays(tmp_path: Path) -> None:
+def test_a_file_that_you_wrote_gets_mode_0444_and_a_link_stays(tmp_path: Path) -> None:
     """The upgrade from .env: you write the old values, then run the script."""
     directory = tmp_path / "secrets"
     directory.mkdir()
@@ -58,9 +59,17 @@ def test_a_file_that_you_wrote_gets_mode_0644_and_a_link_stays(tmp_path: Path) -
     make_secrets(directory)
 
     assert written.read_text(encoding="ascii") == "old-value"
-    assert stat.S_IMODE(written.stat().st_mode) == 0o644
+    assert stat.S_IMODE(written.stat().st_mode) == 0o444
     assert target.read_text(encoding="ascii") == "linked-value"
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_it_refuses_shared_system_directories() -> None:
+    import tempfile
+
+    for bad in (Path.home(), Path(tempfile.gettempdir())):
+        with pytest.raises(SystemExit, match="Refusing to store secrets directly"):
+            make_secrets(bad)
 
 
 def test_the_directory_is_the_one_that_compose_reads(

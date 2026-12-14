@@ -41,10 +41,27 @@ def _container(deployment: str) -> dict[str, Any]:
     return container
 
 
+class _ComposeSafeLoader(yaml.SafeLoader):
+    pass
+
+
+def _compose_tag(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+_ComposeSafeLoader.add_constructor("!reset", _compose_tag)
+_ComposeSafeLoader.add_constructor("!override", _compose_tag)
+
+
 def _compose_services() -> dict[str, dict[str, Any]]:
     services: dict[str, dict[str, Any]] = {}
     for path in sorted(ROOT.glob("docker-compose*.yml")):
-        services |= yaml.safe_load(path.read_text(encoding="utf-8")).get("services", {})
+        loaded = yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeSafeLoader)  # noqa: S506
+        services |= (loaded or {}).get("services", {})
     return services
 
 

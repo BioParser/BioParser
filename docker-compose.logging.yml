@@ -29,7 +29,11 @@ services:
       - -listenip=0.0.0.0
       - -allowfrom=alloy
       # discovery.docker and loki.source.docker call: ping, list, inspect
-      # (TTY check) and logs
+      # (TTY check) and logs. Note that /containers/<id>/json exposes Config.Env
+      # of containers on this host, so only `alloy` is granted this rule (never
+      # `container-status`) and all project secrets MUST be passed via /run/secrets
+      # files rather than environment variables. Mounting docker.sock with :ro does
+      # not block Unix socket writes; this proxy allowlist enforces read-only access.
       - -allowHEAD=(/v1\.[0-9]+)?/_ping
       - -allowGET=(/v1\.[0-9]+)?/(_ping|version|networks|containers/json|containers/[0-9a-f]{64}/(json|logs))
       # Per-container allow lists: a container on the docker-api network with

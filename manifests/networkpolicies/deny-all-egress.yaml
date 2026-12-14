@@ -1,0 +1,13 @@
+# Each pod of the namespace initiates no outbound connection, except the connections of an
+# allow-egress policy: OpenShift adds the policies together. Apply this policy after the
+# allow policies, and delete it first.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all-egress
+  labels:
+    app.kubernetes.io/part-of: bioparser
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress

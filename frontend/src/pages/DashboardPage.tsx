@@ -27,6 +27,18 @@ const STATUSES: JobStatus[] = [
 // Not a stored status. The dashboard asks for every job and keeps the waiting ones.
 const WAITING = "waiting";
 
+function safeExternalHttpUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 function Progress({ job }: { job: JobList[number] }) {
   const parseCompleted =
     job.status === "parsed" ||
@@ -119,7 +131,7 @@ export function DashboardPage() {
   const unavailable = readiness.data?.unavailable ?? [];
   const unknown = readiness.isError || !readiness.data;
   const configurationError = unavailable.includes("config");
-  const grafanaUrl = import.meta.env.VITE_GRAFANA_URL;
+  const grafanaUrl = safeExternalHttpUrl(import.meta.env.VITE_GRAFANA_URL);
   const errorMessage =
     jobs.error instanceof ApiError && jobs.error.code === "job_state_unreadable"
       ? "The job list cannot be read."

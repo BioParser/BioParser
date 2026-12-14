@@ -16,6 +16,10 @@ spec:
     spec:
       # No container uses the Kubernetes API.
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: vllm
           # Pinned by digest because vllm-cpu-patch hooks internal vLLM 0.34.0 module paths
@@ -100,6 +104,11 @@ spec:
             limits:
               cpu: "12"
               memory: "40Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
       volumes:
         - name: qwen-storage
           persistentVolumeClaim:

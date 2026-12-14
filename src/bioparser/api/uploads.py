@@ -40,14 +40,17 @@ def sanitize_display_name(
 ) -> str | None:
     """Sanitize an uploaded filename for safe storage as display_name and HTTP header usage.
 
-    Drops control characters (newlines, tabs, etc.), strips quotes ('"', "'"),
-    trims whitespace, and caps length. Returns None if the resulting string is empty.
+    Drops control characters (newlines, tabs, etc.), strips quotes ('"', "'") and
+    path separators ('/', '\\'), trims whitespace, and caps length. Returns None if
+    the resulting string is empty.
     """
     if not filename:
         return None
     unquoted = urllib.parse.unquote(filename)
     cleaned = "".join(
-        c for c in unquoted if c not in ('"', "'") and not unicodedata.category(c).startswith("C")
+        c
+        for c in unquoted
+        if c not in ('"', "'", "\\", "/") and not unicodedata.category(c).startswith("C")
     ).strip()
     if not cleaned:
         return None
@@ -57,12 +60,20 @@ def sanitize_display_name(
 def ascii_filename(filename: str) -> str:
     """ASCII fallback for Content-Disposition filename using NFKD decomposition."""
     normalized = unicodedata.normalize("NFKD", filename)
-    return normalized.encode("ascii", "ignore").decode("ascii")
+    ascii_only = normalized.encode("ascii", "ignore").decode("ascii")
+    return "".join(
+        c
+        for c in ascii_only
+        if c not in ('"', "'", "\\", "/") and not unicodedata.category(c).startswith("C")
+    ).strip()
 
 
 def inline_content_disposition(filename: str) -> str:
     """Build an RFC 6266 / RFC 5987 Content-Disposition header with ASCII fallback and UTF-8 encoding."""
-    fallback = ascii_filename(filename) or "document.pdf"
+    fallback = ascii_filename(filename)
+    stem = fallback.rsplit(".", 1)[0] if "." in fallback else fallback
+    if not fallback or fallback.startswith(".") or not any(c.isalnum() for c in stem):
+        fallback = "document.pdf"
     encoded = urllib.parse.quote(filename, safe="")
     return f"inline; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
 

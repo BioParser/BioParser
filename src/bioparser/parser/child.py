@@ -57,7 +57,15 @@ async def run_child(module: str, *args: str) -> tuple[int | None, bytes]:
             child.kill()
         await child.wait()
         raise
-    text = stderr.decode("utf-8", "replace").strip()
-    if text:
-        LOGGER.warning("%s", text)
+    if stderr:
+        # Never log raw subprocess stderr verbatim: parser libraries may quote PDF text
+        # or file contents into warnings/errors.
+        LOGGER.warning(
+            "parser child emitted stderr",
+            extra={
+                "child_module": module,
+                "returncode": child.returncode,
+                "stderr_bytes": len(stderr),
+            },
+        )
     return child.returncode, stdout

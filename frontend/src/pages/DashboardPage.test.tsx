@@ -426,6 +426,16 @@ describe("Dashboard", () => {
     );
     await screen.findByRole("link", { name: "first.pdf" });
   });
+
+  it.each(["javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "not-a-url"])(
+    "omits Grafana link when VITE_GRAFANA_URL has an unsafe scheme (%s)",
+    async (badUrl) => {
+      vi.stubEnv("VITE_GRAFANA_URL", badUrl);
+      mount();
+      expect(screen.queryByRole("link", { name: /Open Grafana/ })).toBeNull();
+      await screen.findByRole("link", { name: "first.pdf" });
+    },
+  );
 });
 
 // Fake timers exercise the actual query scheduling and visibility events.

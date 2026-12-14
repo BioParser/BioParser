@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 
 from bioparser.ets.numbers import normalize_decimal_text
 from bioparser.extract.backend.default.linker import (
@@ -133,15 +134,30 @@ def _cite_taxon(needle: str, sources: Sequence[TextSource]) -> Citation | None:
     return None
 
 
+_MAX_DECIMAL_TOKEN_LEN = 64
+_MAX_DECIMAL_EXPONENT = 100
+_MAX_REFERENCE_LEN = 300
+_MAX_REFERENCE_TOKENS = 24
+
+
+@lru_cache(maxsize=256)
+def _flex_reference_pattern(tokens: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile(r"[^\w\n]{0,5}".join(re.escape(t) for t in tokens), re.IGNORECASE)
+
+
 def _canon_decimal(token: str) -> str | None:
+    if len(token) > _MAX_DECIMAL_TOKEN_LEN:
+        return None
     token = token.replace("−", "-")
     cleaned = (
         token.replace(",", "") if token.count(",") > 1 or "." in token else token.replace(",", ".")
     )
     try:
         dec = Decimal(cleaned)
-        return format(dec.normalize(), "f") if dec.is_finite() else None
-    except InvalidOperation:
+        if not dec.is_finite() or abs(dec.adjusted()) > _MAX_DECIMAL_EXPONENT:
+            return None
+        return format(dec.normalize(), "f")
+    except (InvalidOperation, ArithmeticError):
         return None
 
 
@@ -224,20 +240,21 @@ def _cite_reference(value: str, sources: Sequence[TextSource]) -> CitationOrCorr
         return None
     if cited := _cite_text(value, sources):
         return cited
-    tokens = re.findall(r"[A-Za-z0-9]+", value)
-    if len(tokens) >= 2:
-        flex = re.compile(r"[^\w\n]{0,5}".join(re.escape(t) for t in tokens), re.IGNORECASE)
-        for source in sources:
-            if (m := flex.search(source[1])) and _bounded(source[1], m.start(), m.end()):
-                start, end = m.start(), m.end()
-                matched = source[1][start:end]
-                if (
-                    matched.count("(") > matched.count(")")
-                    and end < len(source[1])
-                    and source[1][end] == ")"
-                ):
-                    end += 1
-                return _make_citation(source, start, end)
+    if len(value) <= _MAX_REFERENCE_LEN:
+        tokens = re.findall(r"[A-Za-z0-9]+", value)
+        if 2 <= len(tokens) <= _MAX_REFERENCE_TOKENS:
+            flex = _flex_reference_pattern(tuple(tokens))
+            for source in sources:
+                if (m := flex.search(source[1])) and _bounded(source[1], m.start(), m.end()):
+                    start, end = m.start(), m.end()
+                    matched = source[1][start:end]
+                    if (
+                        matched.count("(") > matched.count(")")
+                        and end < len(source[1])
+                        and source[1][end] == ")"
+                    ):
+                        end += 1
+                    return _make_citation(source, start, end)
     return None
 
 

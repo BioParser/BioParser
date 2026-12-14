@@ -21,7 +21,7 @@ os.environ.setdefault("BIOPARSER_DATABASE_URL", "postgresql://bioparser@localhos
 os.environ.setdefault("BIOPARSER_ARTIFACT_STORAGE_PATH", "/tmp")
 
 from bioparser.api import config
-from bioparser.api.app import app
+from bioparser.api.app import app, reset_readiness_cache
 from bioparser.logging_config import HANDLER_NAME
 from bioparser.services.vllm import config as vllm_config
 from bioparser.services.vllm import vllm as vllm_module
@@ -62,9 +62,11 @@ def default_test_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def reset_api_settings_cache() -> Generator[None]:
     if hasattr(config.get_api_settings, "cache_clear"):
         config.get_api_settings.cache_clear()
+    reset_readiness_cache()
     yield
     if hasattr(config.get_api_settings, "cache_clear"):
         config.get_api_settings.cache_clear()
+    reset_readiness_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -80,10 +82,13 @@ def reset_vllm_settings_cache() -> Generator[None]:
 def vllm_transport(monkeypatch: pytest.MonkeyPatch) -> Callable[[Handler], None]:
     def install(handler: Handler) -> None:
         def client(**kwargs: Any) -> AsyncOpenAI:
-            return AsyncOpenAI(
-                **kwargs,
-                http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
-            )
+            if "http_client" not in kwargs:
+                kwargs["http_client"] = httpx2.AsyncClient(
+                    transport=httpx2.MockTransport(handler),
+                    trust_env=False,
+                    follow_redirects=False,
+                )
+            return AsyncOpenAI(**kwargs)
 
         def http_client(**kwargs: Any) -> httpx2.AsyncClient:
             return httpx2.AsyncClient(

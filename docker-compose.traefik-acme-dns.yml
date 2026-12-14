@@ -17,6 +17,9 @@ services:
     build:
       context: .
       dockerfile: docker/traefik-acme.Dockerfile
+    # Security: dns.env must only set non-secret config and lego *_FILE variables pointing
+    # into /run/secrets/acme-dns/ (never raw API tokens), because container environment
+    # variables are visible via Docker inspect. See docker/traefik-acme/dns.env.example.
     env_file:
       - ${TRAEFIK_ACME_DNS_ENV_FILE}
     environment:

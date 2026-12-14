@@ -37,7 +37,7 @@ from bioparser.services.vllm.vllm import (
 
 LOGGER = logging.getLogger(__name__)
 
-_NO_TOKEN = "no"
+_NO_TOKEN = "no"  # noqa: S105 - LLM abstention gate token, not a password
 
 
 def article_citation(records: Sequence[Mapping[str, str]]) -> str | None:

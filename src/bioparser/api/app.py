@@ -4,12 +4,14 @@ import logging
 import os
 import socket
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, ValidationError
@@ -98,7 +100,7 @@ from .job_responses import (
     job_body_full,
     job_ets_rows,
 )
-from .middleware import TypedRequestBodyLimitMiddleware
+from .middleware import SecurityHeadersMiddleware, TypedRequestBodyLimitMiddleware
 from .schema import (
     AcceptedJobResponse,
     CancelJobResponse,
@@ -170,13 +172,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 timeout_s=redis_timeout,
             )
             app.state.parse_queue = parse_queue
+            app.state.parse_queue_redis_url = redis_url
 
             app.state.artifact_storage = FileSystemArtifactStorage(
                 root_path=settings.artifact_storage_path
             )
+            reset_readiness_cache()
 
         yield
     finally:
+        reset_readiness_cache()
         async with _failure_logged_redacted("shutdown"):
             await database.aclose()
 
@@ -196,9 +201,11 @@ app.add_middleware(
     TypedRequestBodyLimitMiddleware,
     max_body_size=max_body_bytes(),
 )
-# Added last, so it runs first: a request without the key gets 401 before the body
+# Added after body limit so a request without the key gets 401 before the body
 # limit, the form parser or a route reads any of its body.
 app.add_middleware(ApiKeyMiddleware)
+# Added last so every HTTP response (including 401 and 413) gets baseline security headers.
+app.add_middleware(SecurityHeadersMiddleware)
 add_ui_routes(app)
 
 
@@ -628,6 +635,9 @@ async def get_document_file(request: Request, checksum: str) -> Response:
         media_type="application/pdf",
         headers={
             "Content-Disposition": inline_content_disposition(filename),
+            # Isolate untrusted uploaded PDFs in a null-origin sandbox so no browser
+            # PDF viewer script or content-type quirk can reach same-origin storage/API keys.
+            "Content-Security-Policy": "sandbox; default-src 'none'",
             "Cache-Control": _IMMUTABLE,
         },
     )
@@ -1092,6 +1102,40 @@ async def _check_storage(path: str, timeout: float) -> bool:
         return False
 
 
+class _ReadinessCacheEntry(NamedTuple):
+    key: tuple[str, str, str, float]
+    expires_at: float
+    unavailable: tuple[str, ...]
+
+
+_READINESS_CACHE: _ReadinessCacheEntry | None = None
+_READINESS_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+
+
+def reset_readiness_cache() -> None:
+    """Clear the cached /ready result (used on lifespan transitions and in tests)."""
+    global _READINESS_CACHE
+    _READINESS_CACHE = None
+
+
+def _readiness_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _READINESS_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _READINESS_LOCKS[loop] = lock
+    return lock
+
+
+async def _check_redis(settings: config.ApiSettings, timeout: float) -> bool:
+    parse_queue = getattr(app.state, "parse_queue", None)
+    configured_url = getattr(app.state, "parse_queue_redis_url", None)
+    if isinstance(parse_queue, DramatiqJobSubmitter) and configured_url == str(settings.redis_url):
+        return await parse_queue.ping(timeout)
+    redis_url = settings.redis_url
+    return await _check_tcp(redis_url.host, redis_url.port or 6379, timeout)
+
+
 @app.get(
     "/ready",
     response_model=ReadinessResponse,
@@ -1103,7 +1147,7 @@ async def _check_storage(path: str, timeout: float) -> bool:
     },
 )
 async def readiness() -> ReadinessResponse:
-    unavailable: list[str] = []
+    global _READINESS_CACHE
 
     try:
         settings = config.get_api_settings()
@@ -1114,17 +1158,46 @@ async def readiness() -> ReadinessResponse:
         ) from exc
 
     timeout = settings.dependency_check_timeout_seconds
-
-    redis = settings.redis_url
-    results = await asyncio.gather(
-        _check_tcp(redis.host, redis.port or 6379, timeout),
-        _check_postgres(timeout),
-        _check_storage(settings.artifact_storage_path, timeout),
+    ttl = settings.readiness_cache_ttl_seconds
+    cache_key = (
+        str(settings.redis_url),
+        str(settings.database_url),
+        settings.artifact_storage_path,
+        timeout,
     )
 
-    for name, ready in zip(("redis", "postgres", "storage"), results, strict=True):
-        if not ready:
-            unavailable.append(name)
+    now = time.monotonic()
+    cached = _READINESS_CACHE
+    if ttl > 0 and cached is not None and cached.key == cache_key and now < cached.expires_at:
+        unavailable = list(cached.unavailable)
+    else:
+        async with _readiness_lock():
+            now = time.monotonic()
+            cached = _READINESS_CACHE
+            if (
+                ttl > 0
+                and cached is not None
+                and cached.key == cache_key
+                and now < cached.expires_at
+            ):
+                unavailable = list(cached.unavailable)
+            else:
+                results = await asyncio.gather(
+                    _check_redis(settings, timeout),
+                    _check_postgres(timeout),
+                    _check_storage(settings.artifact_storage_path, timeout),
+                )
+                unavailable = [
+                    name
+                    for name, ready in zip(("redis", "postgres", "storage"), results, strict=True)
+                    if not ready
+                ]
+                if ttl > 0:
+                    _READINESS_CACHE = _ReadinessCacheEntry(
+                        key=cache_key,
+                        expires_at=time.monotonic() + ttl,
+                        unavailable=tuple(unavailable),
+                    )
 
     if unavailable:
         raise HTTPException(

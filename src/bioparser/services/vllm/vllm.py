@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import math
 from collections.abc import Awaitable, Sequence
@@ -26,6 +27,9 @@ from bioparser.logging_config import stopwatch
 from .config import get_settings
 
 LOGGER = logging.getLogger(__name__)
+
+# Cap /tokenize responses so a misbehaving or compromised upstream cannot OOM the worker.
+MAX_TOKENIZE_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 class VLLMError(RuntimeError):
@@ -61,17 +65,27 @@ class VLLMService:
         settings = get_settings()
 
         api_key = settings.vllm_api_key.get_secret_value()
+        # vLLM is an internal service: never route prompts or API keys through
+        # environment proxies (HTTP_PROXY/HTTPS_PROXY) or follow 3xx redirects.
+        openai_http = AsyncClient(
+            timeout=settings.vllm_request_timeout_seconds,
+            trust_env=False,
+            follow_redirects=False,
+        )
         self.client = AsyncOpenAI(
             base_url=settings.vllm_base_url,
             api_key=api_key,
             timeout=settings.vllm_request_timeout_seconds,
             max_retries=0,
+            http_client=openai_http,
         )
         # /tokenize is on the server root, next to /v1.
         self._http = AsyncClient(
             base_url=_server_root(settings.vllm_base_url),
             timeout=settings.vllm_request_timeout_seconds,
             headers={"Authorization": f"Bearer {api_key}"},
+            trust_env=False,
+            follow_redirects=False,
         )
 
         self.model: str | None = None
@@ -136,21 +150,34 @@ class VLLMService:
         """POST ``/tokenize`` on the server root, forgetting cached model on 404."""
         model = await self.get_model()
         try:
-            response = await self._http.post("/tokenize", json={"model": model, **payload})
+            async with self._http.stream(
+                "POST", "/tokenize", json={"model": model, **payload}
+            ) as response:
+                status_code = response.status_code
+                if status_code == 404:
+                    async with self._lock:
+                        if self.model == model:
+                            self._forget_model()
+                    raise VLLMError("vLLM tokenize failed: 404")
+                if status_code in (400, 422):
+                    raise VLLMRequestRejectedError(f"vLLM tokenize rejected: {status_code}")
+                if not response.is_success:
+                    raise VLLMError(f"vLLM tokenize failed: {status_code}")
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > MAX_TOKENIZE_RESPONSE_BYTES:
+                        raise VLLMError(
+                            f"vLLM tokenize response exceeded {MAX_TOKENIZE_RESPONSE_BYTES} bytes"
+                        )
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
         except HTTPError as exc:
             raise VLLMError(f"vLLM tokenize failed: {type(exc).__name__}") from exc
-        if response.status_code == 404:
-            async with self._lock:
-                if self.model == model:
-                    self._forget_model()
-            raise VLLMError("vLLM tokenize failed: 404")
-        if response.status_code in (400, 422):
-            raise VLLMRequestRejectedError(f"vLLM tokenize rejected: {response.status_code}")
-        if response.status_code >= 400:
-            raise VLLMError(f"vLLM tokenize failed: {response.status_code}")
         try:
-            body = response.json()
-        except ValueError as exc:
+            body = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
             raise VLLMError("vLLM tokenize response was not valid JSON") from exc
         if not isinstance(body, dict):
             raise VLLMError("vLLM tokenize response was not an object")

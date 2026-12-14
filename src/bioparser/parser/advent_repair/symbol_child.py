@@ -19,11 +19,37 @@ from bioparser.parser.child import configure_child_logging, run_child
 from bioparser.parser.models import RepairStatus
 
 LOGGER = logging.getLogger(__name__)
+# Soft/hard virtual-address-space ceiling for the child process on POSIX, kept below the
+# 2 GiB parser-worker container ceiling so a malformed PDF hits the child limit before
+# the cgroup OOM-killer terminates the parent worker.
+_CHILD_MEMORY_LIMIT_BYTES = 1536 * 1024 * 1024
+
+
+def _apply_memory_limit() -> None:
+    try:
+        import resource
+    except ImportError:
+        return
+    rlimit_as = getattr(resource, "RLIMIT_AS", None)
+    if rlimit_as is None:
+        return
+    try:
+        soft, hard = resource.getrlimit(rlimit_as)
+        new_hard = (
+            _CHILD_MEMORY_LIMIT_BYTES
+            if hard == resource.RLIM_INFINITY
+            else min(hard, _CHILD_MEMORY_LIMIT_BYTES)
+        )
+        new_soft = new_hard if soft == resource.RLIM_INFINITY else min(soft, new_hard)
+        resource.setrlimit(rlimit_as, (new_soft, new_hard))
+    except (OSError, ValueError):
+        return
 
 
 def main(argv: list[str] | None = None) -> None:
     """Repair the PDF named on the command line and write it to the output path."""
     configure_child_logging()
+    _apply_memory_limit()
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 2:
         raise SystemExit(1)

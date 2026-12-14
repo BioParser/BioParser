@@ -29,6 +29,12 @@ _MINERU_MATH_COLLAPSE_VERSION = 8
 _SKIP_ROLES = frozenset({BlockRole.HEADER, BlockRole.FOOTER, BlockRole.REFERENCE})
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+# Neutralize ChatML/Qwen special control token delimiters (<|...|>) and prompt/model
+# wrapper tags (<article>, <context>, <think>, <tool_call>) in untrusted PDF text.
+_PROMPT_WRAPPER_TAG = re.compile(
+    r"<(/?(?:article|context|think|tool_call)(?:\s[^>]*)?)>",
+    re.IGNORECASE,
+)
 _IMAGE = re.compile(r"!\[([^\[\]]*)\]\([^()]*\)")
 _BLANK_RUNS = re.compile(r"\n{3,}")
 _MATH = re.compile(r"\$([^$\n]+)\$")
@@ -680,6 +686,14 @@ def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: boo
     )
 
 
+def sanitize_prompt_text(text: str) -> str:
+    """Neutralize ChatML special token delimiters and wrapper tags in untrusted document text."""
+    # Escape delimiters directly so nested sequences like "<|<|x|>im_end|>" cannot
+    # collapse into a valid special token.
+    text = text.replace("<|", "&lt;|").replace("|>", "|&gt;")
+    return _PROMPT_WRAPPER_TAG.sub(r"&lt;\1&gt;", text)
+
+
 def build_block_prompts_from_markdown(
     cleaned: str,
     *,
@@ -691,14 +705,14 @@ def build_block_prompts_from_markdown(
     if not blocks:
         return []
     if len(blocks) == 1:
-        return [f"<article>\n{blocks[0].strip()}\n</article>"]
-    head = article_head(cleaned)
+        return [f"<article>\n{sanitize_prompt_text(blocks[0].strip())}\n</article>"]
+    safe_head = sanitize_prompt_text(article_head(cleaned))
+    safe_blocks = [sanitize_prompt_text(b) for b in blocks]
     prompts: list[str] = []
-    for i, block in enumerate(blocks, start=1):
-        block_head = enrich_head(blocks, i - 1, head, doc_header=doc_header)
-        pieces = (
-            [block_head.strip(), block.strip()] if i > 1 and block_head.strip() else [block.strip()]
-        )
+    for i, safe_block_raw in enumerate(safe_blocks, start=1):
+        block_head = enrich_head(safe_blocks, i - 1, safe_head, doc_header=doc_header)
+        safe_block = safe_block_raw.strip()
+        pieces = [block_head.strip(), safe_block] if i > 1 and block_head.strip() else [safe_block]
         prompts.append(
             f'<article part="{i}/{len(blocks)}">\n' + "\n\n[...]\n\n".join(pieces) + "\n</article>"
         )

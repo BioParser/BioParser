@@ -20,6 +20,10 @@ spec:
     spec:
       # No container uses the Kubernetes API, and MinerU reads no secret.
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: mineru-cpu
           image: mineru:cpu
@@ -72,3 +76,8 @@ spec:
             limits:
               cpu: "4"
               memory: "12Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]

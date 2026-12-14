@@ -11,8 +11,11 @@ http:
         - "web"
       service: "bioparser"
       middlewares:
+        # Security headers run first so 429 and 413 responses also carry HSTS and nosniff.
         # The rate limit also limits the API keys that a client can try.
+        - "bioparser-headers"
         - "bioparser-ratelimit"
+        - "bioparser-bodylimit"
       # No tls section: the router sends plain HTTP, and a router with a tls
       # section accepts only TLS requests.
 
@@ -29,6 +32,19 @@ http:
         sourceCriterion:
           ipStrategy:
             depth: 1
+    bioparser-bodylimit:
+      buffering:
+        # 21 MiB: slightly above the 20 MiB upload ceiling plus multipart overhead.
+        maxRequestBodyBytes: 22020096
+    bioparser-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        # The OpenShift edge Route terminates TLS before forwarding HTTP to Traefik.
+        forceSTSHeader: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "no-referrer"
 
   services:
     bioparser:

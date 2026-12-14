@@ -32,6 +32,17 @@ from bioparser.services.mineru.client import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+}
+_PDF_HEADERS = {
+    **_SECURITY_HEADERS,
+    "Content-Security-Policy": "sandbox; default-src 'none'",
+    "Content-Disposition": 'inline; filename="document.pdf"',
+}
 logger = logging.getLogger(__name__)
 
 
@@ -92,13 +103,28 @@ async def _parse_or_http_error(
         parser = get_parser(backend, mineru_tier=mineru_tier)
         return await parse_pdf_bytes(parser, pdf_bytes)
     except ParserBackendUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("pdfviewer backend unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Parser backend unavailable") from exc
     except UnsupportedDocumentError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        logger.warning("pdfviewer unsupported document: %s", type(exc).__name__)
+        raise HTTPException(status_code=400, detail="Unsupported or invalid PDF document") from exc
     except ParserTimeoutError as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
+        logger.warning("pdfviewer parse timed out")
+        raise HTTPException(status_code=504, detail="Parser timed out") from exc
     except ParserProcessError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        logger.warning("pdfviewer parse failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Parser failed") from exc
+
+
+async def _read_bounded_body(request: Request, limit: int = MAX_UPLOAD_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413, detail=f"Request body exceeds {limit} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _load_path(path: Path, backend: str, mineru_tier: MinerUTier) -> _Document:
@@ -187,19 +213,27 @@ def create_app(
     def get_document() -> Response:
         if store.document is None:
             raise HTTPException(status_code=404, detail="No document loaded")
-        return Response(content=store.document.pdf_bytes, media_type="application/pdf")
+        return Response(
+            content=store.document.pdf_bytes,
+            media_type="application/pdf",
+            headers=_PDF_HEADERS,
+        )
 
     @app.post("/parse")
     async def parse_upload(request: Request) -> Response:
         backend, tier, cache_key = _parse_target(request, store)
-        pdf_bytes = await request.body()
+        pdf_bytes = await _read_bounded_body(request)
         if not pdf_bytes:
             raise HTTPException(status_code=400, detail="Empty request body")
         artifact = await _parse_or_http_error(pdf_bytes, backend, tier)
         store.backend = backend
         store.mineru_tier = tier
         store.document = _Document(pdf_bytes=pdf_bytes, artifacts={cache_key: artifact})
-        return Response(content=artifact.model_dump_json(), media_type="application/json")
+        return Response(
+            content=artifact.model_dump_json(),
+            media_type="application/json",
+            headers=_SECURITY_HEADERS,
+        )
 
     @app.post("/reparse")
     async def reparse_current(request: Request) -> Response:
@@ -211,11 +245,15 @@ def create_app(
         store.backend = backend
         store.mineru_tier = tier
         document.artifacts[cache_key] = artifact
-        return Response(content=artifact.model_dump_json(), media_type="application/json")
+        return Response(
+            content=artifact.model_dump_json(),
+            media_type="application/json",
+            headers=_SECURITY_HEADERS,
+        )
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers=_SECURITY_HEADERS)
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

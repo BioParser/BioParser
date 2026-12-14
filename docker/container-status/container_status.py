@@ -25,6 +25,7 @@ import os
 import re
 import signal
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -80,7 +81,8 @@ EXIT_CODE_HINTS: Final[Mapping[int, str]] = {
 }
 
 DEFAULT_DOCKER_HOST: Final = "tcp://docker-api:2375"
-DEFAULT_HEARTBEAT: Final = Path("/tmp/container-status.heartbeat")
+DEFAULT_HEARTBEAT: Final = Path(tempfile.gettempdir()) / "container-status.heartbeat"
+MAX_DOCKER_API_RESPONSE_BYTES: Final = 16 * 1024 * 1024
 
 _HEALTH_IN_STATUS: Final = re.compile(r"\((healthy|unhealthy|health: starting)\)")
 _EXIT_CODE_IN_STATUS: Final = re.compile(r"^(?:Exited|Restarting) \((-?\d+)\)")
@@ -271,11 +273,15 @@ class DockerAPI:
         try:
             connection.request("GET", f"{path}?{urlencode(query)}")
             response = connection.getresponse()
-            body = response.read()
+            body = response.read(MAX_DOCKER_API_RESPONSE_BYTES + 1)
         except (OSError, http.client.HTTPException) as exc:
             raise DockerAPIError(f"GET {path} failed: {type(exc).__name__}: {exc}") from exc
         finally:
             connection.close()
+        if len(body) > MAX_DOCKER_API_RESPONSE_BYTES:
+            raise DockerAPIError(
+                f"GET {path} response exceeded {MAX_DOCKER_API_RESPONSE_BYTES} bytes"
+            )
         if response.status != HTTPStatus.OK:
             reason = body[:200].decode(errors="replace").strip()
             raise DockerAPIError(f"GET {path} returned HTTP {response.status}: {reason}")

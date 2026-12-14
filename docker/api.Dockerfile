@@ -62,25 +62,26 @@ RUN npm run build
 
 FROM base AS api-dev
 
+# Numeric user: OpenShift runs the container as a random UID in group 0.
 RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid 10001 --no-create-home \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /home/app --no-create-home \
         --shell /usr/sbin/nologin app \
-    && mkdir -p /data \
-    && chown app:app /data
+    && install -d -o 10001 -g 0 -m 0770 /home/app /data
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/src \
+    HOME=/home/app \
     BIOPARSER_UI_DIST_PATH=/app/ui
 
 WORKDIR /app
 
-COPY --from=build --chown=app:app /app/.venv /app/.venv
+COPY --from=build /app/.venv /app/.venv
 
 COPY --from=ui /ui/dist /app/ui
 
-USER app:app
+USER 10001:10001
 
 EXPOSE 8080
 
@@ -94,25 +95,26 @@ CMD ["uvicorn", "bioparser.api.app:app", "--reload", "--reload-dir", "/src", "--
 
 FROM base AS runtime
 
+# Numeric user: OpenShift runs the container as a random UID in group 0.
 RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid 10001 --no-create-home \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /home/app --no-create-home \
         --shell /usr/sbin/nologin app \
-    && mkdir -p /data \
-    && chown app:app /data
+    && install -d -o 10001 -g 0 -m 0770 /home/app /data
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
+    HOME=/home/app \
     BIOPARSER_UI_DIST_PATH=/app/ui
 
 WORKDIR /app
 
-# Non-editable install: the project lives in the venv, so src is not copied.
-COPY --from=build --chown=app:app /app/.venv /app/.venv
+# Non-editable install owned by root: the runtime user only reads the venv.
+COPY --from=build /app/.venv /app/.venv
 
 # The built UI. Owned by root: the app user only reads it.
 COPY --from=ui /ui/dist /app/ui
 
-USER app:app
+USER 10001:10001
 
 EXPOSE 8080
 

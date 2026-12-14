@@ -178,6 +178,30 @@ def _word_boundary_before(text: str, pos: int) -> bool:
     return pos == 0 or not (text[pos - 1].isascii() and text[pos - 1].isalnum())
 
 
+_MAX_TRAIT_LABEL_LEN = 120
+
+
+@lru_cache(maxsize=256)
+def _compiled_label_patterns(
+    label: str,
+) -> tuple[
+    re.Pattern[str],
+    tuple[tuple[int, re.Pattern[str]], ...],
+    re.Pattern[str],
+    re.Pattern[str],
+]:
+    lab = _label_pattern(label)
+    return (
+        re.compile(lab),
+        (
+            (0, re.compile(rf"{lab}\s*[=:]\s*([A-Za-z][^;.\n(),]*)")),
+            (1, re.compile(rf"{lab}\s*\(\s*([a-z][^)]{{2,60}})\)")),
+        ),
+        re.compile(rf"{lab}(?:\s*[–—]\s*|\s+-\s*|\s*-\s+|,\s+)([A-Za-z][^;.\n(),]*)"),
+        re.compile(rf"\(\s*{lab}\s*\)"),
+    )
+
+
 def defined_trait_name(label: str, text: str) -> str:
     """Expand an article-defined trait label ('FA' -> 'forearm length'), or keep a full name."""
     label = label.strip()
@@ -186,40 +210,36 @@ def defined_trait_name(label: str, text: str) -> str:
     words = label.split()
     if len(words) >= 2 and not is_trait_abbreviation(words[0]) and _MEASUREMENT_WORD.search(label):
         return label
-    lab = _label_pattern(label)
     candidates: list[tuple[int, int, str]] = []
-    if text and re.search(lab, text):
-        for rank, pattern in (
-            (0, rf"{lab}\s*[=:]\s*([A-Za-z][^;.\n(),]*)"),
-            (1, rf"{lab}\s*\(\s*([a-z][^)]{{2,60}})\)"),
-        ):
-            for match in re.finditer(pattern, text):
+    if text and len(label) <= _MAX_TRAIT_LABEL_LEN:
+        lab_re, ranked_patterns, dash_re, paren_re = _compiled_label_patterns(label)
+        if lab_re.search(text):
+            for rank, pattern in ranked_patterns:
+                for match in pattern.finditer(text):
+                    if not _word_boundary_before(text, match.start()):
+                        continue
+                    name = _trim_trait_phrase(match.group(1))
+                    if name and not is_trait_abbreviation(name.split()[0]):
+                        measured = 0 if _MEASUREMENT_WORD.search(name) else 2
+                        candidates.append((rank + measured, match.start(), name))
+            for match in dash_re.finditer(text):
                 if not _word_boundary_before(text, match.start()):
+                    continue
+                prefix = text[max(0, match.start() - 8) : match.start()]
+                if not (match.start() == 0 or _LIST_DELIM_BEFORE.search(prefix)):
                     continue
                 name = _trim_trait_phrase(match.group(1))
                 if name and not is_trait_abbreviation(name.split()[0]):
                     measured = 0 if _MEASUREMENT_WORD.search(name) else 2
-                    candidates.append((rank + measured, match.start(), name))
-        for match in re.finditer(
-            rf"{lab}(?:\s*[–—]\s*|\s+-\s*|\s*-\s+|,\s+)([A-Za-z][^;.\n(),]*)", text
-        ):
-            if not _word_boundary_before(text, match.start()):
-                continue
-            prefix = text[max(0, match.start() - 8) : match.start()]
-            if not (match.start() == 0 or _LIST_DELIM_BEFORE.search(prefix)):
-                continue
-            name = _trim_trait_phrase(match.group(1))
-            if name and not is_trait_abbreviation(name.split()[0]):
-                measured = 0 if _MEASUREMENT_WORD.search(name) else 2
-                candidates.append((measured, match.start(), name))
-        for match in re.finditer(rf"\(\s*{lab}\s*\)", text):
-            lo = max(0, match.start() - 85)
-            prefix = text[lo : match.start()]
-            if pm := _PAREN_NAME_BEFORE.search(prefix):
-                name = _trim_trait_phrase(pm.group(1))
-                if name and not is_trait_abbreviation(name.split()[0]):
-                    measured = 0 if _MEASUREMENT_WORD.search(name) else 2
-                    candidates.append((1 + measured, lo + pm.start(), name))
+                    candidates.append((measured, match.start(), name))
+            for match in paren_re.finditer(text):
+                lo = max(0, match.start() - 85)
+                prefix = text[lo : match.start()]
+                if pm := _PAREN_NAME_BEFORE.search(prefix):
+                    name = _trim_trait_phrase(pm.group(1))
+                    if name and not is_trait_abbreviation(name.split()[0]):
+                        measured = 0 if _MEASUREMENT_WORD.search(name) else 2
+                        candidates.append((1 + measured, lo + pm.start(), name))
     if candidates:
         return min(candidates)[2]
     if not is_trait_abbreviation(words[0]) and re.search(r"[a-z]{3}", label):

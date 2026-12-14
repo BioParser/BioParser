@@ -15,9 +15,15 @@ permissions:
   contents: read # fetch the commit those checks ran on
   packages: write # push images
 
+# Queue image builds rather than racing concurrent pushes to :latest / :cpu tags.
+concurrency:
+  group: deploy-images
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Build and push images
+    timeout-minutes: 45
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push'
@@ -27,6 +33,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

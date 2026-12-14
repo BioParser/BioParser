@@ -40,7 +40,7 @@ Phases apply in this order (default apply uses the full list):
   7. logging     Loki, Alloy and Grafana (manifests/logging/), and their ConfigMaps
   8. traefik     Traefik (manifests/traefik/) and its ConfigMap
   9. route       api-route.yaml to Traefik (course host for ${DEFAULT_OKD_NAMESPACE})
- 10. netpol      NetworkPolicies: the allow policies, then deny-all-ingress
+ 10. netpol      NetworkPolicies: the allow policies, then deny-all-ingress and deny-all-egress
 
 Not in the default apply:
   rbac           The ServiceAccount, Role and RoleBinding of Alloy. An admin of the project
@@ -189,7 +189,9 @@ files_for_phase() {
       ;;
     netpol)
       gather_allow_policies
-      emit_required_files "$MANIFESTS/networkpolicies/deny-all-ingress.yaml"
+      emit_required_files \
+        "$MANIFESTS/networkpolicies/deny-all-ingress.yaml" \
+        "$MANIFESTS/networkpolicies/deny-all-egress.yaml"
       ;;
     rbac)
       emit_required_files "$MANIFESTS/logging/alloy-rbac.yaml"

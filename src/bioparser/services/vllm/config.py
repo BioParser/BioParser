@@ -3,6 +3,8 @@ from functools import lru_cache
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from bioparser.docker_secrets import SECRETS_DIR
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -10,6 +12,7 @@ class Settings(BaseSettings):
         env_prefix="BIOPARSER_",
         extra="ignore",
         hide_input_in_errors=True,
+        secrets_dir=SECRETS_DIR,
     )
 
     vllm_base_url: str = "http://localhost:8000/v1"

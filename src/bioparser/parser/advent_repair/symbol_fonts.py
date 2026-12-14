@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -46,6 +47,14 @@ _REPLACEMENT = "\ufffd"
 # A dropped drawing (the square-root bar) becomes U+0000,
 # which the parser can replace or handle as needed.
 _DROP = "\u0000"
+# Safety bounds for untrusted PDF font structures.
+_MAX_FORM_DEPTH = 16
+_MAX_PAGE_XOBJECT_VISITS = 1024
+_MAX_CHAR_CODE = 65535
+_MAX_DIFFERENCES_ITEMS = 1024
+_MAX_FONT_STREAM_BYTES = 4 * 1024 * 1024
+_MAX_FILTER_CHAIN = 8
+_MAX_TYPE1_HEADER_TOKENS = 4096
 
 
 @dataclass(frozen=True)
@@ -227,7 +236,11 @@ def _fonts(data: bytes) -> list[_Font]:
     return list(found.values())
 
 
-def _collect_fonts(resources: object, found: dict[int, _Font], seen: set[int]) -> None:
+def _collect_fonts(
+    resources: object, found: dict[int, _Font], seen: set[int], depth: int = 0
+) -> None:
+    if depth > _MAX_FORM_DEPTH:
+        return
     resources = resolve1(resources)
     if not isinstance(resources, dict):
         return
@@ -246,7 +259,26 @@ def _collect_fonts(resources: object, found: dict[int, _Font], seen: set[int]) -
         xobject = resolve1(ref)
         if _literal_name(resolve1(_item(xobject, "Subtype"))) != "Form":
             continue
-        _collect_fonts(_item(xobject, "Resources"), found, seen)
+        _collect_fonts(_item(xobject, "Resources"), found, seen, depth + 1)
+
+
+def _font_streams_safe(font: dict[str, object]) -> bool:
+    """Validate ToUnicode, FontFile, and Differences bounds before invoking pdfminer."""
+    if "ToUnicode" in font:
+        to_unicode = resolve1(font.get("ToUnicode"))
+        if to_unicode is not None and _read_bounded_stream(to_unicode) is None:
+            return False
+    descriptor = resolve1(font.get("FontDescriptor"))
+    if isinstance(descriptor, dict) and "FontFile" in descriptor:
+        font_file = resolve1(descriptor.get("FontFile"))
+        if font_file is not None and _read_bounded_stream(font_file) is None:
+            return False
+    encoding = resolve1(font.get("Encoding"))
+    if isinstance(encoding, dict):
+        differences = resolve1(encoding.get("Differences"))
+        if isinstance(differences, list) and len(differences) > _MAX_DIFFERENCES_ITEMS:
+            return False
+    return True
 
 
 def _remember_font(ref: object, found: dict[int, _Font]) -> None:
@@ -258,6 +290,9 @@ def _remember_font(ref: object, found: dict[int, _Font]) -> None:
         return
     font = resolve1(ref)
     if not isinstance(font, dict):
+        return
+    if not _font_streams_safe(font):
+        LOGGER.warning("symbol font repair skipped a font with oversized or unsupported streams")
         return
     base = _base_name(resolve1(font.get("BaseFont")))
     cmap = _cmap_of(font)
@@ -304,15 +339,17 @@ def _slots(objid: int, font: dict[str, object]) -> list[_Slot]:
     last = resolve1(font.get("LastChar"))
     if not isinstance(first, int) or not isinstance(last, int):
         return []
+    first = max(0, first)
+    last = min(_MAX_CHAR_CODE, last)
+    if first > last:
+        return []
     # Claimed characters come from pdfminer, so a font with no encoding is read
     # the same way the parser reads it. A Type 1 font file supplies the names.
     reader = PDFResourceManager().get_font(objid, font)
     names = _glyph_names(font)
     slots: list[_Slot] = []
-    for code in range(first, last + 1):
-        name = names.get(code)
-        if name is None:
-            continue
+    for code in sorted(code for code in names if first <= code <= last):
+        name = names[code]
         slots.append(_Slot(code=code, name=name, claimed=_claimed(reader, code)))
     return slots
 
@@ -331,13 +368,69 @@ def _ink_count(font: dict[str, object]) -> int | None:
     return sum(1 for width in widths if isinstance(width, int | float) and width != 0)
 
 
+def _stream_filters(stream: object) -> list[tuple[object, object]]:
+    get_filters = getattr(stream, "get_filters", None)
+    if callable(get_filters):
+        raw_filters = get_filters()
+        if isinstance(raw_filters, list):
+            return [(resolve1(f), resolve1(p)) for f, p in raw_filters]
+    attrs = getattr(stream, "attrs", None)
+    if not isinstance(attrs, dict):
+        return []
+    flt = resolve1(attrs.get("Filter"))
+    parms = resolve1(attrs.get("DecodeParms"))
+    if flt is None:
+        return []
+    if isinstance(flt, list):
+        parm_list = parms if isinstance(parms, list) else [None] * len(flt)
+        return [
+            (resolve1(f), resolve1(parm_list[i]) if i < len(parm_list) else None)
+            for i, f in enumerate(flt)
+        ]
+    return [(flt, parms)]
+
+
+def _read_bounded_stream(stream: object) -> bytes | None:
+    """Decompress a PDF stream up to _MAX_FONT_STREAM_BYTES, rejecting oversized bombs."""
+    # Prefer already-decoded data only if pdfminer already decoded it safely.
+    decoded = getattr(stream, "data", None)
+    if isinstance(decoded, bytes):
+        return decoded if 0 < len(decoded) <= _MAX_FONT_STREAM_BYTES else None
+    rawdata = getattr(stream, "rawdata", None)
+    if not isinstance(rawdata, bytes):
+        return None
+    if len(rawdata) > _MAX_FONT_STREAM_BYTES:
+        return None
+    decipher = getattr(stream, "decipher", None)
+    if callable(decipher):
+        objid = getattr(stream, "objid", None)
+        genno = getattr(stream, "genno", None)
+        attrs = getattr(stream, "attrs", None)
+        if objid is not None and genno is not None:
+            rawdata = decipher(objid, genno, rawdata, attrs)
+            if not isinstance(rawdata, bytes) or len(rawdata) > _MAX_FONT_STREAM_BYTES:
+                return None
+    filters = _stream_filters(stream)
+    if len(filters) > _MAX_FILTER_CHAIN:
+        return None
+    data = rawdata
+    for flt, decode_parms in filters:
+        if _literal_name(flt) not in {"FlateDecode", "Fl"} or decode_parms:
+            return None
+        decomp = zlib.decompressobj()
+        try:
+            data = decomp.decompress(data, _MAX_FONT_STREAM_BYTES + 1)
+        except zlib.error:
+            return None
+        if len(data) > _MAX_FONT_STREAM_BYTES or decomp.unconsumed_tail:
+            return None
+    return data if data else None
+
+
 def _cmap_of(font: dict[str, object]) -> dict[int, str]:
     stream = resolve1(font.get("ToUnicode"))
-    read = getattr(stream, "get_data", None)
-    if not callable(read):
-        return {}
-    raw = read()
-    if not isinstance(raw, bytes) or not raw:
+    raw = _read_bounded_stream(stream)
+    if not raw:
         return {}
     parsed = FileUnicodeMap()
     CMapParser(parsed, io.BytesIO(raw)).run()
@@ -362,14 +455,15 @@ def _glyph_names(font: dict[str, object]) -> dict[int, str]:
         if not isinstance(differences, list):
             return names
         code = 0
-        for item in differences:
+        for item in differences[:_MAX_DIFFERENCES_ITEMS]:
             item = resolve1(item)
             if isinstance(item, int):
                 code = item
                 continue
             name = _literal_name(item)
             if name is not None:
-                names[code] = name
+                if 0 <= code <= _MAX_CHAR_CODE:
+                    names[code] = name
                 code += 1
         return names
     return _standard_names(literal or default)
@@ -391,24 +485,22 @@ def _embedded_names(font: dict[str, object]) -> dict[int, str] | None:
     if not isinstance(descriptor, dict) or "FontFile" not in descriptor:
         return None
     stream = resolve1(descriptor.get("FontFile"))
-    read = getattr(stream, "get_data", None)
-    if not callable(read):
-        return None
-    raw = read()
-    if not isinstance(raw, bytes) or not raw:
+    raw = _read_bounded_stream(stream)
+    if not raw:
         return None
     length = resolve1(stream.get("Length1")) if hasattr(stream, "get") else None
     if isinstance(length, int) and length > 0:
-        raw = raw[:length]
+        raw = raw[: min(length, _MAX_FONT_STREAM_BYTES)]
     parser = Type1FontHeaderParser(io.BytesIO(raw))
     names: dict[int, str] = {}
-    while True:
+    for _ in range(_MAX_TYPE1_HEADER_TOKENS):
         try:
             code, name = parser.nextobject()
         except PSEOF:
             return names
-        if isinstance(code, int) and isinstance(name, str):
+        if isinstance(code, int) and 0 <= code <= _MAX_CHAR_CODE and isinstance(name, str):
             names[code] = name
+    return names
 
 
 def _literal_name(value: object) -> str | None:
@@ -426,7 +518,8 @@ def _count_uses(pdf: pikepdf.Pdf, fonts: list[_Font]) -> int:
     by_id = {font.objid: font for font in fonts}
     missed = 0
     for index, page in enumerate(pdf.pages):
-        if not _count_container(page, page.get("/Resources"), index, by_id, set(), None):
+        budget = [_MAX_PAGE_XOBJECT_VISITS]
+        if not _count_container(page, page.get("/Resources"), index, by_id, set(), None, 0, budget):
             missed += 1
     return missed
 
@@ -438,14 +531,18 @@ def _count_container(
     by_id: dict[int, _Font],
     stack: set[tuple[int, int]],
     font: int | None,
+    depth: int,
+    budget: list[int],
 ) -> bool:
+    if depth > _MAX_FORM_DEPTH or budget[0] <= 0:
+        return True
     objgen = getattr(container, "objgen", None)
     if objgen in stack:
         return True
     if objgen is not None:
         stack.add(objgen)
     try:
-        return _count_operators(container, resources, page_index, by_id, stack, font)
+        return _count_operators(container, resources, page_index, by_id, stack, font, depth, budget)
     finally:
         if objgen is not None:
             stack.discard(objgen)
@@ -458,6 +555,8 @@ def _count_operators(
     by_id: dict[int, _Font],
     stack: set[tuple[int, int]],
     font: int | None,
+    depth: int,
+    budget: list[int],
 ) -> bool:
     # q and Q save and restore the font with the rest of the graphics state.
     # A form starts from the font that was current at Do, and Do restores it.
@@ -482,7 +581,9 @@ def _count_operators(
                 current = saved.pop()
             continue
         if op == "Do" and operands and resources is not None:
-            if not _count_xobject(operands[0], resources, page_index, by_id, stack, current):
+            if not _count_xobject(
+                operands[0], resources, page_index, by_id, stack, current, depth, budget
+            ):
                 counted = False
             continue
         if op == "Tf" and operands:
@@ -523,16 +624,21 @@ def _count_xobject(
     by_id: dict[int, _Font],
     stack: set[tuple[int, int]],
     font: int | None,
+    depth: int,
+    budget: list[int],
 ) -> bool:
+    if depth >= _MAX_FORM_DEPTH or budget[0] <= 0:
+        return True
     xobjects = resources.get("/XObject")
     if xobjects is None:
         return True
     xobject = xobjects.get(str(name))
     if xobject is None or str(xobject.get("/Subtype")) != "/Form":
         return True
+    budget[0] -= 1
     nested = xobject.get("/Resources")
     chosen = nested if nested is not None else resources
-    return _count_container(xobject, chosen, page_index, by_id, stack, font)
+    return _count_container(xobject, chosen, page_index, by_id, stack, font, depth + 1, budget)
 
 
 def _pieces(value: object) -> Iterable[object]:

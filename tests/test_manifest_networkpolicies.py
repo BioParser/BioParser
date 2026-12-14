@@ -15,7 +15,23 @@ MANIFESTS = Path(__file__).resolve().parents[1] / "manifests"
 # Local secret copy only. Git ignores it.
 LOCAL_COPIES = {"bioparser-secret.yaml"}
 DENY = "deny-all-ingress"
+DENY_EGRESS = "deny-all-egress"
 ROUTER = "router"
+DNS_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "openshift-dns"}}}
+KUBE_API_PEERS = (
+    {"namespaceSelector": {"matchLabels": {"policy-group.network.openshift.io/host-network": ""}}},
+    {
+        "namespaceSelector": {
+            "matchLabels": {"kubernetes.io/metadata.name": "openshift-kube-apiserver"}
+        }
+    },
+)
+# Workloads allowed public HTTPS (443) egress (excluding private/cluster ranges).
+HTTPS_EGRESS_WORKLOADS = {"grafana", "vllm-server"}
+# Workloads allowed Kubernetes API egress (Alloy reads pod logs).
+KUBE_API_EGRESS_WORKLOADS = {"alloy"}
+# Workloads with zero outbound egress allowed (not even DNS).
+NO_EGRESS_WORKLOADS = {"mineru", "postgres", "redis", "loki"}
 # The OpenShift router. Without a podSelector key: OVN-Kubernetes then also matches a router on
 # the host network, whose namespace openshift-host-network has the same label.
 ROUTER_PEER = {
@@ -107,13 +123,136 @@ type Allowed = list[tuple[set[str], int, set[str]]]  # (server workloads, pod po
 
 
 def _deny_problems(policies: list[Object]) -> list[str]:
+    found: list[str] = []
     denies = [p for p in policies if p["metadata"]["name"] == DENY]
     if not denies:
-        return [f"the deny policy {DENY} is missing"]
-    expected = {"podSelector": {}, "policyTypes": ["Ingress"], "ingress": []}
-    if any({**p["spec"], "ingress": p["spec"].get("ingress") or []} != expected for p in denies):
-        return [f"the deny policy {DENY} is changed"]
-    return []
+        found.append(f"the deny policy {DENY} is missing")
+    else:
+        expected = {"podSelector": {}, "policyTypes": ["Ingress"], "ingress": []}
+        if any(
+            {**p["spec"], "ingress": p["spec"].get("ingress") or []} != expected for p in denies
+        ):
+            found.append(f"the deny policy {DENY} is changed")
+    egress_denies = [p for p in policies if p["metadata"]["name"] == DENY_EGRESS]
+    if not egress_denies:
+        found.append(f"the deny policy {DENY_EGRESS} is missing")
+    else:
+        expected_egress = {"podSelector": {}, "policyTypes": ["Egress"], "egress": []}
+        if any(
+            {**p["spec"], "egress": p["spec"].get("egress") or []} != expected_egress
+            for p in egress_denies
+        ):
+            found.append(f"the deny policy {DENY_EGRESS} is changed")
+    return found
+
+
+def _egress_problems(
+    objects: list[Object], policies: list[Object], workloads: dict[str, Object]
+) -> list[str]:
+    found: list[str] = []
+    egress_edges: set[tuple[str, str, int]] = set()
+    for policy in policies:
+        name, spec = policy["metadata"]["name"], policy["spec"]
+        if not name.startswith("allow-egress-"):
+            continue
+        if spec.get("policyTypes") != ["Egress"]:
+            found.append(f"{name}: policyTypes must be [Egress]")
+            continue
+        selector = spec.get("podSelector", {})
+        sources = (
+            _selected(workloads, selector["matchLabels"])
+            if selector.keys() == {"matchLabels"}
+            else set()
+        )
+        if not sources:
+            found.append(f"{name}: the podSelector must select pods by matchLabels")
+            continue
+        if sources & NO_EGRESS_WORKLOADS:
+            found.append(f"{name}: {sorted(sources & NO_EGRESS_WORKLOADS)} must have no egress")
+        for rule in spec.get("egress") or [{}]:
+            ports = rule.get("ports") or []
+            if not ports:
+                found.append(f"{name}: an egress rule without ports allows every port")
+            for peer in rule.get("to") or [{}]:
+                if peer == DNS_PEER:
+                    if not all(p.get("port") in {53, 5353} for p in ports):
+                        found.append(f"{name}: DNS peer may only use ports 53/5353")
+                    continue
+                if peer in KUBE_API_PEERS:
+                    if not sources <= KUBE_API_EGRESS_WORKLOADS:
+                        found.append(
+                            f"{name}: only {sorted(KUBE_API_EGRESS_WORKLOADS)} may reach kube-apiserver"
+                        )
+                    continue
+                if "ipBlock" in peer:
+                    if sources <= KUBE_API_EGRESS_WORKLOADS:
+                        private_cidrs = {
+                            "10.0.0.0/8",
+                            "172.16.0.0/12",
+                            "192.168.0.0/16",
+                            "100.64.0.0/10",
+                        }
+                        if peer["ipBlock"].get("cidr") not in private_cidrs:
+                            found.append(
+                                f"{name}: kube-apiserver ipBlock must be a private CIDR: {peer}"
+                            )
+                        elif not all(
+                            p.get("port") in {443, 6443} and p.get("protocol", "TCP") == "TCP"
+                            for p in ports
+                        ):
+                            found.append(f"{name}: kube-apiserver egress may only use TCP 443/6443")
+                        continue
+                    if not sources <= HTTPS_EGRESS_WORKLOADS:
+                        found.append(
+                            f"{name}: only {sorted(HTTPS_EGRESS_WORKLOADS)} may use public ipBlock egress"
+                        )
+                    elif not all(
+                        p.get("port") == 443 and p.get("protocol", "TCP") == "TCP" for p in ports
+                    ):
+                        found.append(f"{name}: ipBlock egress may only allow TCP 443")
+                    elif not peer["ipBlock"].get("except"):
+                        found.append(f"{name}: ipBlock egress must exclude private ranges")
+                    continue
+                labels = peer.get("podSelector", {}).get("matchLabels", {})
+                if (
+                    peer.keys() != {"podSelector"}
+                    or peer["podSelector"].keys() != {"matchLabels"}
+                    or not labels
+                ):
+                    found.append(f"{name}: overly broad egress peer: {peer}")
+                    continue
+                targets = _selected(workloads, labels)
+                if not targets:
+                    found.append(f"{name}: egress peer matches no pod: {labels}")
+                for src in sources:
+                    for target in targets:
+                        for port in ports:
+                            if (
+                                isinstance(port.get("port"), int)
+                                and port.get("protocol", "TCP") == "TCP"
+                            ):
+                                egress_edges.add((src, target, port["port"]))
+    # Verify every internal workload-to-workload connection in CONNECTIONS has matching egress.
+    expected_edges: set[tuple[str, str, int]] = set()
+    for service in (o for o in objects if o["kind"] == "Service"):
+        svc_name = service["metadata"]["name"]
+        selected = _selected(workloads, service["spec"].get("selector", {}))
+        templates = [workloads[w] for w in sorted(selected)]
+        for service_port in service["spec"]["ports"]:
+            pod_port = _pod_port(service_port, templates)
+            clients = (
+                CONNECTIONS.get((svc_name, pod_port), set()) if pod_port is not None else set()
+            )
+            for client in clients:
+                if client == ROUTER or pod_port is None:
+                    continue
+                for target in selected:
+                    expected_edges.add((client, target, pod_port))
+    if egress_edges != expected_edges:
+        missing = sorted(expected_edges - egress_edges)
+        extra = sorted(egress_edges - expected_edges)
+        found.append(f"egress edges mismatch CONNECTIONS: missing={missing}, extra={extra}")
+    return found
 
 
 def _allow_problems(
@@ -124,7 +263,7 @@ def _allow_problems(
     allowed: Allowed = []
     for policy in policies:
         name, spec = policy["metadata"]["name"], policy["spec"]
-        if name == DENY:
+        if name in {DENY, DENY_EGRESS} or name.startswith("allow-egress-"):
             continue
         if spec.get("policyTypes") != ["Ingress"]:
             # Egress without rules blocks all egress, also DNS.
@@ -201,6 +340,7 @@ def problems(objects: list[Object]) -> list[str]:
     return [
         *_deny_problems(policies),
         *allow_problems,
+        *_egress_problems(objects, policies, workloads),
         *_service_problems(objects, workloads, allowed),
         *_route_problems(objects),
     ]
@@ -218,8 +358,11 @@ def test_the_policies_allow_only_the_connections_of_the_table() -> None:
 
 
 def test_the_deny_policy_selects_every_pod_and_allows_nothing() -> None:
-    deny = _policy(load(), DENY)
+    objects = load()
+    deny = _policy(objects, DENY)
     assert deny["spec"] == {"podSelector": {}, "policyTypes": ["Ingress"]}
+    deny_egress = _policy(objects, DENY_EGRESS)
+    assert deny_egress["spec"] == {"podSelector": {}, "policyTypes": ["Egress"]}
 
 
 def _remove_deny(objects: list[Object]) -> None:

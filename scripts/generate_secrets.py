@@ -13,6 +13,8 @@ only the standard library, so the python3 of the host can run it.
 import os
 import re
 import secrets
+import stat
+import tempfile
 from pathlib import Path
 
 # Random values for the passwords and the key inside the stack.
@@ -75,25 +77,57 @@ def _value_in_env_file(env_file: Path) -> str:
     return value
 
 
+def _is_unsafe_shared_directory(directory: Path) -> bool:
+    resolved = directory.resolve()
+    unsafe = {
+        Path(resolved.anchor).resolve(),
+        Path.home().resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    return resolved in unsafe
+
+
 def make_secrets(directory: Path) -> None:
     """Make each missing secret file in directory, and print its path. Never a value."""
-    # Only the owner can open the directory. Every user can read a file in it: Compose
-    # bind-mounts each file with its host mode, and the services run as other users.
+    if _is_unsafe_shared_directory(directory):
+        raise SystemExit(
+            f"Refusing to store secrets directly in {directory}. "
+            "Use a dedicated subdirectory (e.g. ./secrets)."
+        )
+    existed = directory.exists()
+    # Only the owner can open the directory. Every container runs as its own non-root UID
+    # (999, 10001, 472, 65534), and Docker Compose bind-mounts each file with its host mode.
+    # Keeping the parent directory strictly 0700 blocks other host users while allowing
+    # read-only container access to the mounted files.
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory.chmod(0o700)
+    if os.name != "nt":
+        if not existed:
+            directory.chmod(0o700)
+        else:
+            st = directory.stat()
+            if st.st_uid != os.getuid():
+                raise SystemExit(f"Refusing to modify directory not owned by you: {directory}")
+            if stat.S_IMODE(st.st_mode) != 0o700:
+                directory.chmod(0o700)
     for name in GENERATED + EXTERNAL:
         path = directory / name
         try:
-            # "x" stops at a path that exists, also at a symbolic link.
-            with path.open("x", encoding="ascii") as file:
+            # O_CREAT | O_EXCL | O_NOFOLLOW avoids races and refuses existing symlinks.
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            flags |= getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as file:
                 file.write(secrets.token_hex(32) if name in GENERATED else "")
             print(f"made {path}")
         except FileExistsError:
             pass
-        # Also for a file that you wrote: an editor can give it mode 0600. A symbolic link
-        # stays as it is, because chmod changes the target of a link.
-        if path.is_file() and not path.is_symlink():
-            path.chmod(0o644)
+        # Generated secrets are read-only (0444); external token files stay owner-writable (0644)
+        # so the operator can paste a token. Both rely on the 0700 parent directory above.
+        # Symbolic links stay as they are, because chmod changes the target of a link.
+        if os.name != "nt" and path.is_file() and not path.is_symlink():
+            if stat.S_IMODE(directory.stat().st_mode) != 0o700:
+                raise SystemExit(f"Secrets directory {directory} must have mode 0700")
+            path.chmod(0o444 if name in GENERATED else 0o644)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ class ApiSettings(BaseSettings):
 
     max_upload_bytes: int = Field(default=DEFAULT_MAX_UPLOAD_BYTES, ge=1)
     dependency_check_timeout_seconds: float = Field(default=1.0, gt=0)
+    readiness_cache_ttl_seconds: float = Field(default=3.0, ge=0)
     artifact_storage_path: str
     # The built UI (frontend/dist). None: the API serves no UI and /ui returns 404.
     ui_dist_path: str | None = None

@@ -40,8 +40,27 @@ GROUP_LABELS = re.compile(r"\bby \(([^)]*)\)")
 PLUGINS = ROOT / "docker" / "grafana" / "provisioning" / "plugins"
 
 
+class _ComposeSafeLoader(yaml.SafeLoader):
+    pass
+
+
+def _compose_tag(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return loader.construct_scalar(node)  # type: ignore[arg-type]
+
+
+_ComposeSafeLoader.add_constructor("!reset", _compose_tag)
+_ComposeSafeLoader.add_constructor("!override", _compose_tag)
+
+
 def _yaml(path: Path) -> Json:
-    return cast(Json, yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+    return cast(
+        Json,
+        yaml.load(path.read_text(encoding="utf-8"), Loader=_ComposeSafeLoader) or {},  # noqa: S506
+    )
 
 
 def _compose_services() -> set[str]:

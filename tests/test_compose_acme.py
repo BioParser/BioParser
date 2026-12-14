@@ -442,17 +442,24 @@ def test_compose_http01_issues_verified_cert_and_persists_across_restart(tmp_pat
         cid = subprocess.check_output(
             [*base_cmd, "ps", "-q", "traefik"], env=env, text=True
         ).strip()
-        traefik_ip = subprocess.check_output(
+        networks_json = subprocess.check_output(
             [
                 "docker",
                 "inspect",
                 "-f",
-                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                "{{json .NetworkSettings.Networks}}",
                 cid,
             ],
             text=True,
         ).strip()
-        assert traefik_ip
+        networks = json.loads(networks_json)
+        edge_ips = [
+            net["IPAddress"]
+            for net_name, net in networks.items()
+            if (net_name == "edge" or net_name.endswith("_edge")) and net.get("IPAddress")
+        ]
+        assert len(edge_ips) == 1, networks
+        traefik_ip = edge_ips[0]
         req = urllib.request.Request(
             f"http://127.0.0.1:{chall_mgmt_port}/add-a",
             data=json.dumps({"host": f"{_HTTP_TEST_DOMAIN}.", "addresses": [traefik_ip]}).encode(),
