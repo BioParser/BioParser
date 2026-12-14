@@ -29,6 +29,7 @@ Start with the [root README](../README.md) to get the stack running. These guide
 | Document | Contents |
 |----------|----------|
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Branching, reviews, definition of done, local setup, checks |
+| [releasing.md](releasing.md) | Semantic versioning, Conventional Commits PR titles, and publishing releases |
 | [../scripts/README.md](../scripts/README.md) | Host helper scripts |
 
 ## Later work
