@@ -597,7 +597,32 @@ def test_infra_config_scripts_and_patchkit_reliability(tmp_path: Path) -> None:
     assert "redis:8.12.0@" in compose_text and "redis:8.12.0@" in ci_text
     assert "postgres:19.0@" in compose_text and "postgres:19.0@" in ci_text
 
-    # bioparser-compose preserves CLI arguments containing embedded newlines.
+    # patchkit hooks rejects ambiguous multiple matches; guard rate-limits logs.
+    sys.path.insert(0, str(ROOT / "docker" / "patches"))
+    from patchkit import guard, hooks
+
+    site = tmp_path / "site"
+    (site / "pkg").mkdir(parents=True)
+    (site / "pkg" / "dup.py").write_text("x = 1\nx = 1\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="expected exactly 1"):
+        hooks.apply_hook(site, hooks.Hook(path="pkg/dup.py", old="x = 1", new="x = 2"))
+
+    guard._reported.clear()
+    with pytest.MonkeyPatch.context() as mp:
+        now = [100.0]
+        mp.setattr("patchkit.guard.time.monotonic", lambda: now[0])
+        logged: list[str] = []
+        mp.setattr(guard._LOG, "exception", lambda _fmt, name: logged.append(name))
+        guard._log_once("fn_a")
+        guard._log_once("fn_a")
+        assert len(logged) == 1
+        now[0] += guard._LOG_INTERVAL_SECONDS + 1.0
+        guard._log_once("fn_a")
+        assert len(logged) == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="bioparser-compose is a POSIX shell wrapper")
+def test_bioparser_compose_preserves_newline_arguments(tmp_path: Path) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     capture = tmp_path / "captured.txt"
@@ -621,26 +646,3 @@ def test_infra_config_scripts_and_patchkit_reliability(tmp_path: Path) -> None:
     assert res.returncode == 0
     captured = capture.read_bytes().split(b"\x00")[:-1]
     assert captured == [b"run", b"api", b"line1\nline2"]
-
-    # patchkit hooks rejects ambiguous multiple matches; guard rate-limits logs.
-    sys.path.insert(0, str(ROOT / "docker" / "patches"))
-    from patchkit import guard, hooks
-
-    site = tmp_path / "site"
-    (site / "pkg").mkdir(parents=True)
-    (site / "pkg" / "dup.py").write_text("x = 1\nx = 1\n", encoding="utf-8")
-    with pytest.raises(SystemExit, match="expected exactly 1"):
-        hooks.apply_hook(site, hooks.Hook(path="pkg/dup.py", old="x = 1", new="x = 2"))
-
-    guard._reported.clear()
-    with pytest.MonkeyPatch.context() as mp:
-        now = [100.0]
-        mp.setattr("patchkit.guard.time.monotonic", lambda: now[0])
-        logged: list[str] = []
-        mp.setattr(guard._LOG, "exception", lambda _fmt, name: logged.append(name))
-        guard._log_once("fn_a")
-        guard._log_once("fn_a")
-        assert len(logged) == 1
-        now[0] += guard._LOG_INTERVAL_SECONDS + 1.0
-        guard._log_once("fn_a")
-        assert len(logged) == 2
