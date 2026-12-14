@@ -89,6 +89,7 @@ function EditableFieldList({
   const rootRef = useRef<HTMLDivElement>(null);
   const onAutoSaveRef = useRef(edit.onAutoSave);
   onAutoSaveRef.current = edit.onAutoSave;
+  const fieldByColumn = new Map<string, Field>(fields.map((field) => [field.column, field]));
   const seedColumns = fields.map((field) => field.column);
   const columns = visibleEditColumns(edit.draft, seedColumns);
   function savedBaseline(column: EtsColumn): string {
@@ -118,7 +119,7 @@ function EditableFieldList({
   }
 
   function hasPersistedOverride(column: EtsColumn): boolean {
-    const codes = fields.find((field) => field.column === column)?.codes ?? [];
+    const codes = fieldByColumn.get(column)?.codes ?? [];
     if (codes.some((code) => invalidHandEditNamesColumn(code, column))) {
       return true;
     }
@@ -157,7 +158,7 @@ function EditableFieldList({
   }
 
   const warningsFor = (column: EtsColumn) => {
-    const fromRow = fields.find((field) => field.column === column)?.codes ?? [];
+    const fromRow = fieldByColumn.get(column)?.codes ?? [];
     const invalid = fromRow.filter((code) => invalidHandEditNamesColumn(code, column));
     if (invalid.length > 0) {
       return invalid;

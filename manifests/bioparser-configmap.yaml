@@ -23,10 +23,11 @@ data:
   # VLLM and default-extractor settings
   BIOPARSER_VLLM_BASE_URL: "http://vllm-server:8000/v1"
   BIOPARSER_VLLM_REQUEST_TIMEOUT_SECONDS: "3600"
-  # CPU fast path (single greedy pass). On a GPU vLLM deployment, set SAMPLES="8" and MIN_VOTES="5".
+  # CPU fast path (single greedy pass). On a GPU vLLM deployment, set SAMPLES="8", MIN_VOTES="5", and MAX_CONCURRENCY="4".
   BIOPARSER_EXTRACT_SAMPLES: "0"
   BIOPARSER_EXTRACT_MIN_VOTES: "5"
   BIOPARSER_EXTRACT_DECISION_THRESHOLD: "0.75"
+  BIOPARSER_EXTRACT_MAX_CONCURRENCY: "1"
 
   # Queues and storage paths
   BIOPARSER_ARTIFACT_STORAGE_PATH: "/data"

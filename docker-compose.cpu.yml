@@ -14,6 +14,7 @@ services:
     environment:
       # CPU fast path: single greedy pass with the P("no") abstention gate and a longer time limit.
       BIOPARSER_EXTRACT_SAMPLES: "${BIOPARSER_EXTRACT_SAMPLES:-0}"
+      BIOPARSER_EXTRACT_MAX_CONCURRENCY: "${BIOPARSER_EXTRACT_MAX_CONCURRENCY:-1}"
       BIOPARSER_EXTRACT_TIME_LIMIT_SECONDS: "${BIOPARSER_EXTRACT_TIME_LIMIT_SECONDS:-1800}"
 
   vllm:

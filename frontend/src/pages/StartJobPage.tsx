@@ -123,13 +123,47 @@ export function StartJobPage() {
 
   // The limit the API runs with. Until it answers, or if it fails, the default is used;
   // the API still enforces its own limit either way.
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   useEffect(() => {
     let current = true;
     getUploadLimits()
       .then((limits) => {
-        if (current) {
-          setMaxBytes(limits.max_upload_bytes);
+        if (!current) {
+          return;
         }
+        setMaxBytes((prev) => {
+          const next = limits.max_upload_bytes;
+          if (next > prev) {
+            // Re-check any unsent file rows skipped under the smaller initial default limit.
+            for (const row of rowsRef.current) {
+              if (
+                row.result === null &&
+                row.source.kind === "file" &&
+                row.source.checksum === null &&
+                row.source.file.size > prev &&
+                row.source.file.size <= next
+              ) {
+                const file = row.source.file;
+                void checkPdf(file, next)
+                  .then((problem) => (problem === null ? sha256Hex(file) : null))
+                  .then((checksum) => {
+                    if (current && checksum !== null) {
+                      setRows((existing) =>
+                        existing.map((item) =>
+                          item.id === row.id && item.source.kind === "file"
+                            ? { ...item, source: { ...item.source, checksum } }
+                            : item,
+                        ),
+                      );
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
+          }
+          return next;
+        });
       })
       .catch(() => {});
     return () => {
@@ -261,11 +295,15 @@ export function StartJobPage() {
       }
     }
     setRows([...rows, ...added]);
-    // The hash names the stored PDF a file is, if any. A file that cannot be hashed is still
-    // sent: the API hashes it again and keeps one document per checksum either way.
+    // The hash names the stored PDF a file is, if any. Check file type, size, and %PDF-
+    // magic header first so an oversized or non-PDF drop is never loaded into RAM to hash.
+    // A file that cannot be hashed is still sent: the API hashes it again and keeps one
+    // document per checksum either way.
     for (const row of added) {
       if (row.source.kind === "file") {
-        sha256Hex(row.source.file)
+        const file = row.source.file;
+        void checkPdf(file, maxBytes)
+          .then((problem) => (problem === null ? sha256Hex(file) : null))
           .then((checksum) => setChecksum(row.id, checksum))
           .catch(() => setChecksum(row.id, null));
       }

@@ -218,6 +218,9 @@ export function PdfViewer({
   }, [cssWidth]);
 
   // Ctrl and the wheel zoom. The listener is not passive so the browser's own zoom is stopped.
+  // Keep zoomBy in a ref so the listener binds once on mount instead of every render.
+  const zoomByRef = useRef(zoomBy);
+  zoomByRef.current = zoomBy;
   useEffect(() => {
     const scroller = scrollRef.current;
     if (scroller === null) {
@@ -228,11 +231,11 @@ export function PdfViewer({
         return;
       }
       event.preventDefault();
-      zoomBy(Math.exp(-event.deltaY * 0.0015), { x: event.clientX, y: event.clientY });
+      zoomByRef.current(Math.exp(-event.deltaY * 0.0015), { x: event.clientX, y: event.clientY });
     }
     scroller.addEventListener("wheel", onWheel, { passive: false });
     return () => scroller.removeEventListener("wheel", onWheel);
-  });
+  }, []);
 
   // Scroll a target into the middle, once per target and page, when the page has its own size.
   // Until then the frame still has the size of the page before, and the scroll would be off.

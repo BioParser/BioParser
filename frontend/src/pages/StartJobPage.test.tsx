@@ -966,5 +966,20 @@ describe("StartJobPage", () => {
       await startJobs();
       expect(uploadedNames(fetchMock)).toEqual(["a.pdf"]);
     });
+
+    it("does not read arrayBuffer to hash oversized or non-PDF files on drop", async () => {
+      stubApi();
+      renderPage();
+      const huge = new File(["%PDF-1.4"], "huge.pdf", { type: "application/pdf" });
+      Object.defineProperty(huge, "size", { value: 25 * 1024 * 1024 });
+      const arrayBufferSpy = vi.spyOn(huge, "arrayBuffer");
+      const notPdf = new File(["hello"], "notes.txt", { type: "text/plain" });
+      const notPdfSpy = vi.spyOn(notPdf, "arrayBuffer");
+      chooseFiles(huge, notPdf);
+      await waitFor(() => expect(fileNames()).toEqual(["huge.pdf", "notes.txt"]));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(arrayBufferSpy).not.toHaveBeenCalled();
+      expect(notPdfSpy).not.toHaveBeenCalled();
+    });
   });
 });

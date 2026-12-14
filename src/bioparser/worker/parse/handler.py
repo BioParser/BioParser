@@ -122,19 +122,33 @@ class ParseJobHandler(StageJobHandler[ParseJobMessage]):
 
     async def _ensure_parser_artifact(self, state: JobState) -> str:
         """Return the artifact path for the parsed PDF, creating it if needed."""
-        pdf = await self._retrieve_pdf(pdf_path(state.document_checksum))
-        checksum = await asyncio.to_thread(sha256_bytes, pdf)
         parser = self._build_parser(state.parser)
-        artifact_path = _parse_result_path(checksum, parser, state)
+        input_path = pdf_path(state.document_checksum)
+        artifact_path = _parse_result_path(state.document_checksum, parser, state)
         stored = await _retrieve_or_none(self._storage, artifact_path)
-        if stored is not None and _is_parser_artifact(stored):
+        if stored is not None and await asyncio.to_thread(_is_parser_artifact, stored):
+            # Verify the source PDF still exists (O(1) stat) without reading/hashing
+            # up to 20 MiB on a cache hit.
+            if not await self._storage.exists(input_path):
+                LOGGER.error("input PDF is not in artifact storage")
+                raise PermanentJobFailure("internal_error")
             return artifact_path
         if stored is not None:
             # Storage cannot replace an artifact, so an invalid one is permanent.
             LOGGER.error("stored parser artifact is invalid and cannot be replaced")
             raise PermanentJobFailure("internal_error")
+        pdf = await self._retrieve_pdf(input_path)
+        checksum = await asyncio.to_thread(sha256_bytes, pdf)
+        if checksum != state.document_checksum:
+            artifact_path = _parse_result_path(checksum, parser, state)
+            stored = await _retrieve_or_none(self._storage, artifact_path)
+            if stored is not None and await asyncio.to_thread(_is_parser_artifact, stored):
+                return artifact_path
+            if stored is not None:
+                LOGGER.error("stored parser artifact is invalid and cannot be replaced")
+                raise PermanentJobFailure("internal_error")
         artifact = await self._parse(state.parser, parser, pdf)
-        payload = artifact.model_dump_json().encode()
+        payload = await asyncio.to_thread(lambda: artifact.model_dump_json().encode())
         return await store_json_artifact(
             self._storage,
             schema_version=artifact.schema_version,

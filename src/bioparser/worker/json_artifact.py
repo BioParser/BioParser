@@ -6,6 +6,7 @@ is permanent.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 
@@ -51,7 +52,7 @@ async def store_json_artifact(
         await storage.store(payload, metadata)
     except ArtifactAlreadyExistsError as exc:
         existing = await _retrieve_or_none(storage, artifact_path)
-        if existing is None or not is_valid(existing):
+        if existing is None or not await asyncio.to_thread(is_valid, existing):
             LOGGER.error(f"stored {kind} from another delivery is missing or invalid")
             raise PermanentJobFailure("internal_error") from exc
     return artifact_path

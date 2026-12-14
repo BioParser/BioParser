@@ -308,22 +308,31 @@ export function JobResults({
   );
 
   // Every open list uses the widest label among them, so the values share one left edge.
+  // Labels stay single-line (`white-space: nowrap`) inside a `justify-items: start` track,
+  // so reading their width needs no prior `--field-label: max-content` write and avoids
+  // forced write-then-read layout thrashing.
   // biome-ignore lint/correctness/useExhaustiveDependencies: rerun after the open lists or the rows change.
   useLayoutEffect(() => {
     const root = resultsRef.current;
     if (!root) {
       return;
     }
-    root.style.setProperty("--field-label", "max-content");
+    if (expanded.size === 0) {
+      root.style.removeProperty("--field-label");
+      return;
+    }
     const labels = root.querySelectorAll<HTMLElement>(".results-field dt, .results-field-name");
     let max = 0;
     for (const label of labels) {
       max = Math.max(max, label.getBoundingClientRect().width);
     }
     if (max > 0) {
-      root.style.setProperty("--field-label", `${Math.ceil(max)}px`);
+      const nextWidth = `${Math.ceil(max)}px`;
+      if (root.style.getPropertyValue("--field-label") !== nextWidth) {
+        root.style.setProperty("--field-label", nextWidth);
+      }
     }
-  }, [expanded, hideFlagged, results.data]);
+  }, [expanded, hideFlagged, results.data, tableEditMode]);
 
   if (results.isPending) {
     return (

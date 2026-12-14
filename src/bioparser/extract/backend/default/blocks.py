@@ -627,69 +627,93 @@ def article_head(text: str, max_chars: int = HEAD_CHARS) -> str:
     return "\n\n".join(head)
 
 
+class _BlockContextState:
+    """Incrementally tracks prior table captions and context sentences in O(total text)."""
+
+    __slots__ = ("_candidates", "_head", "_pos", "_seen_sents", "_table_captions")
+
+    def __init__(self, head: str) -> None:
+        self._head = head
+        self._table_captions: dict[str, str] = {}
+        self._candidates: list[tuple[int, int, str]] = []
+        self._seen_sents: set[str] = set()
+        self._pos = 0
+
+    def ingest_block(self, block: str) -> None:
+        for raw_p in block.split("\n\n"):
+            p = raw_p.strip()
+            if not p or _is_table(p):
+                continue
+            m_cap = _TABLE_CAP_NUM.match(p)
+            if m_cap:
+                if not _CONTINUED_TABLE.match(p):
+                    tnum = m_cap.group(1).casefold()
+                    self._table_captions.setdefault(tnum, p)
+                continue
+            if p in self._head:
+                continue
+            for sent in _SENTENCE_END.split(p):
+                s = " ".join(sent.split()).strip()
+                self._pos += 1
+                if not (25 <= len(s) <= 380) or s in self._seen_sents or s in self._head:
+                    continue
+                score = sum(1 for pat in _DOC_CONTEXT_CUES if pat.search(s))
+                if score > 0:
+                    self._seen_sents.add(s)
+                    self._candidates.append((score, self._pos, s))
+
+    def format_head(self, cur_block: str) -> str:
+        parts: list[str] = []
+        used = 0
+        seen_tables: set[str] = set()
+        for raw_p in cur_block.split("\n\n"):
+            p = raw_p.strip()
+            if not p or _is_table(p) or len(p) > 400 or not (m_cont := _CONTINUED_TABLE.match(p)):
+                continue
+            tnum = m_cont.group(1).casefold()
+            if tnum in seen_tables:
+                continue
+            prev = self._table_captions.get(tnum)
+            if prev is None:
+                continue
+            remaining = DOC_CONTEXT_CHARS - used
+            if remaining <= 0:
+                break
+            snippet = f"Continued table caption: {prev[:500].strip()}"
+            if len(snippet) > remaining:
+                snippet = snippet[:remaining].rstrip()
+            if snippet:
+                parts.append(snippet)
+                used += len(snippet) + 1
+            seen_tables.add(tnum)
+        chosen: list[tuple[int, str]] = []
+        budget = max(0, DOC_CONTEXT_CHARS - used)
+        for _score, s_pos, s in sorted(self._candidates, key=lambda x: (-x[0], x[1])):
+            if len(chosen) >= 3:
+                break
+            if len(s) + 1 <= budget:
+                chosen.append((s_pos, s))
+                budget -= len(s) + 1
+        chosen.sort(key=lambda x: x[0])
+        parts.extend(s for _, s in chosen)
+        ctx = "\n".join(parts).strip()
+        if not ctx:
+            return self._head
+        return (
+            f"{self._head.strip()}\n\n<context>\n{ctx}\n</context>"
+            if self._head.strip()
+            else f"<context>\n{ctx}\n</context>"
+        )
+
+
 def enrich_head(blocks: Sequence[str], index: int, head: str, *, doc_header: bool = True) -> str:
     """Attach compact cross-block context (<context>) to non-first blocks."""
     if not doc_header or index <= 0 or index >= len(blocks):
         return head
-    prev_paras = [p.strip() for b in blocks[:index] for p in b.split("\n\n") if p.strip()]
-    cur_paras = [p.strip() for p in blocks[index].split("\n\n") if p.strip()]
-    parts: list[str] = []
-    used = 0
-    seen_tables: set[str] = set()
-    for p in cur_paras:
-        if _is_table(p) or len(p) > 400 or not (m_cont := _CONTINUED_TABLE.match(p)):
-            continue
-        tnum = m_cont.group(1).casefold()
-        if tnum in seen_tables:
-            continue
-        for prev in prev_paras:
-            if _is_table(prev) or _CONTINUED_TABLE.match(prev):
-                continue
-            if (m_prev := _TABLE_CAP_NUM.match(prev)) and m_prev.group(1).casefold() == tnum:
-                remaining = DOC_CONTEXT_CHARS - used
-                if remaining <= 0:
-                    break
-                snippet = f"Continued table caption: {prev[:500].strip()}"
-                if len(snippet) > remaining:
-                    snippet = snippet[:remaining].rstrip()
-                if snippet:
-                    parts.append(snippet)
-                    used += len(snippet) + 1
-                seen_tables.add(tnum)
-                break
-    candidates: list[tuple[int, int, str]] = []
-    seen_sents: set[str] = set()
-    pos = 0
-    for p in prev_paras:
-        if _is_table(p) or p in head or _TABLE_CAP_NUM.match(p):
-            continue
-        for sent in _SENTENCE_END.split(p):
-            s = " ".join(sent.split()).strip()
-            pos += 1
-            if not (25 <= len(s) <= 380) or s in seen_sents or s in head:
-                continue
-            score = sum(1 for pat in _DOC_CONTEXT_CUES if pat.search(s))
-            if score > 0:
-                seen_sents.add(s)
-                candidates.append((score, pos, s))
-    chosen: list[tuple[int, str]] = []
-    budget = max(0, DOC_CONTEXT_CHARS - used)
-    for _score, s_pos, s in sorted(candidates, key=lambda x: (-x[0], x[1])):
-        if len(chosen) >= 3:
-            break
-        if len(s) + 1 <= budget:
-            chosen.append((s_pos, s))
-            budget -= len(s) + 1
-    chosen.sort(key=lambda x: x[0])
-    parts.extend(s for _, s in chosen)
-    ctx = "\n".join(parts).strip()
-    if not ctx:
-        return head
-    return (
-        f"{head.strip()}\n\n<context>\n{ctx}\n</context>"
-        if head.strip()
-        else f"<context>\n{ctx}\n</context>"
-    )
+    state = _BlockContextState(head)
+    for prev_block in blocks[:index]:
+        state.ingest_block(prev_block)
+    return state.format_head(blocks[index])
 
 
 def sanitize_prompt_text(text: str) -> str:
@@ -714,9 +738,14 @@ def build_block_prompts_from_markdown(
         return [f"<article>\n{sanitize_prompt_text(blocks[0].strip())}\n</article>"]
     safe_head = sanitize_prompt_text(article_head(cleaned))
     safe_blocks = [sanitize_prompt_text(b) for b in blocks]
+    ctx_state = _BlockContextState(safe_head) if doc_header else None
     prompts: list[str] = []
     for i, safe_block_raw in enumerate(safe_blocks, start=1):
-        block_head = enrich_head(safe_blocks, i - 1, safe_head, doc_header=doc_header)
+        if i == 1 or ctx_state is None:
+            block_head = safe_head
+        else:
+            ctx_state.ingest_block(safe_blocks[i - 2])
+            block_head = ctx_state.format_head(safe_block_raw)
         safe_block = safe_block_raw.strip()
         pieces = [block_head.strip(), safe_block] if i > 1 and block_head.strip() else [safe_block]
         prompts.append(

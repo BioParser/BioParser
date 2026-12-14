@@ -49,6 +49,7 @@ class ExtractWorkerSettings(BaseSettings):
     extract_min_votes: int = Field(default=5, ge=1)
     extract_decision_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     extract_block_chars: int = Field(default=DEFAULT_BLOCK_CHARS, ge=1_000)
+    extract_max_concurrency: int = Field(default=4, ge=1, le=64)
 
     @property
     def extract_max_claims(self) -> int:
@@ -62,6 +63,7 @@ class ExtractWorkerSettings(BaseSettings):
             min_votes=self.extract_min_votes,
             decision_threshold=self.extract_decision_threshold,
             block_chars=self.extract_block_chars,
+            max_concurrency=self.extract_max_concurrency,
         )
 
     @model_validator(mode="after")

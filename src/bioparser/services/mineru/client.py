@@ -490,6 +490,8 @@ class MinerUClient:
                         response.status_code, _code_from_error_body(body), _TASK_GONE_STATUSES
                     )
                 size = 0
+                pending = bytearray()
+                flush_threshold = 2 * 1024 * 1024
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
                     attempt.size += len(chunk)
@@ -497,7 +499,14 @@ class MinerUClient:
                         raise MinerUPermanentError(
                             f"mineru-api result exceeded {MAX_RESULT_BYTES} bytes"
                         )
-                    await asyncio.to_thread(spool.write, chunk)
+                    pending.extend(chunk)
+                    if len(pending) >= flush_threshold:
+                        to_write = bytes(pending)
+                        pending.clear()
+                        await asyncio.to_thread(spool.write, to_write)
+                if pending:
+                    await asyncio.to_thread(spool.write, bytes(pending))
+                    pending.clear()
             return await asyncio.to_thread(_middle_json_from_zip, spool)
 
     def _same_origin(self, url: str) -> httpx2.URL:

@@ -24,6 +24,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -297,7 +298,10 @@ async def _ensure_pdf_present(
         checksum=stored.checksum,
     )
     try:
-        await storage.store(pdf_bytes, metadata)
+        if isinstance(storage, FileSystemArtifactStorage):
+            await storage.store(pdf_bytes, metadata, verify_checksum=False)
+        else:
+            await storage.store(pdf_bytes, metadata)
     except ArtifactAlreadyExistsError:
         pass
     except StorageError as exc:
@@ -331,7 +335,10 @@ async def _store_pdf(
     )
     created = False
     try:
-        await storage.store(pdf_bytes, metadata)
+        if isinstance(storage, FileSystemArtifactStorage):
+            await storage.store(pdf_bytes, metadata, verify_checksum=False)
+        else:
+            await storage.store(pdf_bytes, metadata)
         created = True
     except ArtifactAlreadyExistsError:
         pass
@@ -715,8 +722,25 @@ async def get_document_file(request: Request, checksum: str) -> Response:
         raise http_error(404, DOCUMENT_NOT_FOUND)
 
     doc_path = pdf_path(valid_checksum)
+    filename = sanitize_display_name(doc.display_name) or f"{valid_checksum}.pdf"
+    headers = {
+        "Content-Disposition": inline_content_disposition(filename),
+        # Isolate untrusted uploaded PDFs in a null-origin sandbox so no browser
+        # PDF viewer script or content-type quirk can reach same-origin storage/API keys.
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Cache-Control": _IMMUTABLE,
+    }
+    storage = request.app.state.artifact_storage
     try:
-        content: bytes = await request.app.state.artifact_storage.retrieve(doc_path)
+        if isinstance(storage, FileSystemArtifactStorage):
+            blob_path, blob_stat = await storage.resolve_blob_path(doc_path)
+            return FileResponse(
+                path=blob_path,
+                media_type="application/pdf",
+                headers=headers,
+                stat_result=blob_stat,
+            )
+        content: bytes = await storage.retrieve(doc_path)
     except ArtifactNotFoundError as exc:
         raise http_error(404, DOCUMENT_NOT_FOUND) from exc
     except StoragePayloadError as exc:
@@ -732,17 +756,10 @@ async def get_document_file(request: Request, checksum: str) -> Response:
         )
         raise http_error(503, STORAGE_UNAVAILABLE) from exc
 
-    filename = sanitize_display_name(doc.display_name) or f"{valid_checksum}.pdf"
     return Response(
         content=content,
         media_type="application/pdf",
-        headers={
-            "Content-Disposition": inline_content_disposition(filename),
-            # Isolate untrusted uploaded PDFs in a null-origin sandbox so no browser
-            # PDF viewer script or content-type quirk can reach same-origin storage/API keys.
-            "Content-Security-Policy": "sandbox; default-src 'none'",
-            "Cache-Control": _IMMUTABLE,
-        },
+        headers=headers,
     )
 
 
@@ -768,18 +785,6 @@ async def submit_document_job(
         payload = CreateJobRequest()
     valid_checksum = _validate_checksum(checksum)
 
-    try:
-        async with database.transaction() as connection:
-            doc = await document_queries.get(connection, valid_checksum)
-    except DatabaseError as exc:
-        LOGGER.error(
-            "document query failed",
-            extra={"document_id": valid_checksum, **error_fields(exc)},
-        )
-        raise http_error(503, DATABASE_UNAVAILABLE) from exc
-    if doc is None:
-        raise http_error(404, DOCUMENT_NOT_FOUND)
-
     job_id = uuid.uuid4()
     # JobState needs an aware value before persistence. `create` omits this placeholder
     # from the insert and returns the database-generated creation time instead.
@@ -795,6 +800,9 @@ async def submit_document_job(
 
     try:
         async with database.transaction() as connection:
+            doc = await document_queries.get(connection, valid_checksum)
+            if doc is None:
+                raise http_error(404, DOCUMENT_NOT_FOUND)
             job_state = await job_queries.create(connection, job_state)
     except DatabaseError as exc:
         LOGGER.error("job state create failed", extra=fields | error_fields(exc))
@@ -999,15 +1007,21 @@ async def cancel_job(
     try:
         async with database.transaction() as connection:
             outcome = await job_queries.cancel_unfinished(connection, parsed_job_id)
+            if outcome == "missing":
+                raise http_error(404, JOB_NOT_FOUND)
+            if outcome == "finished":
+                raise http_error(409, JOB_ALREADY_FINISHED)
+            rows = await job_queries.list_jobs(connection, job_id=parsed_job_id)
+    except CorruptJobStateError as exc:
+        LOGGER.error("corrupt job state", extra=fields | error_fields(exc))
+        raise http_error(500, JOB_STATE_UNREADABLE) from exc
     except DatabaseError as exc:
         LOGGER.warning("job cancel failed", extra=fields | error_fields(exc))
         raise http_error(503, DATABASE_UNAVAILABLE) from exc
-    if outcome == "missing":
+    if not rows:
         raise http_error(404, JOB_NOT_FOUND)
-    if outcome == "finished":
-        raise http_error(409, JOB_ALREADY_FINISHED)
     LOGGER.info("job cancelled", extra=fields)
-    state, display_name, title = await _read_job(request, parsed_job_id)
+    state, display_name, title = rows[0]
     if detail == "full":
         return cancelled_body_full(state, display_name, title)
     return cancelled_body(state)

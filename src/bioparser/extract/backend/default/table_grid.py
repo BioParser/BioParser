@@ -152,6 +152,13 @@ class TableGrid:
     footnotes: list[tuple[str, str]] = field(default_factory=list)
     continues: str | None = None
     inherited_headers: list[tuple[str, list[GridCell]]] = field(default_factory=list)
+    _row_has_value: tuple[bool, ...] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _first_value_row_cache: int | None = field(default=None, init=False, repr=False, compare=False)
+    _cell_lines_cache: dict[tuple[int, int], tuple[tuple[str, ...], tuple[str, ...]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @property
     def n_rows(self) -> int:
@@ -167,6 +174,12 @@ class TableGrid:
     def anchor_at(self, row: int, col: int) -> tuple[int, int]:
         cell = self.grid[row][col]
         return cell.anchor_row, cell.anchor_col
+
+    def invalidate_cache(self) -> None:
+        """Clear cached value-row and cell-line lookups after mutating grid or headers."""
+        self._row_has_value = None
+        self._first_value_row_cache = None
+        self._cell_lines_cache.clear()
 
     def unique_cells(self) -> list[GridCell]:
         seen: set[tuple[int, int]] = set()
@@ -359,25 +372,41 @@ def _line_labels(texts: Iterable[str]) -> list[str]:
     return labels
 
 
+def _row_has_value_flags(table: TableGrid) -> tuple[bool, ...]:
+    cached = table._row_has_value
+    if cached is not None and len(cached) == len(table.grid):
+        return cached
+    flags = tuple(any(is_value_cell(c.text) for c in row) for row in table.grid)
+    table._row_has_value = flags
+    table._first_value_row_cache = next((r for r, has in enumerate(flags) if has), len(flags))
+    table._cell_lines_cache.clear()
+    return flags
+
+
 def first_value_row(table: TableGrid) -> int:
-    return next(
-        (r for r, row in enumerate(table.grid) if any(is_value_cell(c.text) for c in row)),
-        table.n_rows,
-    )
+    _row_has_value_flags(table)
+    cached = table._first_value_row_cache
+    return cached if cached is not None else table.n_rows
 
 
 def cell_lines(table: TableGrid, row: int, col: int) -> tuple[list[str], list[str]]:
     """Return (column_labels, row_labels) describing a value cell."""
-    top = first_value_row(table)
+    flags = _row_has_value_flags(table)
+    key = (row, col)
+    cached = table._cell_lines_cache.get(key)
+    if cached is not None:
+        return list(cached[0]), list(cached[1])
+    top = table._first_value_row_cache if table._first_value_row_cache is not None else len(flags)
     inherited = [h_row[col].text for _, h_row in table.inherited_headers if col < len(h_row)]
     header = [*inherited, *(table.text_at(r, col) for r in range(min(top, row)))]
     section: list[str] = []
     for r in range(row - 1, top - 1, -1):
-        if any(is_value_cell(c.text) for c in table.grid[r]):
+        if flags[r]:
             break
         section.append(table.text_at(r, col))
     col_labels = _line_labels([*header, *reversed(section)])
     row_labels = _line_labels(table.text_at(row, c) for c in range(col))
+    table._cell_lines_cache[key] = (tuple(col_labels), tuple(row_labels))
     return col_labels, row_labels
 
 
